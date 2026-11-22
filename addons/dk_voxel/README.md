@@ -111,6 +111,25 @@ and consistently wound; overlapping ones (a canopy of leaf clusters) union. Part
 cell vanish, so scale small props up. The demo plants the anime-tree-rendering trees this way
 (`VoxelUtil.plant_tree` in `demo/voxel_util.gd`, one call per mesh, wood before leaves); five trees take about 0.4 s.
 
+### Tearing terrain off and fusing it back
+
+`tear_sphere(center, radius, power)` cuts a rough ball out of the terrain and returns a `VoxelFragment`: its
+voxels, a mesh centred on its centre of mass, `get_center()`, `get_volume()` and `get_materials()` (shaped like
+an edit's `removed`). It returns null if the ball held almost nothing breakable. Put the mesh on any body with
+`get_fragment_material()`, which keeps the texture on the moving mesh. `merge_fragment(fragment, transform)`
+builds the fragment back into the terrain at any position and rotation, keeping its materials.
+`demo/voxel_grab.gd` is the full carry, throw, shatter and fuse loop.
+
+```gdscript
+var chunk := world.tear_sphere(hit.position, 2.0, 1)
+body.position = chunk.get_center()
+mesh_instance.mesh = chunk.get_mesh()
+mesh_instance.material_override = world.get_fragment_material()
+shape.shape = chunk.get_mesh().create_convex_shape()
+# ...later, wherever the body ended up:
+world.merge_fragment(chunk, body.global_transform)
+```
+
 ### Reacting to the world
 
 `terrain_edited(aabb, result)` fires once per edit that changed something; `aabb` is the edited shape's
@@ -264,6 +283,15 @@ Ghidra) and the `Voxel/` asset tree. **Observed** means read directly from data 
 | Shading | Triplanar albedo + packed normal textures per material, texture bombing, rim light, depth-based wetness, baked field AO. | Observed in material and parameter files only; shaders not decompiled. |
 | Collision | A custom voxel-mesh shape inside the physics engine with its own shape-cast and closest-point routines (`convexVoxelMeshShapeCast`, …). | Inferred from registration strings at `0x3f6420`. |
 | GPU step | Compute shaders `alVoxelCreateVertex` (option `ENABLE_SKINNING`) and `alVoxelCreateIndex` (`INDEX_TYPE`) build the final buffers. | Inferred from the lookup at `0x743a00`; shader bodies unknown. |
+
+Tearing terrain off, from the `FragmentThrowObj` actor pack, its `VoxelPartsType` and the player's material
+interaction table. **Observed:** the carried piece is its own voxel actor ("voxel to throw"), a 16 × 16 × 16 m part
+that starts empty (`InitShapeType: None`) and is flagged `IsRuntimeBuiltVoxelParts`, with a CPU display mesh, its
+own material set and collider. The grab has start, pull and end stages on floors and walls (`GrabGround`,
+`GrabAttackGround`, `GrabEndGround`; `PunchGrab*`) with a "pull crack" sound, and a thrown piece has a
+`FragmentBreak` reaction. **Inferred:** terrain voxels are copied into that empty part. **Not found:** the code that
+selects the torn shape, and any path that fuses a thrown piece back into the field. The fuse here is this
+engine's own design.
 
 Still unknown: voxel bytes 4–7, the exact collapse penalties (constants 100 / 5000 / 10000 in the
 octree builder at `0x130a0`), and how seams between chunks of different LOD are closed.

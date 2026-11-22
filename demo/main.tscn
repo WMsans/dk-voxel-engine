@@ -11,6 +11,7 @@
 [ext_resource type="Script" uid="uid://ct5o6ierttuf" path="res://demo/cel/cel_effect.gd" id="10_cel"]
 [ext_resource type="Script" uid="uid://ckcsn6i6nvtqr" path="res://demo/voxel_tools.gd" id="11_tools"]
 [ext_resource type="Script" uid="uid://5ure7bf6eyqf" path="res://demo/dynamic_resolution.gd" id="12_drs"]
+[ext_resource type="Script" uid="uid://bqbxtjuv1xrj6" path="res://demo/voxel_grab.gd" id="13_grab"]
 [ext_resource type="ArrayMesh" path="res://demo/shards/shard_0.res" id="s0"]
 [ext_resource type="ArrayMesh" path="res://demo/shards/shard_1.res" id="s1"]
 [ext_resource type="ArrayMesh" path="res://demo/shards/shard_2.res" id="s2"]
@@ -136,6 +137,12 @@ script = ExtResource("11_tools")
 world = NodePath("../../World")
 camera = NodePath("../Camera3D")
 bomb_scene = ExtResource("7_bomb")
+
+[node name="Grab" type="Node" parent="Player" unique_id=1184620937 node_paths=PackedStringArray("world", "tools", "camera")]
+script = ExtResource("13_grab")
+world = NodePath("../../World")
+tools = NodePath("../Tools")
+camera = NodePath("../Camera3D")
 
 [node name="HUD" type="CanvasLayer" parent="." unique_id=1328889621 node_paths=PackedStringArray("world")]
 script = ExtResource("4_hud")

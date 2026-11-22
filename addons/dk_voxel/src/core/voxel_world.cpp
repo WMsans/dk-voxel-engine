@@ -1,9 +1,11 @@
 // VoxelWorld: Godot node around dkv::Volume. Worker threads mesh 16^3-cell chunks nearest-first; the main
 // thread uploads results to the RenderingServer and (near the viewer) to static trimesh bodies.
 #include "voxel_world.h"
+#include "noise.h"
 
 #include <godot_cpp/classes/physics_server3d.hpp>
 #include <godot_cpp/classes/rendering_server.hpp>
+#include <godot_cpp/classes/shader_material.hpp>
 #include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/classes/world3d.hpp>
 #include <godot_cpp/core/class_db.hpp>
@@ -162,6 +164,13 @@ Dictionary VoxelWorld::do_edit(dkv::Shape s, dkv::Mode m, const Transform3D &xf,
 	return out;
 }
 
+void VoxelFragment::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("get_mesh"), &VoxelFragment::get_mesh);
+	ClassDB::bind_method(D_METHOD("get_center"), &VoxelFragment::get_center);
+	ClassDB::bind_method(D_METHOD("get_volume"), &VoxelFragment::get_volume);
+	ClassDB::bind_method(D_METHOD("get_materials"), &VoxelFragment::get_materials);
+}
+
 void VoxelWorld::_bind_methods() {
 	ADD_SIGNAL(MethodInfo("terrain_edited", PropertyInfo(Variant::AABB, "aabb"), PropertyInfo(Variant::DICTIONARY, "result")));
 	ClassDB::bind_method(D_METHOD("reset"), &VoxelWorld::reset);
@@ -174,6 +183,9 @@ void VoxelWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("build_cylinder", "transform", "radius", "half_height", "material", "sharp"), &VoxelWorld::build_cylinder, DEFVAL(true));
 	ClassDB::bind_method(D_METHOD("dig_cylinder", "transform", "radius", "half_height", "power", "sharp"), &VoxelWorld::dig_cylinder, DEFVAL(0), DEFVAL(true));
 	ClassDB::bind_method(D_METHOD("build_mesh", "mesh", "transform", "material"), &VoxelWorld::build_mesh);
+	ClassDB::bind_method(D_METHOD("tear_sphere", "center", "radius", "power"), &VoxelWorld::tear_sphere, DEFVAL(0));
+	ClassDB::bind_method(D_METHOD("merge_fragment", "fragment", "transform"), &VoxelWorld::merge_fragment);
+	ClassDB::bind_method(D_METHOD("get_fragment_material"), &VoxelWorld::get_fragment_material);
 	ClassDB::bind_method(D_METHOD("raycast", "origin", "direction", "max_distance"), &VoxelWorld::raycast);
 	ClassDB::bind_method(D_METHOD("get_density", "position"), &VoxelWorld::get_density);
 	ClassDB::bind_method(D_METHOD("is_area_ready", "aabb", "need_collision"), &VoxelWorld::is_area_ready, DEFVAL(true));
@@ -323,9 +335,82 @@ Dictionary VoxelWorld::build_mesh(const Ref<Mesh> &mesh, const Transform3D &xf, 
 	}
 	const dkv::SdfGrid g = dkv::voxelize_triangles(tris, st->vol->cell);
 	if (g.sd.empty()) return Dictionary();
+	return do_grid(g, dkv::BUILD, mat, 0);
+}
+
+Dictionary VoxelWorld::do_grid(const dkv::SdfGrid &g, dkv::Mode m, int mat, int power) {
 	const Vector3 half = Vector3(g.n[0] - 1, g.n[1] - 1, g.n[2] - 1) * (g.cell * 0.5f);
 	const Vector3 center = Vector3(g.origin[0], g.origin[1], g.origin[2]) + half;
-	return do_edit(dkv::MESH, dkv::BUILD, gx() * Transform3D(Basis(), center), half, mat, 0, 1, false, &g);
+	return do_edit(dkv::MESH, m, gx() * Transform3D(Basis(), center), half, mat, power, 1, false, &g);
+}
+
+Ref<VoxelFragment> VoxelWorld::tear_sphere(Vector3 c, float radius, int power) {
+	ensure_volume();
+	ERR_FAIL_COND_V(!st->vol, Ref<VoxelFragment>());
+	ERR_FAIL_COND_V_MSG(radius <= 0.0f || radius > 8.0f, Ref<VoxelFragment>(), "VoxelWorld: tear_sphere radius must be within (0, 8]");
+	const Vector3 l = gx().affine_inverse().xform(c);
+	const float cell = st->vol->cell;
+	const uint32_t seed = dkv::hash3((int)std::floor(l.x / cell), (int)std::floor(l.y / cell), (int)std::floor(l.z / cell), 0x7ea2u); // a different lump per spot
+	const dkv::SdfGrid shape = dkv::lumpy_ball({(float)l.x, (float)l.y, (float)l.z}, radius, cell, seed);
+	Ref<VoxelFragment> f;
+	f.instantiate();
+	f->grid = st->vol->capture(shape, power);
+	float per[256] = {};
+	f->volume = dkv::grid_solid(f->grid, f->pivot, per);
+	if (f->volume < 8.0f * cell * cell * cell) return Ref<VoxelFragment>(); // a sliver: nothing to hold
+	const dkv::MeshData m = dkv::mesh_grid(f->grid, f->pivot);
+	if (m.idx.empty()) return Ref<VoxelFragment>();
+	for (int i = 0; i < 256; i++)
+		if (per[i] > 0) f->materials[i] = per[i];
+	f->center = gx().xform(Vector3(f->pivot.x, f->pivot.y, f->pivot.z));
+
+	const int nv = (int)(m.pos.size() / 3);
+	PackedVector3Array pos, nrm;
+	PackedColorArray col;
+	PackedInt32Array idx;
+	pos.resize(nv);
+	nrm.resize(nv);
+	col.resize(nv);
+	idx.resize((int64_t)m.idx.size());
+	for (int i = 0; i < nv; i++) {
+		pos[i] = Vector3(m.pos[i * 3], m.pos[i * 3 + 1], m.pos[i * 3 + 2]);
+		nrm[i] = Vector3(m.nrm[i * 3], m.nrm[i * 3 + 1], m.nrm[i * 3 + 2]);
+		// +0.5: Godot truncates when it packs colours to bytes, and r and g are material ids
+		col[i] = Color((m.col[i * 4] + 0.5f) / 255.0f, (m.col[i * 4 + 1] + 0.5f) / 255.0f, (m.col[i * 4 + 2] + 0.5f) / 255.0f, (m.col[i * 4 + 3] + 0.5f) / 255.0f);
+	}
+	memcpy(idx.ptrw(), m.idx.data(), m.idx.size() * sizeof(int32_t));
+	Array arrays;
+	arrays.resize(Mesh::ARRAY_MAX);
+	arrays[Mesh::ARRAY_VERTEX] = pos;
+	arrays[Mesh::ARRAY_NORMAL] = nrm;
+	arrays[Mesh::ARRAY_COLOR] = col;
+	arrays[Mesh::ARRAY_INDEX] = idx;
+	f->mesh.instantiate();
+	f->mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+
+	do_grid(shape, dkv::ERASE, 0, power);
+	return f;
+}
+
+Ref<Material> VoxelWorld::get_fragment_material() {
+	if (st->fragment_material.is_null()) {
+		ShaderMaterial *sm = Object::cast_to<ShaderMaterial>(st->material.ptr());
+		if (!sm) return st->material;
+		st->fragment_material = sm->duplicate(); // has no textures yet: the world pushes those past the resource
+		st->fragment_material->set_shader_parameter("object_space", true);
+		dkv::apply_material_set(*st);
+	}
+	return st->fragment_material;
+}
+
+Dictionary VoxelWorld::merge_fragment(const Ref<VoxelFragment> &f, const Transform3D &xf) {
+	ensure_volume();
+	ERR_FAIL_COND_V(f.is_null() || !st->vol, Dictionary());
+	ERR_FAIL_COND_V_MSG(!Math::is_equal_approx(f->grid.cell, st->vol->cell), Dictionary(), "VoxelWorld: fragment came from a world with another cell_size");
+	const Transform3D l = gx().affine_inverse() * xf;
+	const Basis b = l.basis.orthonormalized();
+	const float B[9] = {(float)b[0][0], (float)b[0][1], (float)b[0][2], (float)b[1][0], (float)b[1][1], (float)b[1][2], (float)b[2][0], (float)b[2][1], (float)b[2][2]};
+	return do_grid(dkv::moved_grid(f->grid, f->pivot, B, {(float)l.origin.x, (float)l.origin.y, (float)l.origin.z}), dkv::BUILD, 0, 0);
 }
 
 // Marches the voxel field itself, so it works before (and beyond where) collision exists.
@@ -422,6 +507,7 @@ Dictionary VoxelWorld::get_stats() {
 
 void VoxelWorld::set_material(const Ref<Material> &m) {
 	st->material = m;
+	st->fragment_material.unref(); // copied from the old one
 	for (dkv::WorldState::Chunk &c : st->chunks)
 		if (c.mesh.is_valid()) RenderingServer::get_singleton()->mesh_surface_set_material(c.mesh, 0, m.is_valid() ? m->get_rid() : RID());
 	dkv::apply_material_set(*st);

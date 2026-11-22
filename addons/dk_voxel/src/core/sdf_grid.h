@@ -13,8 +13,18 @@ struct SdfGrid {
 	float origin[3] = {0, 0, 0}, cell = 1.0f; // position of sample (0,0,0), spacing; metres
 	int n[3] = {0, 0, 0}; // samples per axis, each >= 2
 	std::vector<int8_t> sd; // x fastest, then y, then z; negative inside, clamped to +-127
+	std::vector<uint8_t> mat; // optional, one per sample: what a BUILD paints instead of its single material
 	float sample(Vec3 p) const; // trilinear, metres; outside the grid = as far as the grid stores
+	uint8_t material_at(Vec3 p, uint8_t fallback) const; // of the most solid surrounding sample
 };
+
+// A rough ball for tearing terrain off: radius varies by up to 22 % with `seed`. Samples sit on multiples of `cell`.
+SdfGrid lumpy_ball(Vec3 center, float radius, float cell, uint32_t seed);
+// `src` moved rigidly and resampled onto the multiples of its cell: a source point q lands at
+// to + basis * (q - pivot). `basis` is row-major, as in Volume::edit.
+SdfGrid moved_grid(const SdfGrid &src, Vec3 pivot, const float basis[9], Vec3 to);
+// Solid volume in m^3. Fills its centre of mass and, when given, m^3 per material (256 entries).
+float grid_solid(const SdfGrid &g, Vec3 &center, float *per_material = nullptr);
 
 // `tris` = 3 corners per triangle, metres. The mesh may be several closed shells that overlap (a canopy of
 // leaf clusters): a point is inside when at least two of three axis rays see a non-zero winding number.

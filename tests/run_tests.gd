@@ -737,5 +737,50 @@ func _initialize() -> void:
 	check(lw.get_density(Vector3(1, 1, 1)) < 1.0, "level profile: outside every part is air")
 	lw.free()
 
+	# Tear a chunk off, drop it as a real body, fuse it back into the terrain somewhere else.
+	var tw := VoxelWorld.new()
+	tw.bounds_size = Vector3i(4, 2, 4)
+	tw.cell_size = 0.5
+	root.add_child(tw)
+	tw.build_box(Transform3D(Basis(), Vector3(16, 4, 16)), Vector3(15, 3, 15), 3) # top face at y = 7
+	var tcam := Camera3D.new()
+	tcam.position = Vector3(16, 12, 16)
+	root.add_child(tcam)
+	tcam.make_current()
+	check(await await_ready(tw, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "tear: ground ready")
+	var frag: VoxelFragment = tw.tear_sphere(Vector3(16, 6.5, 16), 2.2, 0)
+	check(frag != null and frag.get_volume() > 8.0 and frag.get_mesh().get_surface_count() == 1, "tear: fragment with a mesh (%.2f m³)" % (frag.get_volume() if frag else 0.0))
+	check(tw.get_density(Vector3(16, 5.5, 16)) < 0.1, "tear: the terrain has a hole")
+	check(frag.get_materials().get(3, 0.0) > 8.0, "tear: fragment knows its material")
+	check(tw.tear_sphere(Vector3(16, 14, 16), 1.0, 0) == null, "tear: air gives no fragment")
+	var chunk := RigidBody3D.new()
+	var chunk_shape := CollisionShape3D.new()
+	chunk_shape.shape = frag.get_mesh().create_convex_shape()
+	chunk.add_child(chunk_shape)
+	chunk.position = Vector3(6, 11, 6)
+	root.add_child(chunk)
+	await settle(180)
+	check(chunk.position.y > 7.0 and chunk.position.y < 10.5, "tear: the chunk falls and lands on the ground (y = %.2f)" % chunk.position.y)
+	var ground_before := tw.raycast(Vector3(6, 14, 6), Vector3.DOWN, 12.0).position.y as float
+	var merged := tw.merge_fragment(frag, chunk.global_transform)
+	chunk.free()
+	check(merged.get("changed", false), "merge: terrain changed")
+	var ground_after := tw.raycast(Vector3(6, 14, 6), Vector3.DOWN, 12.0).position.y as float
+	check(ground_after > ground_before + 1.0, "merge: the chunk is terrain now (ground %.2f -> %.2f)" % [ground_before, ground_after])
+	var refill := tw.merge_fragment(frag, Transform3D(Basis(), frag.get_center()))
+	check(refill.changed and tw.get_density(Vector3(16, 5.5, 16)) > 0.9, "merge: fused back where it was torn from, the hole is filled")
+	var tmat := ShaderMaterial.new()
+	tmat.shader = load("res://addons/dk_voxel/voxel_terrain.gdshader")
+	tw.material = tmat
+	var fmat: ShaderMaterial = tw.get_fragment_material()
+	check(fmat != tmat and fmat.get_shader_parameter(&"object_space") == true, "fragment material projects in object space")
+	if DisplayServer.get_name() == "headless":
+		print("  skip  fragment material textures (headless renderer stores no params; run without --headless)")
+	else:
+		var falbedo: Variant = RenderingServer.material_get_param(fmat.get_rid(), &"albedo_tex")
+		check(falbedo != null and falbedo == RenderingServer.material_get_param(tmat.get_rid(), &"albedo_tex"), "fragment material has the terrain's textures")
+	tw.free()
+	tcam.free()
+
 	print("ALL GODOT TESTS PASSED" if failed == 0 else "FAILED (%d)" % failed)
 	quit(1 if failed else 0)

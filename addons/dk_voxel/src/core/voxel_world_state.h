@@ -6,6 +6,7 @@
 #include <godot_cpp/classes/global_constants.hpp>
 #include <godot_cpp/classes/material.hpp>
 #include <godot_cpp/classes/ref.hpp>
+#include <godot_cpp/classes/shader_material.hpp>
 #include <godot_cpp/classes/texture2d_array.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
 #include <godot_cpp/variant/rid.hpp>
@@ -113,6 +114,8 @@ struct WorldState {
 	bool shown = true; // the node's is_visible_in_tree(), as the chunk instances last saw it
 	std::shared_ptr<const Generator> active_generator; // rebuilt by ensure_volume(), read by the workers
 	Ref<Material> material;
+	Ref<ShaderMaterial> fragment_material; // `material` in object space, made on first use (get_fragment_material)
+	RID fragment_pushed; // the fragment material the arrays were last pushed to
 	Ref<VoxelGenerator> generator;
 	Ref<VoxelMaterialSet> material_set;
 	float cell_size = 0.5f;

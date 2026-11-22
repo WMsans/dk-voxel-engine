@@ -396,6 +396,52 @@ int main() {
 		CHECK(m.pos.size() / 3 == m.nrm.size() / 3 && m.col.size() == m.pos.size() / 3 * 4, "skirt vertex arrays disagree");
 	}
 
+	printf("tear and merge\n");
+	{ // two-material ground: a torn ball leaves a hole, meshes closed on its own, and fuses back anywhere
+		Volume v(4, 2, 4, 0.5f);
+		v.edit(BOX, BUILD, {16, 3.5f, 16}, {15, 2.5f, 15}, ID, 3, 0, 1, false); // material 3 up to y = 6
+		v.edit(BOX, BUILD, {16, 6.5f, 16}, {15, 0.5f, 15}, ID, 5, 0, 1, false); // material 5 from 6 to 7
+		auto total = [&]() { Soup s = mesh_all(v, lod0); return std::fabs(s.volume); };
+		const double before = total();
+		const SdfGrid shape = lumpy_ball({16, 6.5f, 16}, 2.2f, 0.5f, 7);
+		const SdfGrid torn = v.capture(shape, 0);
+		Vec3 pivot;
+		float per[256] = {};
+		const float vol = grid_solid(torn, pivot, per);
+		CHECK(vol > 8 && per[3] > 0.5f && per[5] > 0.5f, "captured %.2f m3, mat3 %.2f, mat5 %.2f", vol, per[3], per[5]);
+		CHECK(pivot.y < 6.6f, "centre of mass %.2f is below the ball's centre: the top is air", pivot.y);
+		const MeshData m = mesh_grid(torn, pivot);
+		double signed_vol = 0;
+		for (size_t i = 0; i < m.idx.size(); i += 3) {
+			Vec3 p[3];
+			for (int c = 0; c < 3; c++) p[c] = Vec3(m.pos[m.idx[i + c] * 3], m.pos[m.idx[i + c] * 3 + 1], m.pos[m.idx[i + c] * 3 + 2]);
+			signed_vol += p[0].dot(p[1].cross(p[2])) / 6.0;
+		}
+		CHECK(std::fabs(std::fabs(signed_vol) - vol) < vol * 0.12, "fragment mesh encloses %.2f m3, grid says %.2f", std::fabs(signed_vol), vol);
+		const float half[3] = {(shape.n[0] - 1) * 0.25f, (shape.n[1] - 1) * 0.25f, (shape.n[2] - 1) * 0.25f};
+		const Vec3 mid(shape.origin[0] + half[0], shape.origin[1] + half[1], shape.origin[2] + half[2]);
+		v.edit(MESH, ERASE, mid, {half[0], half[1], half[2]}, ID, 0, 0, 1, false, &shape);
+		const double holed = total();
+		CHECK(std::fabs(before - holed - vol) < vol * 0.12, "hole %.2f m3, fragment %.2f m3", before - holed, vol);
+		CHECK(v.density({16, 5.5f, 16}) < 20, "the middle of the hole is air");
+
+		SdfGrid back = moved_grid(torn, pivot, ID, pivot); // exactly where it came from
+		float bh[3];
+		for (int a = 0; a < 3; a++) bh[a] = (back.n[a] - 1) * 0.25f;
+		v.edit(MESH, BUILD, {back.origin[0] + bh[0], back.origin[1] + bh[1], back.origin[2] + bh[2]}, {bh[0], bh[1], bh[2]}, ID, 0, 0, 1, false, &back);
+		CHECK(std::fabs(total() - before) < vol * 0.06, "fused back: %.2f m3, was %.2f", total(), before);
+		CHECK(v.get(32, 13, 32).m == 5 && v.get(32, 9, 32).m == 3, "fused back keeps both materials (%d, %d)", v.get(32, 13, 32).m, v.get(32, 9, 32).m);
+
+		const float YAW[9] = {0, 0, 1, 0, 1, 0, -1, 0, 0}; // 90 degrees: moved and turned onto the flat ground
+		const double flat = total();
+		SdfGrid moved = moved_grid(torn, pivot, YAW, {6, 8.5f, 6});
+		for (int a = 0; a < 3; a++) bh[a] = (moved.n[a] - 1) * 0.25f;
+		v.edit(MESH, BUILD, {moved.origin[0] + bh[0], moved.origin[1] + bh[1], moved.origin[2] + bh[2]}, {bh[0], bh[1], bh[2]}, ID, 0, 0, 1, false, &moved);
+		const double grown = total() - flat;
+		CHECK(grown > vol * 0.5 && grown < vol * 1.15, "fused elsewhere adds %.2f m3 of %.2f", grown, vol);
+		printf("  torn %.2f m3, %zu tris, signed mesh volume %.2f\n", vol, m.idx.size() / 3, std::fabs(signed_vol));
+	}
+
 	printf(failures ? "FAILED (%d)\n" : "ALL CORE TESTS PASSED\n", failures);
 	return failures ? 1 : 0;
 }

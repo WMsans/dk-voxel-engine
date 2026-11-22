@@ -26,6 +26,7 @@ const LEVEL_TREE := Vector3(-7.0, 0, -6.0) # from the level's spawn
 @onready var world: VoxelWorld = $World
 @onready var player: FlyWalkController = $Player
 @onready var tools: VoxelTools = $Player/Tools
+@onready var grab: VoxelGrab = $Player/Grab
 @onready var debris: VoxelDebris = $Debris
 @onready var hud: CanvasLayer = $HUD
 
@@ -46,6 +47,7 @@ func _ready() -> void:
 	level.level_path = LEVEL_PATH
 	(world.material as ShaderMaterial).set_shader_parameter(&"leaf_material", LEAVES) # cel shader's scallop marker
 	tools.dug.connect(debris.burst)
+	grab.torn.connect(debris.burst)
 	tools.dug.connect(func(result: Dictionary, _at: Vector3, _f: float, _r: float) -> void:
 		gold += result.get("removed", {}).get(GOLD, 0.0))
 	player.fell_out.connect(func() -> void:
@@ -57,6 +59,7 @@ func _ready() -> void:
 
 
 func _new_world(world_seed: int) -> void:
+	grab.clear()
 	procedural.seed = world_seed
 	if profile == "level":
 		world.generator = level
@@ -143,8 +146,9 @@ func _unhandled_input(e: InputEvent) -> void:
 func _process(_dt: float) -> void:
 	if hud.visible:
 		var mat: VoxelMaterialDef = world.material_set.materials[tools.build_mat]
-		hud.info = "brush %.1f m   build: %s   gold: %.1f m³%s\nLMB dig  RMB build  Q smooth  E block  F bomb  wheel size  1-5 material  V fly  R new world  P profile: %s" % [
-			tools.brush, mat.name, gold, "   [FLY]" if player.fly else "", profile]
+		var controls := "HOLDING: LMB throw  RMB fuse into surface  G drop" if grab.is_holding() else "LMB dig  RMB build  G tear off  Q smooth  E block  F bomb  wheel size  1-5 material"
+		hud.info = "brush %.1f m   build: %s   gold: %.1f m³%s\n%s  V fly  R new world  P profile: %s" % [
+			tools.brush, mat.name, gold, "   [FLY]" if player.fly else "", controls, profile]
 	if shot_path != "" and player.active and world.get_stats().pending == 0 and Engine.get_process_frames() > 60:
 		_beauty_shot()
 

@@ -5,14 +5,38 @@
 #include "voxel_resources.h"
 #include "voxel_world_state.h"
 
+#include <godot_cpp/classes/array_mesh.hpp>
 #include <godot_cpp/classes/material.hpp>
 #include <godot_cpp/classes/mesh.hpp>
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/classes/ref.hpp>
+#include <godot_cpp/classes/ref_counted.hpp>
 
 #include <memory>
 
 using namespace godot;
+
+// Terrain torn out of a VoxelWorld: its voxels plus a mesh centred on the centre of mass. Put the mesh on any
+// body; VoxelWorld::merge_fragment turns it back into terrain wherever that body ended up.
+class VoxelFragment : public RefCounted {
+	GDCLASS(VoxelFragment, RefCounted)
+
+protected:
+	static void _bind_methods();
+
+public:
+	dkv::SdfGrid grid; // volume space, at the place it was torn from
+	dkv::Vec3 pivot; // centre of mass, volume space
+	Vector3 center; // centre of mass, global, when torn
+	float volume = 0; // m^3
+	Dictionary materials; // material id -> m^3, the shape of an edit's `removed`
+	Ref<ArrayMesh> mesh;
+
+	Ref<ArrayMesh> get_mesh() const { return mesh; }
+	Vector3 get_center() const { return center; }
+	float get_volume() const { return volume; }
+	Dictionary get_materials() const { return materials; }
+};
 
 class VoxelWorld : public Node3D {
 	GDCLASS(VoxelWorld, Node3D)
@@ -38,6 +62,7 @@ class VoxelWorld : public Node3D {
 	void _materials_changed();
 
 	Dictionary do_edit(dkv::Shape s, dkv::Mode m, const Transform3D &xf, Vector3 half, int mat, int power, float strength, bool sharp, const dkv::SdfGrid *grid = nullptr);
+	Dictionary do_grid(const dkv::SdfGrid &g, dkv::Mode m, int mat, int power); // an edit shaped by a volume-space grid
 
 protected:
 	static void _bind_methods();
@@ -68,6 +93,14 @@ public:
 	// Voxelizes the mesh's triangles (placed by `xf`, scale included) and builds the solid they enclose.
 	// Closed, consistently wound shells; overlapping ones union. Parts thinner than about a cell vanish.
 	Dictionary build_mesh(const Ref<Mesh> &mesh, const Transform3D &xf, int mat);
+	// Cuts a rough ball out of the terrain and returns it as a fragment; null when it held (almost) nothing
+	// breakable. Voxels harder than `power` stay in the world.
+	Ref<VoxelFragment> tear_sphere(Vector3 center, float radius, int power);
+	// Builds the fragment back into the terrain, its centre of mass at xf.origin, turned by xf.basis.
+	Dictionary merge_fragment(const Ref<VoxelFragment> &fragment, const Transform3D &xf);
+	// The terrain material with its texture projection in object space, for meshes of fragments on moving
+	// bodies. Follows the material set. A material that is not a ShaderMaterial is returned as it is.
+	Ref<Material> get_fragment_material();
 
 	// Marches the voxel field itself, so it works before (and beyond where) collision exists.
 	Dictionary raycast(Vector3 origin, Vector3 dir, float max_dist);

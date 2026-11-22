@@ -86,6 +86,11 @@ void dkv::apply_material_set(WorldState &st) {
 	// material set, and as ShaderMaterial properties they would be saved (megabytes of texture arrays) with the material.
 	RenderingServer *rs = RenderingServer::get_singleton();
 	const RID rid = sm->get_rid();
+	const RID frag = st.fragment_material.is_valid() ? st.fragment_material->get_rid() : RID(); // torn chunks' copy
+	auto push = [&](const char *name, const Variant &v) {
+		rs->material_set_param(rid, name, v);
+		if (frag.is_valid()) rs->material_set_param(frag, name, v);
+	};
 
 	// Colours and parameters describe every slot and are cheap: always push them.
 	PackedColorArray ca, cb;
@@ -96,9 +101,9 @@ void dkv::apply_material_set(WorldState &st) {
 		cb.push_back(m->get_color_b());
 		params.push_back(Vector4(m->get_pattern_scale(), m->get_roughness(), m->get_metallic(), m->get_emission()));
 	}
-	rs->material_set_param(rid, "color_a", ca);
-	rs->material_set_param(rid, "color_b", cb);
-	rs->material_set_param(rid, "params", params);
+	push("color_a", ca);
+	push("color_b", cb);
+	push("params", params);
 
 	const TypedArray<VoxelMaterialDef> mats = st.material_set.is_valid() ? st.material_set->get_materials() : TypedArray<VoxelMaterialDef>();
 	if (mats.size() > MATERIAL_SLOTS)
@@ -123,12 +128,13 @@ void dkv::apply_material_set(WorldState &st) {
 		pack(1, &VoxelMaterialDef::get_normal, flat);
 		pack(2, &VoxelMaterialDef::get_roughness_map, one);
 		pack(3, &VoxelMaterialDef::get_ao_map, one);
-	} else if (rid == st.material_pushed) {
+	} else if (rid == st.material_pushed && frag == st.fragment_pushed) {
 		return;
 	}
 	st.material_pushed = rid;
+	st.fragment_pushed = frag;
 	for (int k = 0; k < 4; k++)
-		if (st.material_arrays[k].is_valid()) rs->material_set_param(rid, uniforms[k], st.material_arrays[k]->get_rid());
+		if (st.material_arrays[k].is_valid()) push(uniforms[k], st.material_arrays[k]->get_rid());
 }
 
 void VoxelMaterialDef::_bind_methods() {

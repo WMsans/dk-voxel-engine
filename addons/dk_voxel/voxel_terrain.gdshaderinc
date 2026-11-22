@@ -16,16 +16,18 @@ uniform vec3 color_b[32] : source_color;
 uniform vec4 params[32]; // x = tiles per metre, y = roughness, z = metallic, w = emission
 uniform float normal_strength = 1.0;
 uniform float rim = 0.35;
+// For a VoxelFragment on a moving body: project in the mesh's own space, so the texture stays on it.
+uniform bool object_space = false;
 
 varying vec3 vpos;
 varying vec3 vnrm;
 
 void vertex() {
 	// World space: VERTEX is chunk-relative, and a chunk-local texture phase seams at every border.
-	vpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	vpos = object_space ? VERTEX : (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	// The projection must be chosen from a world-space normal too. fragment()'s NORMAL is in view space:
 	// choosing from it picks the side projections for a floor seen from above, which smears the texture.
-	vnrm = (MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz;
+	vnrm = object_space ? NORMAL : (MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz;
 }
 
 // Sharpened triplanar weights, so a face mostly uses one projection. A projection under TRI_SKIP is dropped
@@ -91,7 +93,8 @@ void fragment() {
 	vec3 na = use_a ? tri_normal(ia, vpos, dpx, dpy, n, w, pa.x) : n;
 	vec3 nb = use_b ? tri_normal(ib, vpos, dpx, dpy, n, w, pb.x) : na;
 	na = use_a ? na : nb;
-	NORMAL = normalize((VIEW_MATRIX * vec4(mix(n, normalize(mix(na, nb, t)), normal_strength), 0.0)).xyz); // back to view space
+	vec3 shaded = mix(n, normalize(mix(na, nb, t)), normal_strength);
+	NORMAL = normalize((VIEW_MATRIX * vec4(object_space ? mat3(MODEL_MATRIX) * shaded : shaded, 0.0)).xyz); // back to view space
 
 	float ra = use_a ? tri_sample(roughness_tex, ia, vpos, dpx, dpy, w, pa.x).r : 1.0;
 	float rb = use_b ? tri_sample(roughness_tex, ib, vpos, dpx, dpy, w, pb.x).r : ra;

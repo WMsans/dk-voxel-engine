@@ -14,6 +14,7 @@ signal dug(result: Dictionary, at: Vector3, force: float, radius: float)
 @export var reach := 14.0
 
 var active := true ## main turns tools off until the player has ground under them
+var busy := false ## VoxelGrab owns the mouse buttons while it carries a chunk
 var brush := 1.6
 var build_mat := 7
 var cooldown := 0.0
@@ -41,7 +42,7 @@ func _unhandled_input(e: InputEvent) -> void:
 
 func _physics_process(dt: float) -> void:
 	cooldown -= dt
-	if not active or cooldown > 0.0 or Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+	if not active or busy or cooldown > 0.0 or Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 		return
 	var lmb := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
 	var rmb := Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)

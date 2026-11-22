@@ -52,6 +52,9 @@ public:
 	// SPHERE and CYLINDER (half.y = cylinder half height). strength scales SMOOTH. sharp writes Hermite data.
 	// MESH reads `grid` in volume coordinates and ignores the basis; center/half = the grid's box.
 	EditResult edit(Shape s, Mode m, Vec3 center, Vec3 half, const float basis[9], uint8_t material, int power, float strength, bool sharp, const SdfGrid *grid = nullptr);
+	// What an ERASE with `shape` at `power` would take, as a grid with materials. Changes nothing. Voxels
+	// within 2 cells of the cut take their inner material, like the wall the erase leaves behind.
+	SdfGrid capture(const SdfGrid &shape, int power) const;
 
 	// Thread-safe against edit(). Returns false (and leaves out empty) when the chunk has no surface.
 	bool mesh_chunk(int x, int y, int z, int lod, MeshData &out) const;
@@ -85,4 +88,7 @@ private:
 	uint8_t *hermite_at(int x, int y, int z, bool create);
 	static int vidx(int x, int y, int z) { return (z & 7) << 6 | (y & 7) << 3 | (x & 7); }
 };
+
+// Meshes a grid on its own, closed on every side, with positions relative to `pivot`.
+MeshData mesh_grid(const SdfGrid &g, Vec3 pivot);
 } // namespace dkv

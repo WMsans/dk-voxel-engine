@@ -318,7 +318,7 @@ EditResult Volume::edit(Shape shape, Mode mode, Vec3 c, Vec3 half, const float B
 				Voxel v = get_unlocked(x, y, z), nv = v;
 				uint8_t sh = sdf_to_density(sd);
 				if (mode == BUILD) {
-					if (sh > v.d) nv = {sh, v.d < 128 ? material : v.m};
+					if (sh > v.d) nv = {sh, v.d >= 128 ? v.m : shape == MESH ? grid->material_at(Vec3(x * cell, y * cell, z * cell), material) : material};
 				} else if (hardness[v.m] > power) {
 					continue;
 				} else if (mode == ERASE) {
@@ -399,6 +399,58 @@ EditResult Volume::edit(Shape shape, Mode mode, Vec3 c, Vec3 half, const float B
 		}
 	}
 	return res;
+}
+
+SdfGrid Volume::capture(const SdfGrid &shape, int power) const {
+	SdfGrid out = shape;
+	out.mat.resize(out.sd.size());
+	const int ox = (int)std::lround(shape.origin[0] / cell), oy = (int)std::lround(shape.origin[1] / cell), oz = (int)std::lround(shape.origin[2] / cell);
+	std::shared_lock lk(mtx);
+	size_t k = 0;
+	for (int z = 0; z < shape.n[2]; z++)
+		for (int y = 0; y < shape.n[1]; y++)
+			for (int x = 0; x < shape.n[0]; x++, k++) {
+				const Voxel v = get_unlocked(ox + x, oy + y, oz + z);
+				const float cut = shape.sd[k] / SdfGrid::SD_SCALE; // cells
+				const float solid = hardness[v.m] > power ? 1.0f : (127.5f - v.d) / 127.5f; // what the erase leaves stays out
+				out.sd[k] = (int8_t)std::clamp((int)std::lround(std::max(solid, cut) * SdfGrid::SD_SCALE), -127, 127);
+				out.mat[k] = expose_inner && cut > -2.0f ? inner[v.m] : v.m;
+			}
+	return out;
+}
+
+MeshData mesh_grid(const SdfGrid &g, Vec3 pivot) {
+	MeshData out;
+	if (g.sd.empty()) return out;
+	static const float ID[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+	SdfGrid at = g;
+	Vec3 half;
+	int nc[3];
+	for (int a = 0; a < 3; a++) {
+		at.origin[a] = g.cell; // sample 0 on voxel 1: voxel 0 is the air border a bounded volume keeps
+		half[a] = (g.n[a] - 1) * g.cell * 0.5f;
+		nc[a] = (g.n[a] + 3 + CHUNK - 1) / CHUNK;
+	}
+	Volume v(nc[0], nc[1], nc[2], g.cell);
+	v.edit(MESH, BUILD, Vec3(at.origin[0], at.origin[1], at.origin[2]) + half, half, ID, 0, 0, 1, false, &at);
+	const Vec3 shift = Vec3(g.origin[0] - g.cell, g.origin[1] - g.cell, g.origin[2] - g.cell) - pivot;
+	MeshData m;
+	for (int z = 0; z < nc[2]; z++)
+		for (int y = 0; y < nc[1]; y++)
+			for (int x = 0; x < nc[0]; x++) {
+				if (!v.mesh_chunk(x, y, z, 0, m)) continue;
+				const int32_t base = (int32_t)(out.pos.size() / 3);
+				const Vec3 o = v.chunk_origin(x, y, z) + shift;
+				for (size_t i = 0; i < m.pos.size(); i += 3) {
+					out.pos.push_back(m.pos[i] + o.x);
+					out.pos.push_back(m.pos[i + 1] + o.y);
+					out.pos.push_back(m.pos[i + 2] + o.z);
+				}
+				out.nrm.insert(out.nrm.end(), m.nrm.begin(), m.nrm.end());
+				out.col.insert(out.col.end(), m.col.begin(), m.col.end());
+				for (int32_t i : m.idx) out.idx.push_back(base + i);
+			}
+	return out;
 }
 
 // ---------------------------------------------------------------------------------------------

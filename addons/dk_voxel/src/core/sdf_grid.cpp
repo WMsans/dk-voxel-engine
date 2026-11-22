@@ -1,4 +1,5 @@
 #include "sdf_grid.h"
+#include "noise.h"
 
 #include <algorithm>
 #include <cmath>
@@ -22,6 +23,94 @@ float SdfGrid::sample(Vec3 p) const {
 	const float c00 = lerp(s[0], s[1], f[0]), c10 = lerp(s[sy], s[sy + 1], f[0]);
 	const float c01 = lerp(s[sz], s[sz + 1], f[0]), c11 = lerp(s[sz + sy], s[sz + sy + 1], f[0]);
 	return lerp(lerp(c00, c10, f[1]), lerp(c01, c11, f[1]), f[2]) / SD_SCALE * cell;
+}
+
+uint8_t SdfGrid::material_at(Vec3 p, uint8_t fallback) const {
+	if (mat.empty()) return fallback;
+	int i[3];
+	for (int a = 0; a < 3; a++) {
+		const float g = (p[a] - origin[a]) / cell;
+		if (!(g >= 0.0f && g <= n[a] - 1)) return fallback;
+		i[a] = std::min((int)g, n[a] - 2);
+	}
+	const size_t sy = n[0], sz = (size_t)n[0] * n[1], base = i[0] + i[1] * sy + i[2] * sz;
+	size_t best = base;
+	for (int c = 1; c < 8; c++) {
+		const size_t k = base + (c & 1) + ((c >> 1) & 1) * sy + (c >> 2) * sz;
+		if (sd[k] < sd[best]) best = k;
+	}
+	return mat[best];
+}
+
+SdfGrid lumpy_ball(Vec3 c, float radius, float cell, uint32_t seed) {
+	constexpr float LUMP = 0.22f;
+	SdfGrid g;
+	g.cell = cell;
+	int lo[3];
+	for (int a = 0; a < 3; a++) {
+		lo[a] = (int)std::floor((c[a] - radius * (1 + LUMP)) / cell) - 3;
+		g.n[a] = (int)std::ceil((c[a] + radius * (1 + LUMP)) / cell) + 3 - lo[a] + 1;
+		g.origin[a] = lo[a] * cell;
+	}
+	g.sd.reserve((size_t)g.n[0] * g.n[1] * g.n[2]);
+	for (int z = 0; z < g.n[2]; z++)
+		for (int y = 0; y < g.n[1]; y++)
+			for (int x = 0; x < g.n[0]; x++) {
+				const Vec3 d = Vec3((lo[0] + x) * cell, (lo[1] + y) * cell, (lo[2] + z) * cell) - c;
+				const Vec3 u = d.norm() * 1.7f; // noise over the direction: lumps scale with the ball
+				const float s = d.len() - radius * (1 + LUMP * std::clamp(fbm(u.x, u.y, u.z, seed, 3), -1.0f, 1.0f));
+				g.sd.push_back((int8_t)std::clamp((int)std::lround(s / cell * SdfGrid::SD_SCALE), -127, 127));
+			}
+	return g;
+}
+
+SdfGrid moved_grid(const SdfGrid &src, Vec3 pivot, const float B[9], Vec3 to) {
+	SdfGrid g;
+	g.cell = src.cell;
+	if (src.sd.empty()) return g;
+	Vec3 mn(1e20f, 1e20f, 1e20f), mx(-1e20f, -1e20f, -1e20f);
+	for (int c = 0; c < 8; c++) {
+		Vec3 l;
+		for (int a = 0; a < 3; a++) l[a] = src.origin[a] + ((c >> a) & 1) * (src.n[a] - 1) * src.cell - pivot[a];
+		const Vec3 w = to + Vec3(l.x * B[0] + l.y * B[1] + l.z * B[2], l.x * B[3] + l.y * B[4] + l.z * B[5], l.x * B[6] + l.y * B[7] + l.z * B[8]);
+		for (int a = 0; a < 3; a++) mn[a] = std::min(mn[a], w[a]), mx[a] = std::max(mx[a], w[a]);
+	}
+	int lo[3];
+	for (int a = 0; a < 3; a++) {
+		lo[a] = (int)std::floor(mn[a] / g.cell) - 1;
+		g.n[a] = (int)std::ceil(mx[a] / g.cell) + 1 - lo[a] + 1;
+		g.origin[a] = lo[a] * g.cell;
+	}
+	const size_t total = (size_t)g.n[0] * g.n[1] * g.n[2];
+	g.sd.reserve(total);
+	g.mat.reserve(total);
+	for (int z = 0; z < g.n[2]; z++)
+		for (int y = 0; y < g.n[1]; y++)
+			for (int x = 0; x < g.n[0]; x++) {
+				const Vec3 d = Vec3((lo[0] + x) * g.cell, (lo[1] + y) * g.cell, (lo[2] + z) * g.cell) - to;
+				const Vec3 q = pivot + Vec3(d.x * B[0] + d.y * B[3] + d.z * B[6], d.x * B[1] + d.y * B[4] + d.z * B[7], d.x * B[2] + d.y * B[5] + d.z * B[8]);
+				g.sd.push_back((int8_t)std::clamp((int)std::lround(src.sample(q) / g.cell * SdfGrid::SD_SCALE), -127, 127));
+				g.mat.push_back(src.material_at(q, 0));
+			}
+	return g;
+}
+
+float grid_solid(const SdfGrid &g, Vec3 &center, float *per_material) {
+	const float voxel = g.cell * g.cell * g.cell;
+	float sum = 0;
+	Vec3 moment;
+	size_t k = 0;
+	for (int z = 0; z < g.n[2]; z++)
+		for (int y = 0; y < g.n[1]; y++)
+			for (int x = 0; x < g.n[0]; x++, k++) {
+				const float f = std::clamp(0.5f - g.sd[k] / (2 * SdfGrid::SD_SCALE), 0.0f, 1.0f); // the density band is +-1 cell
+				if (f <= 0) continue;
+				sum += f;
+				moment = moment + Vec3(g.origin[0] + x * g.cell, g.origin[1] + y * g.cell, g.origin[2] + z * g.cell) * f;
+				if (per_material && !g.mat.empty()) per_material[g.mat[k]] += f * voxel;
+			}
+	if (sum > 0) center = moment * (1.0f / sum);
+	return sum * voxel;
 }
 
 namespace {

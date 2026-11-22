@@ -15,5 +15,6 @@ void dk_voxel_register_types() {
 	GDREGISTER_CLASS(VoxelMaterialDef);
 	GDREGISTER_CLASS(VoxelMaterialSet);
 	GDREGISTER_CLASS(VoxelViewer);
+	GDREGISTER_CLASS(VoxelFragment);
 	GDREGISTER_CLASS(VoxelWorld);
 }
