@@ -97,6 +97,9 @@ public:
 	float field(int x, int y, int z, FieldId f) const; // deviation, 0 if no storage (tests, snapshot)
 	size_t chunk_count() const;
 	size_t active_count() const;
+	// Rules that hand a neighbour state must test this first: the front stops at the chemistry distance, so
+	// a cell outside every zone is never visited again and would keep whatever it was given.
+	bool in_zone(int x, int y, int z) const;
 
 private:
 	struct Sample {
@@ -115,7 +118,6 @@ private:
 	const Sample *sample(const ChunkKey &k) const;
 	Voxel voxel_at(int x, int y, int z) const;
 	Cell *cell_at(int x, int y, int z); // null when the voxel is air (or its chunk was not copied)
-	bool in_zone(int x, int y, int z) const;
 	static int local(int x, int y, int z) { return (x & 15) | ((y & 15) << 4) | ((z & 15) << 8); }
 	static uint64_t key(int x, int y, int z);
 

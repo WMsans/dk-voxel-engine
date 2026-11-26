@@ -628,6 +628,34 @@ int main() {
 			CHECK(after < 700, "radiant heat overshot to %.0f C", after);
 		}
 
+		{ // a zone edge stops radiant heat and the offer: no cell beyond it is activated
+			Volume v(2, 2, 2, 0.5f);
+			v.edit(BOX, BUILD, {8, 8, 8}, {2, 2, 2}, ID, 1, 0, 1, false);
+			chem::Sim s(0.5f);
+			props(s);
+			s.props[1].thermal_conductivity = 0; // radiant is the only heat path
+			chem::Element one = fire({8, 8, 8}, 1.0f);
+			one.half = {0.05f, 0.05f, 0.05f}; // too small for a cell centre: only the centre cell is written
+			s.add_element(one);
+			// 0.4 m around the centre cell's centre (8.25): the cell above it, (16,17,16), is outside
+			std::vector<chem::Zone> z{{{8.25f, 8.25f, 8.25f}, 0.4f}};
+			for (int i = 0; i < 10; i++) {
+				s.tick(v, z, 0.1f, out);
+				v.apply_cells(out);
+				out.clear();
+			}
+			const float nb = s.field(16, 17, 16, chem::F_temperature);
+			printf("  fire zone edge: centre burn %.1f, neighbour outside %.3f\n", s.field(16, 16, 16, chem::F_burn), nb);
+			CHECK(s.field(16, 16, 16, chem::F_burn) > 0, "the burning cell inside the zone never lit");
+			CHECK(nb == 0, "radiant heat reached a cell outside the zone: %.3f", nb);
+			std::vector<chem::Zone> wide{{{8.25f, 8.25f, 8.25f}, 40}};
+			s.tick(v, wide, 0.1f, out);
+			out.clear();
+			const float lit = s.field(16, 17, 16, chem::F_temperature);
+			printf("  fire zone edge: neighbour %.3f one tick after widening\n", lit);
+			CHECK(lit > 0, "the offer did not reach the neighbour after the zone widened: %.3f", lit);
+		}
+
 		{ // a 1x1x20 wood column burns all the way to the top
 			Volume v(2, 4, 2, 0.5f);
 			v.edit(BOX, BUILD, {8.0f, 8.0f, 7.25f}, {0.4f, 0.4f, 5.0f}, ID, 1, 0, 1, false);
@@ -804,6 +832,50 @@ int main() {
 			CHECK(at2 == 0, "charge crossed 19 cells in 2 ticks: %.3f", at2);
 			CHECK(far > 0.05f, "the front did not reach the far end: %.3f", far);
 			CHECK(!stone_charged, "a stone cell took charge");
+		}
+
+		{ // a zone edge stops the front: nothing beyond it is charged, heated, or activated
+			Volume v(2, 1, 1, 1.0f);
+			v.edit(BOX, BUILD, {16, 8, 8}, {15.5f, 7.5f, 7.5f}, ID, 2, 0, 1, false); // stone
+			v.edit(BOX, ERASE, {10.5f, 8, 8}, {10, 0.6f, 0.6f}, ID, 0, 0, 1, false);
+			v.edit(BOX, BUILD, {10.5f, 8, 8}, {10, 0.6f, 0.6f}, ID, 1, 0, 1, false); // gold, x 1..20
+			chem::Sim s(1.0f);
+			s.props[1].electrical_resistivity = 0.1f;
+			chem::Element bolt;
+			bolt.shape = SPHERE;
+			bolt.center = {3.5f, 8.5f, 8.5f}; // cell (3,8,8)
+			bolt.half = {0.4f, 0.4f, 0.4f};
+			basis(bolt);
+			bolt.mask = 1ull << chem::F_charge;
+			bolt.target[chem::F_charge] = 1;
+			bolt.rate = 4;
+			bolt.life = 0.2f;
+			s.add_element(bolt);
+			// The zone holds cells x 1..10, so its edge cuts the vein between x 10 and 11. Eight sweeps a
+			// tick would carry the front to x 11 on the first tick: the edge is what stops it.
+			std::vector<chem::Zone> z{{{6.0f, 8.5f, 8.5f}, 4.6f}};
+			int outside = 0;
+			float edge = 0;
+			for (int i = 0; i < 3; i++) {
+				s.tick(v, z, 0.1f, out);
+				out.clear();
+				const float at = s.field(10, 8, 8, chem::F_charge);
+				if (at > edge) edge = at;
+				for (int x = 11; x <= 20; x++) {
+					if (s.field(x, 8, 8, chem::F_charge) > 0) outside++;
+					if (s.field(x, 8, 8, chem::F_temperature) != 0) outside++;
+				}
+			}
+			printf("  zone edge: x10 %.3f after 3 ticks, %d reads outside\n", edge, outside);
+			CHECK(edge > 0.05f, "the front did not reach the zone edge: %.3f", edge);
+			CHECK(outside == 0, "%d charged or heated reads beyond the zone edge", outside);
+			// Widen the zone: the front continues from the cells that held charge, not from a stale leak.
+			std::vector<chem::Zone> wide{{{16, 8.5f, 8.5f}, 40}};
+			s.tick(v, wide, 0.1f, out);
+			out.clear();
+			const float past = s.field(11, 8, 8, chem::F_charge);
+			printf("  zone edge: x11 %.3f one tick after widening\n", past);
+			CHECK(past > 0, "the front did not continue after the zone widened: %.3f", past);
 		}
 
 		{ // wood (r = 50, ignition 250) under a charge element catches within 3 ticks

@@ -66,6 +66,9 @@ DKV_CHEM_RULE(fire) {
 		for (const std::array<int, 3> &d : RADIANT) {
 			Sim::Cell *n = sim.neighbor(c, d[0], d[1], d[2]);
 			if (!n) continue; // air holds no state, so fire crosses a gap only by heat, not by offer
+			// The fire stops at the chemistry distance, like every rule: an out-of-zone cell would never be
+			// visited again, so it would keep this offer and its heat.
+			if (!sim.in_zone(n->x, n->y, n->z)) continue;
 			if (!n->v) {
 				sim.activate(n->x, n->y, n->z); // the offer matters: give it storage
 				n = sim.neighbor(c, d[0], d[1], d[2]);

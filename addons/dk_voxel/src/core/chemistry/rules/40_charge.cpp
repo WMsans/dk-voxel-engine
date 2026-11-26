@@ -45,6 +45,9 @@ DKV_CHEM_RULE(charge) {
 			for (const auto &d : N) {
 				Sim::Cell *n = sim.neighbor(c, d[0], d[1], d[2]);
 				if (!n) continue; // air carries no charge
+				// The front stops at the chemistry distance: a cell outside every zone is never visited again, so
+				// it would hold the charge this write gave it and heat up whenever a viewer's zone later reached it.
+				if (!sim.in_zone(n->x, n->y, n->z)) continue;
 				const float r = resistivity(n->p, n->v ? n->v[F_wetness] : 0.0f);
 				if (!(r < CONDUCTS_BELOW)) continue;
 				const float have = n->v ? n->v[F_charge] : 0.0f;
