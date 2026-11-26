@@ -35,6 +35,7 @@ DKV_CHEM_RULE(conduction) {
 					if (b->v) continue; // an active neighbour accounts for this pair on its own turn
 					const float into_b = std::min(k, b->p.heat_capacity / 6) * (a.v[f] - vb) / b->p.heat_capacity;
 					if (std::fabs(into_b) <= fd.epsilon) continue;
+					if (!sim.in_zone(b->x, b->y, b->z)) continue; // an out-of-zone cell is never visited again
 					sim.activate(b->x, b->y, b->z); // the flow matters: give it storage, seeded with that flow
 					b = sim.neighbor(a, d[0], d[1], d[2]);
 					if (b && b->dv) *b->dv += into_b;

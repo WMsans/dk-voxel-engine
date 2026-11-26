@@ -485,6 +485,17 @@ int main() {
 		r.props[1].thermal_conductivity = 2;
 		for (int i = 0; i < 50; i++) r.tick(v, z, 0.1f, out);
 		CHECK(r.active_count() == 0 && out.empty(), "ice at rest became active");
+
+		chem::Sim edge(0.5f); // conduction stops at the zone edge: the neighbour beyond it never gets state
+		edge.props[1].thermal_conductivity = 0.1f;
+		chem::Element source{SPHERE, {8.25f, 8.25f, 8.25f}, {0.05f, 0.05f, 0.05f}, {1, 0, 0, 0, 1, 0, 0, 0, 1}, {}, 1ull << chem::F_temperature, 4.0f, 0.05f}; // one tick
+		source.target[chem::F_temperature] = 600;
+		edge.add_element(source);
+		std::vector<chem::Zone> narrow{{{8.25f, 8.25f, 8.25f}, 0.4f}};
+		edge.tick(v, narrow, 0.1f, out);
+		printf("  core zone edge: source %.1f, neighbour outside %.3f\n", edge.field(16, 16, 16, chem::F_temperature), edge.field(17, 16, 16, chem::F_temperature));
+		CHECK(edge.field(16, 16, 16, chem::F_temperature) > 0, "the zone-edge element did not heat its cell");
+		CHECK(edge.field(17, 16, 16, chem::F_temperature) == 0, "conduction gave an out-of-zone neighbour state");
 	}
 
 	printf("chemistry storage\n");
@@ -778,6 +789,129 @@ int main() {
 			v.edit(BOX, BUILD, {8, 8, 8}, {2, 2, 2}, ID, 5, 0, 1, false); // the cell is solid again, as another material
 			EditResult q = v.apply_cells({{16, 16, 16, 1, chem::REMOVE}});
 			CHECK(!q.changed && v.get(16, 16, 16).m == 5, "a change for another material landed: changed %d m %d", q.changed, v.get(16, 16, 16).m);
+		}
+	}
+
+	printf("chemistry bodies\n");
+	{
+		// 1 = wood (burns away), 2 = grass (burns to soil), 3 = soil, 4 = stone (inert).
+		auto props = [](chem::Sim &s) {
+			s.props[1].ignition_temperature = 250;
+			s.props[1].burn_duration = 3;
+			s.props[1].burn_temperature = 700;
+			s.props[1].fire_spread = 1;
+			s.props[1].thermal_conductivity = 0.5f;
+			s.props[1].burnt_material = chem::REMOVE;
+			s.props[2].ignition_temperature = 200;
+			s.props[2].burn_duration = 1.5f;
+			s.props[2].burn_temperature = 500;
+			s.props[2].fire_spread = 0.9f;
+			s.props[2].burnt_material = 3;
+		};
+		auto fire = [](Vec3 c, float life) {
+			chem::Element e{};
+			e.shape = SPHERE;
+			e.center = c;
+			e.half = {0.6f, 0.6f, 0.6f};
+			for (int i = 0; i < 9; i++) e.basis[i] = i % 4 == 0 ? 1.0f : 0.0f;
+			e.mask = 1ull << chem::F_temperature | 1ull << chem::F_fire_strength;
+			e.target[chem::F_temperature] = 600;
+			e.target[chem::F_fire_strength] = 1;
+			e.rate = 4;
+			e.life = life;
+			return e;
+		};
+		auto grass_burning = [](const Volume &v, const chem::Sim &s) {
+			for (int zc = 0; zc < 32; zc++)
+				for (int yc = 0; yc < 32; yc++)
+					for (int xc = 0; xc < 32; xc++)
+						if (v.get(xc, yc, zc).m == 2 && s.field(xc, yc, zc, chem::F_burn) > 0) return true;
+			return false;
+		};
+		std::vector<chem::CellChange> out;
+
+		{ // a burning wood body over a grass plane lights the grass and burns out
+			Volume v(2, 2, 2, 0.5f);
+			v.edit(BOX, BUILD, {8, 8, 8}, {3, 3, 0.25f}, ID, 2, 0, 1, false); // grass slab
+			chem::Sim s(0.5f);
+			props(s);
+			float init[chem::FIELD_COUNT] = {};
+			init[chem::F_burn] = 2;
+			init[chem::F_fire_strength] = 1;
+			const int id = s.add_body(1, {8, 9.0f, 8}, 1.5f, init);
+			std::vector<chem::Zone> z{{{8, 8, 8}, 40}};
+			int lit = -1, burned = -1;
+			for (int i = 0; i < 40; i++) {
+				s.tick(v, z, 0.1f, out);
+				v.apply_cells(out);
+				out.clear();
+				if (lit < 0 && grass_burning(v, s)) lit = i;
+				std::vector<int> gone = s.take_burned_out();
+				if (!gone.empty()) {
+					burned = i;
+					CHECK(gone.size() == 1 && gone[0] == id, "burned out %zu ids, first %d", gone.size(), gone[0]);
+					break;
+				}
+			}
+			printf("  body: grass lit at tick %d, body burned out at tick %d\n", lit, burned);
+			CHECK(lit >= 0 && lit < 10, "grass under the body did not ignite within 1 s: tick %d", lit);
+			CHECK(burned >= 10 && burned <= 30, "body burned out at tick %d", burned);
+			CHECK(s.body(id) == nullptr, "a burned-out body was not removed");
+		}
+
+		{ // a stone body over burning grass never burns
+			Volume v(2, 2, 2, 0.5f);
+			v.edit(BOX, BUILD, {8, 8, 8}, {3, 3, 0.25f}, ID, 2, 0, 1, false);
+			chem::Sim s(0.5f);
+			props(s);
+			s.props[2].burn_duration = 5; // keep the grass alight for the whole check
+			std::vector<chem::Zone> z{{{8, 8, 8}, 40}};
+			s.add_element(fire({8, 8, 8}, 6.0f));
+			s.tick(v, z, 0.1f, out);
+			v.apply_cells(out);
+			out.clear();
+			CHECK(grass_burning(v, s), "the grass never lit");
+			float init[chem::FIELD_COUNT] = {};
+			init[chem::F_temperature] = s.world.ambient;
+			const int id = s.add_body(4, {8, 9.0f, 8}, 1.5f, init);
+			for (int i = 0; i < 30; i++) {
+				s.tick(v, z, 0.1f, out);
+				v.apply_cells(out);
+				out.clear();
+			}
+			const chem::Sim::Body *b = s.body(id);
+			CHECK(b && b->v[chem::F_burn] == 0, "a stone body burned: burn %.2f", b ? b->v[chem::F_burn] : -1);
+			CHECK(b && b->v[chem::F_temperature] > s.world.ambient + 1, "the stone body never exchanged heat: %.1f", b ? b->v[chem::F_temperature] : -1);
+			CHECK(s.take_burned_out().empty(), "a stone body burned out");
+		}
+
+		{ // a wood body at rest on burning wood ignites
+			Volume v(2, 2, 2, 0.5f);
+			v.edit(BOX, BUILD, {8, 8, 8}, {2, 2, 2}, ID, 1, 0, 1, false);
+			chem::Sim s(0.5f);
+			props(s);
+			s.props[1].burn_duration = 10; // keep the wood alight for the drop
+			std::vector<chem::Zone> z{{{8, 8, 8}, 40}};
+			s.add_element(fire({8, 8, 8}, 10.0f));
+			for (int i = 0; i < 2; i++) {
+				s.tick(v, z, 0.1f, out);
+				v.apply_cells(out);
+				out.clear();
+			}
+			CHECK(s.field(16, 16, 16, chem::F_burn) > 0, "the wood never lit");
+			float init[chem::FIELD_COUNT] = {};
+			init[chem::F_temperature] = s.world.ambient;
+			const int id = s.add_body(1, {8, 8, 8}, 1.5f, init);
+			int lit = -1;
+			for (int i = 0; i < 30 && lit < 0; i++) {
+				s.tick(v, z, 0.1f, out);
+				v.apply_cells(out);
+				out.clear();
+				const chem::Sim::Body *b = s.body(id);
+				if (b && b->v[chem::F_burn] > 0) lit = i;
+			}
+			printf("  dropped body lit at tick %d\n", lit);
+			CHECK(lit >= 0, "a wood body at rest on burning wood never ignited");
 		}
 	}
 

@@ -48,12 +48,28 @@ public:
 
 	explicit Sim(float cell);
 
+	// A whole body (a torn fragment): one state for the piece, exchanging with the solid cells inside its
+	// sphere. `v` is absolute, like an element's target.
+	struct Body {
+		uint8_t material;
+		Vec3 center;
+		float radius;
+		float v[FIELD_COUNT];
+		bool burned_out = false;
+	};
+
 	MaterialProps props[256];
 	World world;
 
 	int add_element(const Element &e);
 	void move_element(int id, Vec3 center, const float basis[9]);
 	void remove_element(int id);
+
+	int add_body(uint8_t material, Vec3 center, float radius, const float init[FIELD_COUNT]);
+	void move_body(int id, Vec3 center);
+	void remove_body(int id);
+	const Body *body(int id) const;
+	std::vector<int> take_burned_out();
 
 	// One tick. `vol` is read through copy_chunk only. Appends transitions to `out`.
 	void tick(const Volume &vol, const std::vector<Zone> &zones, float dt, std::vector<CellChange> &out);
@@ -113,6 +129,8 @@ private:
 	void cap_cells();
 	void step_elements(float dt);
 	void write_element(const Element &e, float dt);
+	void step_bodies(float dt);
+	bool point_in_zone(Vec3 p) const;
 	void settle(); // deactivates cells at rest, frees chunks with none
 
 	const Sample *sample(const ChunkKey &k) const;
@@ -125,6 +143,8 @@ private:
 	std::unordered_map<ChunkKey, std::unique_ptr<ChemChunk>, ChunkKeyHash> storage;
 	std::unordered_map<ChunkKey, std::unique_ptr<Sample>, ChunkKeyHash> samples;
 	std::unordered_map<int, Element> elements;
+	std::unordered_map<int, Body> bodies;
+	std::vector<int> burned; // ids marked burned_out, removed by take_burned_out()
 	std::unordered_set<uint64_t> skipped; // over world.cell_cap: the cells farthest from every zone
 	std::vector<CellChange> pending;
 	std::optional<Cell> nb; // the one Cell neighbor() and cell_at() hand out
@@ -132,6 +152,7 @@ private:
 	uint32_t now = 0;
 	uint32_t pass = 0;
 	int next_element = 1;
+	int next_body = 1;
 };
 
 } // namespace dkv::chem
