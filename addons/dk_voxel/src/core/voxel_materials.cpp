@@ -93,6 +93,9 @@ void dkv::apply_material_set(WorldState &st) {
 		rs->material_set_param(rid, name, v);
 		if (frag.is_valid()) rs->material_set_param(frag, name, v);
 	};
+	// The chemistry cube is owned by the world's snapshot, not by this resource; push its current binding here so
+	// a material set (or a fragment material made after) still samples it.
+	push_chemistry_params(st);
 
 	// Colours and parameters describe every slot and are cheap: always push them.
 	PackedColorArray ca, cb;
@@ -137,6 +140,23 @@ void dkv::apply_material_set(WorldState &st) {
 	st.fragment_pushed = frag;
 	for (int k = 0; k < 4; k++)
 		if (st.material_arrays[k].is_valid()) push(uniforms[k], st.material_arrays[k]->get_rid());
+}
+
+void dkv::push_chemistry_params(WorldState &st) {
+	ShaderMaterial *sm = Object::cast_to<ShaderMaterial>(st.material.ptr());
+	if (!sm) return;
+	RenderingServer *rs = RenderingServer::get_singleton();
+	const RID rid = sm->get_rid();
+	const RID frag = st.fragment_material.is_valid() ? st.fragment_material->get_rid() : RID();
+	auto push = [&](const char *name, const Variant &v) {
+		rs->material_set_param(rid, name, v);
+		if (frag.is_valid()) rs->material_set_param(frag, name, v);
+	};
+	push("chem_size", st.chem_size);
+	if (st.chem_texture.is_valid() && st.chem_size > 0.0f) {
+		push("chem_tex", st.chem_texture->get_rid());
+		push("chem_origin", st.chem_origin);
+	}
 }
 
 void dkv::apply_chem_props(WorldState &st) {

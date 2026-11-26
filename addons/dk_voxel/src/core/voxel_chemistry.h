@@ -60,6 +60,7 @@ struct ChemState {
 		std::vector<uint8_t> tex; // RGBA8, tex_side^3 * 4 bytes, x fastest
 		Vector3i tex_origin; // the cell coordinate (not metres) of tex[0]
 		int tex_side = 0;
+		uint64_t tex_hash = 0; // FNV-1a of `tex`, so an unchanged snapshot is not re-uploaded
 		std::vector<Vector3> burning; // volume space, cell centres
 		std::vector<BodyOut> bodies;
 		std::vector<int> burned_out;

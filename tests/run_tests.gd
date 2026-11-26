@@ -1077,6 +1077,47 @@ func _initialize() -> void:
 	far8.free()
 	near8.free()
 
+	# Chemistry Task 8: the snapshot uploads as one RGBA8 3D texture, sized by the largest chemistry_distance
+	# across the viewers (not the nearest viewer's), so a far zone's cube is not clipped. The dummy headless
+	# renderer may not keep the image data; when it does, the heated cell's red channel is decoded too.
+	var c14 := VoxelWorld.new()
+	c14.bounds_size = Vector3i(4, 4, 4)
+	c14.cell_size = 0.5
+	root.add_child(c14)
+	c14.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3) # ground slab, top y = 2
+	var near14 := VoxelViewer.new()
+	near14.position = Vector3(16, 4, 16) # close enough to the ground cell to step it
+	near14.chemistry_distance = 3.0
+	root.add_child(near14)
+	var far14 := VoxelViewer.new() # the further viewer holds the larger chemistry distance
+	far14.position = Vector3(40, 4, 16)
+	far14.chemistry_distance = 8.0
+	root.add_child(far14)
+	check(await await_ready(c14, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "chemistry: the texture area is ready")
+	var hot14 := Vector3(16, 1.8, 16)
+	c14.add_element_sphere(hot14, 0.6, {"temperature": 900.0}, 3.0, 20.0)
+	var warmed14 := await await_chem(3.0, func() -> bool: return c14.get_chemistry(hot14).temperature > 350.0)
+	check(warmed14, "chemistry: the texture cell is heated (%.0f C)" % c14.get_chemistry(hot14).temperature)
+	var tex14: Texture3D = c14.get_chemistry_texture()
+	var side14: int = mini(128, int(ceil(2.0 * 8.0 / c14.cell_size)) + 2)
+	check(tex14 != null and tex14.get_width() == side14 and tex14.get_height() == side14 and tex14.get_depth() == side14,
+			"chemistry: one RGBA8 cube sized by the largest chemistry_distance (%s, want %d)" % [tex14, side14])
+	if tex14 != null and tex14.get_depth() == side14:
+		var slices14: Array = tex14.get_data()
+		var can_read14 := slices14.size() == side14 and slices14[0] != null
+		print("  ..  chemistry texels %s" % ["readable" if can_read14 else "unreadable (dummy renderer)"])
+		if can_read14:
+			var lo14 := Vector3i(floori(near14.position.x / c14.cell_size - side14 * 0.5),
+					floori(near14.position.y / c14.cell_size - side14 * 0.5),
+					floori(near14.position.z / c14.cell_size - side14 * 0.5))
+			var cell14 := Vector3i(floori(hot14.x / c14.cell_size), floori(hot14.y / c14.cell_size), floori(hot14.z / c14.cell_size))
+			var img14: Image = slices14[cell14.z - lo14.z]
+			var r14 := img14.get_pixel(cell14.x - lo14.x, cell14.y - lo14.y).r * 255.0
+			check(r14 > (300.0 + 64.0) / 4.0, "chemistry: the heated texel's red carries its heat (%.0f, want > %.0f)" % [r14, (300.0 + 64.0) / 4.0])
+	c14.free()
+	near14.free()
+	far14.free()
+
 	# Chemistry Task 7: a torn fragment keeps the fire it was torn from and burns out on its own clock.
 	var c9 := VoxelWorld.new()
 	c9.bounds_size = Vector3i(4, 4, 4)

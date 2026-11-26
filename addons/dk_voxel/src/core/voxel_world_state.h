@@ -4,6 +4,7 @@
 #include "voxel_volume.h"
 
 #include <godot_cpp/classes/global_constants.hpp>
+#include <godot_cpp/classes/image_texture3d.hpp>
 #include <godot_cpp/classes/material.hpp>
 #include <godot_cpp/classes/ref.hpp>
 #include <godot_cpp/classes/shader_material.hpp>
@@ -123,6 +124,14 @@ struct WorldState {
 	Ref<Material> material;
 	Ref<ShaderMaterial> fragment_material; // `material` in object space, made on first use (get_fragment_material)
 	RID fragment_pushed; // the fragment material the arrays were last pushed to
+	// Task 8: the snapshot's one RGBA8 cube and the world-space corner/size the shader maps it with, plus the
+	// snapshot identity last uploaded (generation + content hash), so an unchanged snapshot is not re-uploaded.
+	Ref<ImageTexture3D> chem_texture;
+	Vector3 chem_origin;
+	float chem_size = 0.0f;
+	uint64_t chem_tex_gen = 0;
+	uint64_t chem_tex_hash = 0;
+	bool chem_tex_uploaded = false;
 	Ref<VoxelGenerator> generator;
 	Ref<VoxelMaterialSet> material_set;
 	float cell_size = 0.5f;

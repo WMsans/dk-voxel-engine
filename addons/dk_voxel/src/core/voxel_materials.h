@@ -152,5 +152,8 @@ void apply_chem_props(WorldState &st);
 // Packs each of albedo, normal, roughness and AO into one Texture2DArray (layer = material id) and pushes every
 // uniform the terrain shader reads: albedo_tex, normal_tex, roughness_tex, ao_tex, color_a, color_b, params.
 void apply_material_set(WorldState &st);
+// Pushes the chemistry snapshot cube and its world-space corner/size to `material` and the fragment material.
+// Called by apply_material_set() too, so a material set after the cube exists still samples it.
+void push_chemistry_params(WorldState &st);
 
 } // namespace dkv

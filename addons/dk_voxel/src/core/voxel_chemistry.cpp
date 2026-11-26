@@ -189,12 +189,16 @@ void ChemState::fill_snapshot(uint64_t g, const std::vector<chem::Zone> &zn) {
 		return;
 	}
 	// One cube, around the viewer nearest the world origin (zones are volume space): with two viewers the first
-	// one in the group is not the one the queries are about.
+	// one in the group is not the one the queries are about. Its side comes from the largest chemistry_distance
+	// across the zones, so a second viewer's larger zone is never clipped.
 	// ponytail: one cube; one per viewer if split-screen arrives.
 	const chem::Zone *zone = &zn.front();
-	for (const chem::Zone &z : zn)
+	float max_radius = 0.0f;
+	for (const chem::Zone &z : zn) {
 		if (z.center.len() < zone->center.len()) zone = &z;
-	const int side = std::min(128, (int)std::ceil(2.0f * zone->radius / cell) + 2);
+		max_radius = std::max(max_radius, z.radius);
+	}
+	const int side = std::min(128, (int)std::ceil(2.0f * max_radius / cell) + 2);
 	int lo[3];
 	for (int i = 0; i < 3; i++) lo[i] = (int)std::floor(zone->center[i] / cell - side * 0.5f);
 	scratch.tex_origin = Vector3i(lo[0], lo[1], lo[2]);
@@ -227,6 +231,8 @@ void ChemState::fill_snapshot(uint64_t g, const std::vector<chem::Zone> &zn) {
 		scratch.tex[i * 4 + 3] = chem_tex::unit(a[chem::F_charge]);
 		if (a[chem::F_burn] > 0) scratch.burning.push_back(Vector3((x + 0.5f) * cell, (y + 0.5f) * cell, (z + 0.5f) * cell));
 	});
+	scratch.tex_hash = 14695981039346656037ull;
+	for (uint8_t b : scratch.tex) scratch.tex_hash = (scratch.tex_hash ^ b) * 1099511628211ull;
 }
 
 void ChemState::run() {

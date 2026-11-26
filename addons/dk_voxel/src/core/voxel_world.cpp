@@ -4,6 +4,7 @@
 #include "noise.h"
 #include "voxel_chemistry.h"
 
+#include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/physics_server3d.hpp>
 #include <godot_cpp/classes/rendering_server.hpp>
 #include <godot_cpp/classes/shader_material.hpp>
@@ -265,6 +266,7 @@ void VoxelWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("remove_element", "id"), &VoxelWorld::remove_element);
 	ClassDB::bind_method(D_METHOD("get_chemistry", "position"), &VoxelWorld::get_chemistry);
 	ClassDB::bind_method(D_METHOD("get_burning_points", "aabb", "max_points"), &VoxelWorld::get_burning_points, DEFVAL(256));
+	ClassDB::bind_method(D_METHOD("get_chemistry_texture"), &VoxelWorld::get_chemistry_texture);
 	ClassDB::bind_method(D_METHOD("is_area_ready", "aabb", "need_collision"), &VoxelWorld::is_area_ready, DEFVAL(true));
 	ClassDB::bind_method(D_METHOD("set_lod_error", "lod", "error"), &VoxelWorld::set_lod_error);
 	ClassDB::bind_method(D_METHOD("get_world_size"), &VoxelWorld::get_world_size);
@@ -374,6 +376,12 @@ void VoxelWorld::reset() {
 	ensure_volume();
 	dkv::start_workers(*st);
 	if (st->vol) st->chem->start(*st->vol, st->generation);
+	// A reset drops the old generation's snapshot: the old cube must not keep shading the new world.
+	st->chem_texture.unref();
+	st->chem_origin = Vector3();
+	st->chem_size = 0.0f;
+	st->chem_tex_uploaded = false;
+	dkv::push_chemistry_params(*st);
 }
 
 void VoxelWorld::_process(double delta) {
@@ -757,12 +765,50 @@ void VoxelWorld::chem_process(double delta) {
 	if (st->chem->take(st->generation)) { // a snapshot from another generation is dropped in take()
 		st->chem->pending.insert(st->chem->pending.end(), st->chem->latest.changes.begin(), st->chem->latest.changes.end());
 		st->chem->latest.changes.clear();
+		update_chemistry_texture();
 	}
 	process_fragments();
 	st->chem->apply_t += (float)delta;
 	if (st->chem->apply_t < CHEM_APPLY_SECONDS) return;
 	st->chem->apply_t = 0.0f;
 	apply_chem_changes();
+}
+
+void VoxelWorld::update_chemistry_texture() {
+	const dkv::ChemState::Snapshot &s = st->chem->latest;
+	if (s.tex_side <= 0) { // nobody is watching, or the world reset: no cube, so the shader reads rest
+		st->chem_texture.unref();
+		st->chem_origin = Vector3();
+		st->chem_size = 0.0f;
+		st->chem_tex_uploaded = false;
+		dkv::push_chemistry_params(*st);
+		return;
+	}
+	const int side = s.tex_side;
+	// ponytail: one texture around the nearest viewer; one per viewer if split-screen arrives. Godot has no
+	// partial 3D upload, so a changed snapshot re-uploads the whole cube.
+	if (!st->chem_tex_uploaded || st->chem_tex_gen != s.gen || st->chem_tex_hash != s.tex_hash) {
+		const size_t slice_bytes = (size_t)side * side * 4;
+		TypedArray<Ref<Image>> slices;
+		slices.resize(side);
+		for (int z = 0; z < side; z++) {
+			PackedByteArray bytes;
+			bytes.resize((int64_t)slice_bytes);
+			memcpy(bytes.ptrw(), &s.tex[(size_t)z * slice_bytes], slice_bytes);
+			slices[z] = Image::create_from_data(side, side, false, Image::FORMAT_RGBA8, bytes);
+		}
+		if (st->chem_texture.is_null()) st->chem_texture.instantiate();
+		st->chem_texture->create(Image::FORMAT_RGBA8, side, side, side, false, slices);
+		st->chem_tex_uploaded = true;
+		st->chem_tex_gen = s.gen;
+		st->chem_tex_hash = s.tex_hash;
+	}
+	const float cell = st->vol ? st->vol->cell : st->cell_size;
+	const Transform3D xf = gx();
+	// The cube is axis-aligned in volume space; the shader maps world positions with one uniform scale.
+	st->chem_origin = xf.xform(Vector3((float)s.tex_origin.x * cell, (float)s.tex_origin.y * cell, (float)s.tex_origin.z * cell));
+	st->chem_size = side * cell * xf.basis.get_scale().x;
+	dkv::push_chemistry_params(*st);
 }
 
 void VoxelWorld::apply_chem_changes() {
