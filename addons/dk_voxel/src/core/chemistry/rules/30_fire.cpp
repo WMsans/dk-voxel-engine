@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <vector>
 
 using namespace dkv::chem;
@@ -15,9 +16,11 @@ using namespace dkv::chem;
 // offered it enough strength, so an element that is merely hot never lights anything.
 static const float MIN_STRENGTH = 0.1f;   // an offer below this never ignites
 static const float RADIANT_REACH = 1.5f;  // cells
-// The plan's 0.8/s cannot climb a 1x1 column 20 cells before fire_strength falls below MIN_STRENGTH
-// (it stops at 7), because the field's own 0.5/s relax spends the budget in 4.6 s. 8/s is the measured
-// value that burns the column to the top; it keeps a grass fire at ~9 m, well inside its 15 m bar.
+// Radiant heat coefficient. A builder numeric default, not a spec constant: the design spec leaves rates to
+// the builder and fixes only the behaviour (a 1x1x20 column burns to the top, a grass fire stops on its own).
+// The plan's 0.8/s cannot climb that column: the field's own 0.5/s relax spends fire_strength in 4.6 s and the
+// chain dies after 7 cells. 8/s is the measured value that burns it to the top; the selftest's "radiant" block
+// pins the per-tick rise, so it cannot drift unreviewed.
 static const float RADIANT_RATE = 8.0f;   // per second, times the burning cell's fire_strength
 static const float BURN_HEAT_RATE = 2.0f; // per second, pull toward burn_temperature
 static const float WET_IGNITION = 0.3f;   // wetter than this never ignites
@@ -41,40 +44,72 @@ static const std::vector<std::array<int, 3>> RADIANT = [] {
 }();
 
 DKV_CHEM_RULE(fire) {
+	// Radiant heat is collected during the pass and applied after it, so the pass reads one consistent set of
+	// values as each_active promises; a cell's offer or temperature never depends on chunk iteration order.
+	struct Radiant {
+		float *v;
+		float dT, f, offer;
+	};
+	std::vector<Radiant> radiant;
 	sim.each_active([&](Sim::Cell &c) {
-		const MaterialProps &p = c.p;
 		float &burn = c.v[F_burn];
-		if (burn > 0) {
-			if (c.v[F_wetness] > WET_OUT) {
-				burn = 0; // too wet to keep burning; the cell stays, and so does its material
-				return;
-			}
-			const float t = sim.absolute(c, F_temperature);
-			sim.set_absolute(c, F_temperature, t + (p.burn_temperature - t) * std::min(1.0f, BURN_HEAT_RATE * dt));
-			const float strength = c.v[F_fire_strength];
-			for (const std::array<int, 3> &d : RADIANT) {
-				Sim::Cell *n = sim.neighbor(c, d[0], d[1], d[2]);
-				if (!n) continue; // air holds no state, so fire crosses a gap only by heat, not by offer
-				if (!n->v) {
-					sim.activate(n->x, n->y, n->z); // the offer matters: give it storage
-					n = sim.neighbor(c, d[0], d[1], d[2]);
-					if (!n || !n->v) continue;
-				}
-				const float nt = sim.absolute(*n, F_temperature);
-				sim.set_absolute(*n, F_temperature, nt + (p.burn_temperature - nt) * std::min(1.0f, RADIANT_RATE * strength * dt));
-				if (n->v[F_burn] <= 0) n->v[F_fire_strength] = std::max(n->v[F_fire_strength], strength);
-			}
-			burn -= dt;
-			if (burn <= 0) sim.transition(c, p.burnt_material); // this tick's pass: the cell keeps its state
+		if (burn <= 0) return; // ignition is the next pass, so it sees this pass's heat and offer
+		if (c.v[F_wetness] > WET_OUT) {
+			burn = 0; // too wet to keep burning; the cell stays, and so does its material
 			return;
 		}
-		// Not burning: the strongest offer it received is an element's fire_strength or a burning neighbour's.
-		// ponytail: hot non-burning sources never ignite; give them an offer if lava or hot metal should.
+		const MaterialProps &p = c.p;
+		const float t = sim.absolute(c, F_temperature);
+		sim.set_absolute(c, F_temperature, t + (p.burn_temperature - t) * std::min(1.0f, BURN_HEAT_RATE * dt));
+		const float strength = c.v[F_fire_strength];
+		for (const std::array<int, 3> &d : RADIANT) {
+			Sim::Cell *n = sim.neighbor(c, d[0], d[1], d[2]);
+			if (!n) continue; // air holds no state, so fire crosses a gap only by heat, not by offer
+			if (!n->v) {
+				sim.activate(n->x, n->y, n->z); // the offer matters: give it storage
+				n = sim.neighbor(c, d[0], d[1], d[2]);
+				if (!n || !n->v) continue;
+			}
+			const float nt = sim.absolute(*n, F_temperature);
+			const float f = std::min(1.0f, RADIANT_RATE * strength * dt);
+			radiant.push_back({n->v, (p.burn_temperature - nt) * f, f, n->v[F_burn] <= 0 ? strength : 0.0f});
+		}
+		burn -= dt;
+		if (burn <= 0) {
+			sim.transition(c, p.burnt_material); // this tick's pass: the cell keeps its state
+			c.v[F_fire_strength] = 0;           // spent: the ignition pass must not catch the same cell again
+		}
+	});
+	// Several sources on one cell share the approach to their target instead of stacking past it: each moves
+	// its own fraction of the gap, so the sum is scaled back by the total fraction when that exceeds 1.
+	std::sort(radiant.begin(), radiant.end(), [](const Radiant &a, const Radiant &b) {
+		return std::less<float *>()(a.v, b.v);
+	});
+	for (size_t i = 0; i < radiant.size();) {
+		size_t j = i;
+		float dT = 0, f = 0, offer = 0;
+		for (; j < radiant.size() && radiant[j].v == radiant[i].v; j++) {
+			dT += radiant[j].dT;
+			f += radiant[j].f;
+			offer = std::max(offer, radiant[j].offer);
+		}
+		float *v = radiant[i].v;
+		v[F_temperature] += dT / std::max(1.0f, f);
+		if (offer > 0) v[F_fire_strength] = std::max(v[F_fire_strength], offer);
+		i = j;
+	}
+	// Ignition after the heat: a cell heated and offered strength this tick catches this tick, so a fire
+	// advances one generation per tick and its spread does not depend on how many passes see the heat.
+	// The strongest offer it received is an element's fire_strength or a burning neighbour's.
+	// ponytail: hot non-burning sources never ignite; give them an offer if lava or hot metal should.
+	sim.each_active([&](Sim::Cell &c) {
+		if (c.v[F_burn] > 0) return;
+		const MaterialProps &p = c.p;
 		const float offer = c.v[F_fire_strength];
 		if (std::isnan(p.ignition_temperature) || offer < MIN_STRENGTH) return;
 		if (c.v[F_wetness] >= WET_IGNITION) return;
 		if (sim.absolute(c, F_temperature) < p.ignition_temperature) return;
-		burn = p.burn_duration;
+		c.v[F_burn] = p.burn_duration;
 		c.v[F_fire_strength] = offer * p.fire_spread;
 	});
 }

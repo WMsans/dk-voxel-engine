@@ -598,6 +598,36 @@ int main() {
 			CHECK(removed > 0, "removed[wood] = %.3f", removed);
 		}
 
+		{ // radiant heat alone lifts a face neighbour toward burn_temperature in one tick, and not past it.
+			// Conduction is off, so the only heat path is RADIANT_RATE; this pins that builder default.
+			Volume v(2, 2, 2, 0.5f);
+			v.edit(BOX, BUILD, {8, 8, 8}, {2, 2, 2}, ID, 1, 0, 1, false);
+			chem::Sim s(0.5f);
+			props(s);
+			s.props[1].thermal_conductivity = 0;
+			std::vector<chem::Zone> z{{{8, 8, 8}, 40}};
+			std::vector<chem::CellChange> o;
+			chem::Element one = fire({8, 8, 8}, 1.0f);
+			one.half = {0.05f, 0.05f, 0.05f}; // too small for a cell centre: only the centre cell is lit
+			s.add_element(one);
+			int lit = -1;
+			for (int i = 0; i < 100 && lit < 0; i++) {
+				s.tick(v, z, 0.1f, o);
+				v.apply_cells(o);
+				o.clear();
+				if (s.field(16, 16, 16, chem::F_burn) > 0) lit = i;
+			}
+			CHECK(lit >= 0, "centre never lit");
+			const float before = s.field(16, 17, 16, chem::F_temperature) + s.world.ambient;
+			s.tick(v, z, 0.1f, o);
+			v.apply_cells(o);
+			o.clear();
+			const float after = s.field(16, 17, 16, chem::F_temperature) + s.world.ambient;
+			printf("  radiant: neighbour %.0f -> %.0f C\n", before, after);
+			CHECK(after > before + 0.15f * (700 - before), "radiant heat is too slow: %.0f -> %.0f C", before, after);
+			CHECK(after < 700, "radiant heat overshot to %.0f C", after);
+		}
+
 		{ // a 1x1x20 wood column burns all the way to the top
 			Volume v(2, 4, 2, 0.5f);
 			v.edit(BOX, BUILD, {8.0f, 8.0f, 7.25f}, {0.4f, 0.4f, 5.0f}, ID, 1, 0, 1, false);
@@ -620,8 +650,12 @@ int main() {
 		}
 
 		{ // a grass plane: the fire spreads past 6 m and stops before 15 m, and everything settles.
-			// 1 m cells and 0.25 s ticks: 600 ticks is also the ~140 s of cooling the scorched cells need to
-			// fall below the temperature epsilon, and at 0.5 m cells the fire cannot pass 6 m in that time.
+			// 1 m cells and 0.25 s ticks. The shipped 0.1 s tick is not usable with these bars: spread is a
+			// per-tick generation chain, so at 0.1 s the same fire reaches 13.5 m and 600 ticks is only 60 s of
+			// cooling where the 0.05/s temperature relax needs ~140 s (1310 cells still active). See the Task 3
+			// fix report.
+			// shortcut: 0.25 s ticks keep this test inside the paused bars; re-pin when the brief's tick or its
+			// 15 m / settle bounds are revised.
 			const float cell = 1.0f;
 			Volume v(8, 2, 8, cell); // 128 x 32 x 128 cells
 			v.edit(BOX, BUILD, {64, 7.5f, 64}, {60, 1.1f, 60}, ID, 3, 0, 1, false); // soil, 2 cells deep
