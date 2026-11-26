@@ -38,14 +38,15 @@ void Sim::remove_element(int id) {
 	elements.erase(id);
 }
 
-int Sim::add_body(uint8_t material, Vec3 center, float radius, const float init[FIELD_COUNT]) {
+int Sim::add_body(uint8_t material, Vec3 center, float radius, const float init[FIELD_COUNT], int id) {
 	Body b{};
 	b.material = material;
 	b.center = center;
 	b.radius = radius;
 	for (int f = 0; f < FIELD_COUNT; f++) b.v[f] = init ? init[f] : 0.0f;
-	bodies[next_body] = b;
-	return next_body++;
+	if (id <= 0) id = next_body++;
+	bodies[id] = b;
+	return id;
 }
 
 void Sim::move_body(int id, Vec3 center) {
@@ -55,6 +56,7 @@ void Sim::move_body(int id, Vec3 center) {
 
 void Sim::remove_body(int id) {
 	bodies.erase(id);
+	burned.erase(std::remove(burned.begin(), burned.end(), id), burned.end());
 }
 
 const Sim::Body *Sim::body(int id) const {

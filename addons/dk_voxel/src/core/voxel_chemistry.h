@@ -82,6 +82,10 @@ struct ChemState {
 	void move_element(int id, const Vec3 &center, const float basis[9]);
 	void remove_element(int id);
 
+	int add_body(uint8_t material, const Vec3 &center, float radius, const float init[chem::FIELD_COUNT]);
+	void move_body(int id, const Vec3 &center);
+	void remove_body(int id);
+
 	// Takes the newest snapshot into `latest`; false when there is none or it belongs to another generation.
 	bool take(uint64_t gen);
 
@@ -93,10 +97,13 @@ struct ChemState {
 
 private:
 	struct Op {
-		enum Kind : uint8_t { ADD_ELEMENT, MOVE_ELEMENT, REMOVE_ELEMENT } kind = ADD_ELEMENT;
+		enum Kind : uint8_t { ADD_ELEMENT, MOVE_ELEMENT, REMOVE_ELEMENT, ADD_BODY, MOVE_BODY, REMOVE_BODY } kind = ADD_ELEMENT;
 		uint64_t gen = 0; // queued for a generation that a reset() dropped: the thread skips it
 		int id = 0;
 		chem::Element element;
+		uint8_t material = 0;
+		float radius = 0.0f;
+		float init[chem::FIELD_COUNT] = {};
 		Vec3 center;
 		float basis[9] = {};
 	};
@@ -124,6 +131,7 @@ private:
 	bool props_dirty = false; // guarded by m
 	bool fresh = false; // guarded by m
 	int next_element = 1; // main thread only
+	int next_body = 1; // main thread only
 };
 
 } // namespace dkv

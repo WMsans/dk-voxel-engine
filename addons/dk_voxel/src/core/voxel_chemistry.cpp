@@ -112,6 +112,39 @@ void ChemState::remove_element(int id) {
 	ops.push_back(o);
 }
 
+int ChemState::add_body(uint8_t material, const Vec3 &center, float radius, const float init[chem::FIELD_COUNT]) {
+	std::lock_guard lk(m);
+	Op o;
+	o.kind = Op::ADD_BODY;
+	o.gen = gen;
+	o.id = next_body++;
+	o.material = material;
+	o.center = center;
+	o.radius = radius;
+	for (int f = 0; f < chem::FIELD_COUNT; f++) o.init[f] = init[f];
+	ops.push_back(o);
+	return o.id;
+}
+
+void ChemState::move_body(int id, const Vec3 &center) {
+	std::lock_guard lk(m);
+	Op o;
+	o.kind = Op::MOVE_BODY;
+	o.gen = gen;
+	o.id = id;
+	o.center = center;
+	ops.push_back(o);
+}
+
+void ChemState::remove_body(int id) {
+	std::lock_guard lk(m);
+	Op o;
+	o.kind = Op::REMOVE_BODY;
+	o.gen = gen;
+	o.id = id;
+	ops.push_back(o);
+}
+
 bool ChemState::take(uint64_t g) {
 	std::lock_guard lk(m);
 	if (!fresh) return false;
@@ -133,6 +166,9 @@ void ChemState::apply(const Op &o) {
 	case Op::ADD_ELEMENT: sim->add_element(o.element, o.id); break;
 	case Op::MOVE_ELEMENT: sim->move_element(o.id, o.center, o.basis); break;
 	case Op::REMOVE_ELEMENT: sim->remove_element(o.id); break;
+	case Op::ADD_BODY: sim->add_body(o.material, o.center, o.radius, o.init, o.id); break;
+	case Op::MOVE_BODY: sim->move_body(o.id, o.center); break;
+	case Op::REMOVE_BODY: sim->remove_body(o.id); break;
 	}
 }
 

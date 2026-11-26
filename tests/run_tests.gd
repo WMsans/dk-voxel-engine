@@ -67,6 +67,29 @@ func wood_set(id: int) -> VoxelMaterialSet:
 	return set
 
 
+## Wood id 1 and grass id 2: the core selftest's burning materials, both thermal.
+func fire_set() -> VoxelMaterialSet:
+	var defs: Array[VoxelMaterialDef] = []
+	for i in 3:
+		var d := VoxelMaterialDef.new()
+		if i == 1:
+			d.chem_ignition_temperature = 250.0
+			d.chem_burn_duration = 3.0
+			d.chem_burn_temperature = 700.0
+			d.chem_fire_spread = 1.0
+			d.chem_thermal_conductivity = 0.5
+		elif i == 2:
+			d.chem_ignition_temperature = 200.0
+			d.chem_burn_duration = 1.5
+			d.chem_burn_temperature = 500.0
+			d.chem_fire_spread = 0.9
+			d.chem_thermal_conductivity = 0.5
+		defs.append(d)
+	var set := VoxelMaterialSet.new()
+	set.materials = defs
+	return set
+
+
 ## Chemistry ticks on its own thread in real time, so a wait for it is in seconds, not frames: headless runs
 ## _process far faster than the 60 fps the brief's frame budgets assume.
 func await_seconds(seconds: float) -> void:
@@ -1053,6 +1076,120 @@ func _initialize() -> void:
 	c8.free()
 	far8.free()
 	near8.free()
+
+	# Chemistry Task 7: a torn fragment keeps the fire it was torn from and burns out on its own clock.
+	var c9 := VoxelWorld.new()
+	c9.bounds_size = Vector3i(4, 4, 4)
+	c9.cell_size = 0.5
+	c9.material_set = fire_set()
+	root.add_child(c9)
+	c9.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3) # ground slab, top y = 2
+	c9.build_box(Transform3D(Basis(), Vector3(16, 5, 16)), Vector3(2, 2, 0.5), 1) # wooden wall
+	var cv9 := VoxelViewer.new()
+	cv9.position = Vector3(16, 10, 16)
+	root.add_child(cv9)
+	check(await await_ready(c9, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "chemistry: the fragment wall is ready")
+	c9.add_element_sphere(Vector3(16, 5, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 5.0)
+	var lit9 := await await_chem(10.0, func() -> bool: return c9.get_chemistry(Vector3(16, 5, 16)).burning)
+	check(lit9, "chemistry: the wooden wall caught fire")
+	var f9: VoxelFragment = c9.tear_sphere(Vector3(16, 5, 16), 1.2, 0)
+	check(f9 != null and f9.is_burning(), "chemistry: the torn fragment is burning")
+	if f9 != null:
+		check(f9.get_temperature() > 250.0 and f9.get_chem_color().b > 0.0, "chemistry: the fragment carries its heat and fire colour")
+		var b9 := Node3D.new()
+		b9.position = f9.get_center()
+		root.add_child(b9)
+		var gone9: Array = []
+		c9.fragment_burned_out.connect(func(f: VoxelFragment) -> void: gone9.append(f))
+		c9.track_fragment(f9, b9)
+		var burned9 := await await_chem(5.0, func() -> bool: return not gone9.is_empty())
+		check(burned9 and gone9[0] == f9, "chemistry: the fragment burned out within burn_duration + 2 s")
+		b9.free()
+	c9.free()
+	cv9.free()
+
+	# Chemistry Task 7: a burning fragment's body lights the grass under it within 120 frames (2 s at 60 fps).
+	var c10 := VoxelWorld.new()
+	c10.bounds_size = Vector3i(4, 4, 4)
+	c10.cell_size = 0.5
+	c10.material_set = fire_set()
+	root.add_child(c10)
+	c10.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	c10.build_box(Transform3D(Basis(), Vector3(16, 5, 16)), Vector3(2, 2, 0.5), 1)
+	c10.build_box(Transform3D(Basis(), Vector3(8, 3, 16)), Vector3(2, 1, 2), 2) # grass block, top y = 4
+	var cv10 := VoxelViewer.new()
+	cv10.position = Vector3(16, 10, 16)
+	root.add_child(cv10)
+	check(await await_ready(c10, AABB(Vector3(4, 0, 8), Vector3(20, 16, 16))), "chemistry: the grass and wall are ready")
+	c10.add_element_sphere(Vector3(16, 5, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 5.0)
+	var lit10 := await await_chem(10.0, func() -> bool: return c10.get_chemistry(Vector3(16, 5, 16)).burning)
+	check(lit10, "chemistry: the wall for the fragment caught fire")
+	var f10: VoxelFragment = c10.tear_sphere(Vector3(16, 5, 16), 1.2, 0)
+	check(f10 != null and f10.is_burning(), "chemistry: the fragment for the grass is burning")
+	if f10 != null:
+		var b10 := Node3D.new()
+		b10.position = f10.get_center()
+		root.add_child(b10)
+		c10.track_fragment(f10, b10)
+		b10.position = Vector3(8, 4.3, 16) # move the burning body onto the grass
+		var ignited10 := await await_chem(2.0, func() -> bool: return c10.get_chemistry(Vector3(8, 3.75, 16)).burning)
+		check(ignited10, "chemistry: the burning fragment ignites the grass under it")
+		b10.free()
+	c10.free()
+	cv10.free()
+
+	# Chemistry Task 7: merging a burning fragment writes its state into the cells it builds, so the wood it
+	# is fused into keeps burning.
+	var c12 := VoxelWorld.new()
+	c12.bounds_size = Vector3i(4, 4, 4)
+	c12.cell_size = 0.5
+	c12.material_set = fire_set()
+	root.add_child(c12)
+	c12.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	c12.build_box(Transform3D(Basis(), Vector3(16, 5, 16)), Vector3(2, 2, 0.5), 1)
+	c12.build_box(Transform3D(Basis(), Vector3(24, 3, 16)), Vector3(1, 1, 1), 1) # wood to fuse into
+	var cv12 := VoxelViewer.new()
+	cv12.position = Vector3(16, 10, 16)
+	root.add_child(cv12)
+	check(await await_ready(c12, AABB(Vector3(8, 0, 8), Vector3(32, 16, 16))), "chemistry: the merge target is ready")
+	c12.add_element_sphere(Vector3(16, 5, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 5.0)
+	var lit12 := await await_chem(10.0, func() -> bool: return c12.get_chemistry(Vector3(16, 5, 16)).burning)
+	check(lit12, "chemistry: the wall for the merge caught fire")
+	var f12: VoxelFragment = c12.tear_sphere(Vector3(16, 5, 16), 1.2, 0)
+	check(f12 != null and f12.is_burning(), "chemistry: the fragment for the merge is burning")
+	if f12 != null:
+		c12.merge_fragment(f12, Transform3D(Basis(), Vector3(24, 3, 16)))
+		var kept12 := await await_chem(3.0, func() -> bool: return c12.get_chemistry(Vector3(24, 3.25, 16)).burning)
+		check(kept12, "chemistry: a merged burning fragment keeps the wood burning")
+	c12.free()
+	cv12.free()
+
+	# Chemistry Task 7 Review Focus 3: the game frees a fragment's body without calling untrack_fragment.
+	# The fragment is dropped quietly: no error, no burned-out signal.
+	var c11 := VoxelWorld.new()
+	c11.bounds_size = Vector3i(4, 2, 4)
+	c11.cell_size = 0.5
+	root.add_child(c11)
+	c11.build_box(Transform3D(Basis(), Vector3(16, 4, 16)), Vector3(15, 3, 15), 3)
+	var cv11 := VoxelViewer.new()
+	cv11.position = Vector3(16, 12, 16)
+	root.add_child(cv11)
+	check(await await_ready(c11, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "chemistry: the freed-body ground is ready")
+	var f11: VoxelFragment = c11.tear_sphere(Vector3(16, 6.5, 16), 1.0, 0)
+	check(f11 != null, "chemistry: the freed-body fragment was torn")
+	if f11 != null:
+		var b11 := Node3D.new()
+		b11.position = f11.get_center()
+		root.add_child(b11)
+		var signals11 := 0
+		c11.fragment_burned_out.connect(func(_f: VoxelFragment) -> void: signals11 += 1)
+		c11.track_fragment(f11, b11)
+		b11.queue_free()
+		for i in 30:
+			await process_frame
+		check(not is_instance_valid(b11) and signals11 == 0, "chemistry: a freed body is untracked quietly")
+	c11.free()
+	cv11.free()
 
 	print("ALL GODOT TESTS PASSED" if failed == 0 else "FAILED (%d)" % failed)
 	quit(1 if failed else 0)

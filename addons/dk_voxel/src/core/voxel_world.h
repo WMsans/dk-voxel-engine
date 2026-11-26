@@ -11,8 +11,10 @@
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/classes/ref.hpp>
 #include <godot_cpp/classes/ref_counted.hpp>
+#include <godot_cpp/variant/color.hpp>
 
 #include <memory>
+#include <vector>
 
 using namespace godot;
 
@@ -31,15 +33,30 @@ public:
 	float volume = 0; // m^3
 	Dictionary materials; // material id -> m^3, the shape of an edit's `removed`
 	Ref<ArrayMesh> mesh;
+	// Chemical state of the whole piece, updated from each snapshot; absolute, like a body's.
+	float temperature = 0.0f, wetness = 0.0f, charge = 0.0f, fire_strength = 0.0f, burn = 0.0f;
+	bool burning = false;
 
 	Ref<ArrayMesh> get_mesh() const { return mesh; }
 	Vector3 get_center() const { return center; }
 	float get_volume() const { return volume; }
 	Dictionary get_materials() const { return materials; }
+	float get_temperature() const { return temperature; }
+	float get_wetness() const { return wetness; }
+	float get_charge() const { return charge; }
+	bool is_burning() const { return burning; }
+	Color get_chem_color() const;
 };
 
 class VoxelWorld : public Node3D {
 	GDCLASS(VoxelWorld, Node3D)
+
+	struct FragmentTrack {
+		ObjectID node;
+		Ref<VoxelFragment> fragment;
+		int body = 0;
+	};
+	std::vector<FragmentTrack> tracks;
 
 	std::unique_ptr<dkv::WorldState> st;
 
@@ -68,6 +85,9 @@ class VoxelWorld : public Node3D {
 	// one batch every CHEM_APPLY_SECONDS.
 	void chem_process(double delta);
 	void apply_chem_changes();
+	// Follows each tracked fragment's body to its node and applies the snapshot to it; a freed node is dropped
+	// quietly. Emits fragment_burned_out once for a body the sim reports burned out.
+	void process_fragments();
 
 protected:
 	static void _bind_methods();
@@ -103,6 +123,10 @@ public:
 	Ref<VoxelFragment> tear_sphere(Vector3 center, float radius, int power);
 	// Builds the fragment back into the terrain, its centre of mass at xf.origin, turned by xf.basis.
 	Dictionary merge_fragment(const Ref<VoxelFragment> &fragment, const Transform3D &xf);
+	// Ties a fragment's chemistry to a body's node from now on: the body follows the node every frame and its
+	// state comes back on the fragment. Tracking the same fragment again replaces the old body.
+	void track_fragment(const Ref<VoxelFragment> &fragment, Node3D *node);
+	void untrack_fragment(const Ref<VoxelFragment> &fragment);
 	// The terrain material with its texture projection in object space, for meshes of fragments on moving
 	// bodies. Follows the material set. A material that is not a ShaderMaterial is returned as it is.
 	Ref<Material> get_fragment_material();

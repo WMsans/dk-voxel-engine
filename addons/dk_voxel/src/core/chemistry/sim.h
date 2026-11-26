@@ -68,7 +68,7 @@ public:
 	void move_element(int id, Vec3 center, const float basis[9]);
 	void remove_element(int id);
 
-	int add_body(uint8_t material, Vec3 center, float radius, const float init[FIELD_COUNT]);
+	int add_body(uint8_t material, Vec3 center, float radius, const float init[FIELD_COUNT], int id = 0);
 	void move_body(int id, Vec3 center);
 	void remove_body(int id);
 	const Body *body(int id) const;

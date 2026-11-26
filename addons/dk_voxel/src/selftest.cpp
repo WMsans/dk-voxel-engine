@@ -885,6 +885,22 @@ int main() {
 			CHECK(s.take_burned_out().empty(), "a stone body burned out");
 		}
 
+		{ // remove_body drops the id from the burned report: a freed fragment must not report burned out
+			Volume v(2, 2, 2, 0.5f);
+			chem::Sim s(0.5f);
+			props(s);
+			float init[chem::FIELD_COUNT] = {};
+			init[chem::F_burn] = 0.05f; // one tick of burn left
+			init[chem::F_fire_strength] = 1;
+			const int id = s.add_body(1, {8, 9, 8}, 1.0f, init);
+			std::vector<chem::Zone> z{{{8, 9, 8}, 40}};
+			s.tick(v, z, 0.1f, out);
+			v.apply_cells(out);
+			out.clear();
+			s.remove_body(id);
+			CHECK(s.take_burned_out().empty(), "a removed body was still reported burned out");
+		}
+
 		{ // a wood body at rest on burning wood ignites
 			Volume v(2, 2, 2, 0.5f);
 			v.edit(BOX, BUILD, {8, 8, 8}, {2, 2, 2}, ID, 1, 0, 1, false);
