@@ -410,6 +410,47 @@ EditResult Volume::edit(Shape shape, Mode mode, Vec3 c, Vec3 half, const float B
 	return res;
 }
 
+EditResult Volume::apply_cells(const std::vector<chem::CellChange> &changes) {
+	EditResult res;
+	if (changes.empty()) return res;
+	int cl[3] = {INT32_MAX, INT32_MAX, INT32_MAX}, ch[3] = {INT32_MIN, INT32_MIN, INT32_MIN};
+	std::unique_lock lk(mtx);
+	for (const chem::CellChange &c : changes) {
+		const Voxel v = get_unlocked(c.x, c.y, c.z);
+		if (v.d < 128 || v.m != c.from) continue; // stale: a dig or a build got here first
+		Voxel *dst = writable(c.x, c.y, c.z); // marks the chunk modified
+		if (!dst) continue; // endless: the chunk is not loaded
+		if (c.to == chem::REMOVE) {
+			res.removed[v.m] += v.d / 255.0f;
+			dst->d = 0;
+		} else {
+			dst->m = (uint8_t)c.to;
+		}
+		const int p[3] = {c.x, c.y, c.z};
+		for (int i = 0; i < 3; i++) {
+			cl[i] = std::min(cl[i], p[i]);
+			ch[i] = std::max(ch[i], p[i]);
+		}
+		for (int a = 0; a < 3; a++) // the six edges of this voxel: the ones it starts, and the ones before it
+			for (int back = 0; back < 2; back++) {
+				int e[3] = {c.x, c.y, c.z};
+				e[a] -= back;
+				if (uint8_t *hd = hermite_at(e[0], e[1], e[2], false)) hd[a * 3] = 0;
+			}
+		res.changed = true;
+	}
+	if (!res.changed) return res;
+	for (int i = 0; i < 3; i++) { // as edit(): a written voxel moves the mesh of the chunks that read it
+		res.cmin[i] = floordiv(cl[i] - 1 - 3, CHUNK);
+		res.cmax[i] = floordiv(ch[i] + 2, CHUNK);
+		if (bounded) {
+			res.cmin[i] = std::max(res.cmin[i], bmin[i]);
+			res.cmax[i] = std::min(res.cmax[i], bmax[i] - 1);
+		}
+	}
+	return res;
+}
+
 SdfGrid Volume::capture(const SdfGrid &shape, int power) const {
 	SdfGrid out = shape;
 	out.mat.resize(out.sd.size());

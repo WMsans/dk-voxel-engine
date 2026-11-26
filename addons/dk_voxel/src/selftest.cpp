@@ -539,6 +539,156 @@ int main() {
 		CHECK(u.chunk_count() == 0 && u.active_count() == 0, "an unloaded chunk kept %zu chunks %zu active", u.chunk_count(), u.active_count());
 	}
 
+	printf("chemistry fire\n");
+	{
+		// 1 = wood (burns away), 2 = grass (burns to 3), 3 = soil (inert).
+		auto props = [](chem::Sim &s) {
+			s.props[1].ignition_temperature = 250;
+			s.props[1].burn_duration = 3;
+			s.props[1].burn_temperature = 700;
+			s.props[1].fire_spread = 1;
+			s.props[1].thermal_conductivity = 0.5f;
+			s.props[1].burnt_material = chem::REMOVE;
+			s.props[2].ignition_temperature = 200;
+			s.props[2].burn_duration = 1.5f;
+			s.props[2].burn_temperature = 500;
+			s.props[2].fire_spread = 0.9f;
+			s.props[2].burnt_material = 3;
+		};
+		auto element = [](Vec3 c, float life, uint64_t mask) {
+			chem::Element e;
+			e.shape = SPHERE;
+			e.center = c;
+			e.half = {0.6f, 0.6f, 0.6f};
+			for (int i = 0; i < 9; i++) e.basis[i] = i % 4 == 0 ? 1.0f : 0.0f;
+			for (int f = 0; f < chem::FIELD_COUNT; f++) e.target[f] = 0;
+			e.mask = mask;
+			e.rate = 4;
+			e.life = life;
+			return e;
+		};
+		auto fire = [&](Vec3 c, float life) {
+			chem::Element e = element(c, life, 1ull << chem::F_temperature | 1ull << chem::F_fire_strength);
+			e.target[chem::F_temperature] = 600;
+			e.target[chem::F_fire_strength] = 1;
+			return e;
+		};
+		std::vector<chem::CellChange> out;
+
+		{ // a small wood box, lit at its centre, burns away to nothing
+			Volume v(2, 2, 2, 0.5f);
+			v.edit(BOX, BUILD, {8, 8, 8}, {2, 2, 2}, ID, 1, 0, 1, false);
+			chem::Sim s(0.5f);
+			props(s);
+			std::vector<chem::Zone> z{{{8, 8, 8}, 40}};
+			s.add_element(fire({8, 8, 8}, 1.0f));
+			bool away = false;
+			float removed = 0;
+			for (int i = 0; i < 300; i++) {
+				s.tick(v, z, 0.1f, out);
+				for (const chem::CellChange &c : out) away |= c.to == chem::REMOVE;
+				EditResult r = v.apply_cells(out);
+				removed += r.removed[1];
+				out.clear();
+			}
+			bool gone = true;
+			for (int zc = 10; zc < 22; zc++) for (int yc = 10; yc < 22; yc++) for (int xc = 10; xc < 22; xc++) gone &= v.get(xc, yc, zc).d < 128;
+			CHECK(away, "wood never transitioned to REMOVE");
+			CHECK(gone, "wood box not burned through");
+			CHECK(removed > 0, "removed[wood] = %.3f", removed);
+		}
+
+		{ // a 1x1x20 wood column burns all the way to the top
+			Volume v(2, 4, 2, 0.5f);
+			v.edit(BOX, BUILD, {8.0f, 8.0f, 7.25f}, {0.4f, 0.4f, 5.0f}, ID, 1, 0, 1, false);
+			int solid = 0;
+			for (int k = 0; k < 32; k++) solid += v.get(16, 16, k).d >= 128;
+			printf("  column: %d cells\n", solid);
+			chem::Sim s(0.5f);
+			props(s);
+			std::vector<chem::Zone> z{{{8, 8, 8}, 40}};
+			s.add_element(fire({8.0f, 8.0f, 2.75f}, 1.0f));
+			for (int i = 0; i < 600; i++) {
+				s.tick(v, z, 0.1f, out);
+				v.apply_cells(out);
+				out.clear();
+			}
+			int left = 0;
+			for (int k = 0; k < 32; k++) left += v.get(16, 16, k).d >= 128;
+			CHECK(solid == 20, "column is %d cells", solid);
+			CHECK(left == 0, "%d of %d column cells left", left, solid);
+		}
+
+		{ // a grass plane: the fire spreads past 6 m and stops before 15 m, and everything settles.
+			// 1 m cells and 0.25 s ticks: 600 ticks is also the ~140 s of cooling the scorched cells need to
+			// fall below the temperature epsilon, and at 0.5 m cells the fire cannot pass 6 m in that time.
+			const float cell = 1.0f;
+			Volume v(8, 2, 8, cell); // 128 x 32 x 128 cells
+			v.edit(BOX, BUILD, {64, 7.5f, 64}, {60, 1.1f, 60}, ID, 3, 0, 1, false); // soil, 2 cells deep
+			v.edit(BOX, BUILD, {64, 9.5f, 64}, {60, 1.1f, 60}, ID, 2, 0, 1, false); // grass on top
+			chem::Sim s(cell);
+			props(s);
+			std::vector<chem::Zone> z{{{64, 10, 64}, 100}};
+			s.add_element(fire({64.5f, 9.5f, 64.5f}, 1.0f));
+			for (int i = 0; i < 600; i++) {
+				s.tick(v, z, 0.25f, out);
+				v.apply_cells(out);
+				out.clear();
+			}
+			float reach = 0; // farthest burnt cell from the plane's centre, metres
+			int burnt = 0;
+			for (int xc = 0; xc < 128; xc++) for (int zc = 0; zc < 128; zc++) for (int yc = 10; yc < 12; yc++) {
+				if (v.get(xc, yc, zc).m != 3) continue; // still grass
+				burnt++;
+				const float dx = (xc + 0.5f) * cell - 64.5f, dz = (zc + 0.5f) * cell - 64.5f;
+				reach = std::max(reach, std::sqrt(dx * dx + dz * dz));
+			}
+			printf("  grass fire: %d cells burnt, reach %.1f m, %zu active at the end\n", burnt, reach, s.active_count());
+			CHECK(burnt > 0 && reach >= 6, "grass fire did not spread: %d cells, %.1f m", burnt, reach);
+			CHECK(reach <= 15, "grass fire went too far: %.1f m", reach);
+			CHECK(s.active_count() == 0, "grass fire left %zu active cells", s.active_count());
+		}
+
+		{ // wet wood takes longer to catch than dry wood
+			auto first = [&](bool wet) {
+				Volume v(2, 2, 2, 0.5f);
+				v.edit(BOX, BUILD, {8, 8, 8}, {2, 2, 2}, ID, 1, 0, 1, false);
+				chem::Sim s(0.5f);
+				props(s);
+				std::vector<chem::Zone> z{{{8, 8, 8}, 40}};
+				std::vector<chem::CellChange> o;
+				if (wet) {
+					chem::Element w = element({8, 8, 8}, 1.0f, 1ull << chem::F_wetness);
+					w.target[chem::F_wetness] = 1;
+					s.add_element(w);
+					for (int i = 0; i < 10; i++) s.tick(v, z, 0.1f, o); // the element expires at 1 s
+					CHECK(s.field(16, 16, 16, chem::F_wetness) > 0.5f, "wetting did not take: %.2f", s.field(16, 16, 16, chem::F_wetness));
+					o.clear();
+				}
+				s.add_element(fire({8, 8, 8}, 1.0f));
+				for (int i = 0; i < 300; i++) {
+					s.tick(v, z, 0.1f, o);
+					if (!o.empty()) return i;
+				}
+				return -1;
+			};
+			const int dry = first(false), soaked = first(true);
+			printf("  ignition tick: dry %d, wet %d\n", dry, soaked);
+			CHECK(dry >= 0 && soaked > dry, "wet wood caught at tick %d, dry at %d", soaked, dry);
+		}
+
+		{ // a transition for a cell a dig already removed is dropped
+			Volume v(2, 2, 2, 0.5f);
+			v.edit(BOX, BUILD, {8, 8, 8}, {2, 2, 2}, ID, 1, 0, 1, false);
+			v.edit(SPHERE, ERASE, {8, 8, 8}, {1, 0, 0}, ID, 0, 3, 1, false);
+			EditResult r = v.apply_cells({{16, 16, 16, 1, chem::REMOVE}});
+			CHECK(!r.changed && v.get(16, 16, 16).m == 1, "a stale change landed: changed %d m %d", r.changed, v.get(16, 16, 16).m);
+			v.edit(BOX, BUILD, {8, 8, 8}, {2, 2, 2}, ID, 5, 0, 1, false); // the cell is solid again, as another material
+			EditResult q = v.apply_cells({{16, 16, 16, 1, chem::REMOVE}});
+			CHECK(!q.changed && v.get(16, 16, 16).m == 5, "a change for another material landed: changed %d m %d", q.changed, v.get(16, 16, 16).m);
+		}
+	}
+
 	printf(failures ? "FAILED (%d)\n" : "ALL CORE TESTS PASSED\n", failures);
 	return failures ? 1 : 0;
 }
