@@ -711,6 +711,36 @@ int main() {
 			CHECK(dry >= 0 && soaked > dry, "wet wood caught at tick %d, dry at %d", soaked, dry);
 		}
 
+		{ // a cell that burnt out this tick must not be re-lit by a neighbour's offer in the same tick.
+			// Grass (burns to soil) sits next to burning wood at a lower x, so the lighting element activates it
+			// first and the fire pass sees it burn out before the wood is visited and offers it strength. It must
+			// stay soil: re-lit with grass's burn while its voxel is already soil, it burns as soil and falls out.
+			Volume v(2, 2, 2, 0.5f);
+			v.edit(BOX, BUILD, {7.0f, 4.0f, 4.0f}, {0.25f, 0.25f, 0.25f}, ID, 2, 0, 1, false); // cell 14 is grass
+			v.edit(BOX, BUILD, {7.25f, 4.0f, 4.0f}, {0.3f, 0.25f, 0.25f}, ID, 1, 0, 1, false); // wood: 14 and 15, 14 keeps the denser grass
+			const Voxel grass = v.get(14, 8, 8), wood = v.get(15, 8, 8);
+			CHECK(grass.m == 2 && grass.d >= 128 && wood.m == 1 && wood.d >= 128, "setup: grass m %d d %d, wood m %d d %d", grass.m, grass.d, wood.m, wood.d);
+			chem::Sim s(0.5f);
+			props(s);
+			std::vector<chem::Zone> z{{{7.5f, 4.25f, 4.25f}, 5}};
+			chem::Element lit = element({7.5f, 4.25f, 4.25f}, 0.5f, 1ull << chem::F_temperature | 1ull << chem::F_fire_strength);
+			lit.shape = BOX;
+			lit.half = {0.5f, 0.2f, 0.2f}; // the two cells and nothing else
+			lit.target[chem::F_temperature] = 600;
+			lit.target[chem::F_fire_strength] = 1;
+			s.add_element(lit);
+			bool relit = false;
+			for (int i = 0; i < 40; i++) {
+				s.tick(v, z, 0.1f, out);
+				v.apply_cells(out);
+				out.clear();
+				if (v.get(14, 8, 8).m == 3) relit |= s.field(14, 8, 8, chem::F_burn) > 0;
+			}
+			printf("  burnout: grass cell m %d d %d\n", v.get(14, 8, 8).m, v.get(14, 8, 8).d);
+			CHECK(v.get(14, 8, 8).m == 3 && v.get(14, 8, 8).d >= 128, "the burnt-out cell re-lit as soil: m %d d %d", v.get(14, 8, 8).m, v.get(14, 8, 8).d);
+			CHECK(!relit, "the burnt-out cell started burning again");
+		}
+
 		{ // a transition for a cell a dig already removed is dropped
 			Volume v(2, 2, 2, 0.5f);
 			v.edit(BOX, BUILD, {8, 8, 8}, {2, 2, 2}, ID, 1, 0, 1, false);

@@ -51,6 +51,7 @@ DKV_CHEM_RULE(fire) {
 		float dT, f, offer;
 	};
 	std::vector<Radiant> radiant;
+	std::vector<float *> spent; // cells that burnt out this tick
 	sim.each_active([&](Sim::Cell &c) {
 		float &burn = c.v[F_burn];
 		if (burn <= 0) return; // ignition is the next pass, so it sees this pass's heat and offer
@@ -77,7 +78,7 @@ DKV_CHEM_RULE(fire) {
 		burn -= dt;
 		if (burn <= 0) {
 			sim.transition(c, p.burnt_material); // this tick's pass: the cell keeps its state
-			c.v[F_fire_strength] = 0;           // spent: the ignition pass must not catch the same cell again
+			spent.push_back(c.v);
 		}
 	});
 	// Several sources on one cell share the approach to their target instead of stacking past it: each moves
@@ -98,6 +99,10 @@ DKV_CHEM_RULE(fire) {
 		if (offer > 0) v[F_fire_strength] = std::max(v[F_fire_strength], offer);
 		i = j;
 	}
+	// A spent cell was collected as a non-burning neighbour by a still-burning one, so the apply above put an
+	// offer back into its zeroed fire_strength. Zero it here, after the apply and before ignition: otherwise the
+	// ignition pass re-lights it with its old material's properties, and next tick the new material burns.
+	for (float *v : spent) v[F_fire_strength] = 0;
 	// Ignition after the heat: a cell heated and offered strength this tick catches this tick, so a fire
 	// advances one generation per tick and its spread does not depend on how many passes see the heat.
 	// The strongest offer it received is an element's fire_strength or a burning neighbour's.
