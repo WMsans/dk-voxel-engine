@@ -152,11 +152,15 @@ void ChemState::fill_snapshot(uint64_t g, const std::vector<chem::Zone> &zn) {
 		scratch.tex_side = 0;
 		return;
 	}
-	// ponytail: one cube around the first viewer; one per viewer if split-screen arrives.
-	const chem::Zone &zone = zn.front();
-	const int side = std::min(128, (int)std::ceil(2.0f * zone.radius / cell) + 2);
+	// One cube, around the viewer nearest the world origin (zones are volume space): with two viewers the first
+	// one in the group is not the one the queries are about.
+	// ponytail: one cube; one per viewer if split-screen arrives.
+	const chem::Zone *zone = &zn.front();
+	for (const chem::Zone &z : zn)
+		if (z.center.len() < zone->center.len()) zone = &z;
+	const int side = std::min(128, (int)std::ceil(2.0f * zone->radius / cell) + 2);
 	int lo[3];
-	for (int i = 0; i < 3; i++) lo[i] = (int)std::floor(zone.center[i] / cell - side * 0.5f);
+	for (int i = 0; i < 3; i++) lo[i] = (int)std::floor(zone->center[i] / cell - side * 0.5f);
 	scratch.tex_origin = Vector3i(lo[0], lo[1], lo[2]);
 	scratch.tex_side = side;
 	scratch.tex.resize((size_t)side * side * side * 4);

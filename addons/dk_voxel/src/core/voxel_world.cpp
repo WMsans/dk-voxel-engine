@@ -517,7 +517,7 @@ int VoxelWorld::add_element_box(const Transform3D &xf, Vector3 half, const Dicti
 	e.shape = dkv::BOX;
 	e.center = {(float)l.origin.x, (float)l.origin.y, (float)l.origin.z};
 	e.half = {(float)half.x, (float)half.y, (float)half.z};
-	for (int i = 0; i < 9; i++) e.basis[i] = (float)b[i % 3][i / 3];
+	for (int i = 0; i < 9; i++) e.basis[i] = (float)b[i / 3][i % 3]; // row-major, as shape_sdf reads it
 	return st->chem->add_element(e);
 }
 
@@ -526,7 +526,7 @@ void VoxelWorld::move_element(int id, const Transform3D &xf) {
 	const Transform3D l = gx().affine_inverse() * xf;
 	const Basis b = l.basis.orthonormalized();
 	float B[9];
-	for (int i = 0; i < 9; i++) B[i] = (float)b[i % 3][i / 3];
+	for (int i = 0; i < 9; i++) B[i] = (float)b[i / 3][i % 3];
 	st->chem->move_element(id, {(float)l.origin.x, (float)l.origin.y, (float)l.origin.z}, B);
 }
 

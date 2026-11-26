@@ -963,6 +963,28 @@ func _initialize() -> void:
 	c4.free()
 	cv4.free()
 
+	# Chemistry: a rotated element box warms the half its transform names, not the transposed one. The box is long
+	# in local X (half 3) and thin in local Z (half 0.5), turned 45 deg about Y, so the point 2 m along the rotated
+	# X is inside it and the point 2 m along the rotated Z is outside; a transpose swaps those two axes.
+	var c7 := VoxelWorld.new()
+	c7.bounds_size = Vector3i(6, 4, 6)
+	c7.cell_size = 0.5
+	root.add_child(c7)
+	c7.build_box(Transform3D(Basis(), Vector3(24, 2, 24)), Vector3(16, 2, 16), 3) # stone slab, top face y = 4
+	var cv7 := VoxelViewer.new()
+	cv7.position = Vector3(24, 10, 24)
+	root.add_child(cv7)
+	var mid7 := Vector3(24, 3.5, 24)
+	var rot7 := Basis(Vector3.UP, PI / 4.0)
+	c7.add_element_box(Transform3D(rot7, mid7), Vector3(3, 0.5, 0.5), {"temperature": 600.0}, 10.0)
+	var along_x7 := mid7 + rot7.x * 2.0
+	var along_z7 := mid7 + rot7.z * 2.0
+	var warmed7 := await await_chem(4.0, func() -> bool: return c7.get_chemistry(along_x7).temperature > 200.0)
+	check(warmed7, "chemistry: the rotated box warms along its long axis (%.0f C)" % c7.get_chemistry(along_x7).temperature)
+	check(c7.get_chemistry(along_z7).temperature < 100.0, "chemistry: and not along its thin axis (%.0f C)" % c7.get_chemistry(along_z7).temperature)
+	c7.free()
+	cv7.free()
+
 	# Chemistry Review Focus 2: reset() mid-fire joins the chemistry thread, starts a fresh Sim, and no
 	# transition or element from the old world lands in the new one.
 	var c6 := VoxelWorld.new()
@@ -992,11 +1014,45 @@ func _initialize() -> void:
 	c6.reset()
 	var edits_at_reset := chem6
 	check(await await_ready(c6, area), "chemistry: reset area reloads")
+	# A leaked element op has the 3 s of its lifetime left, and pulls the cells at its centre toward 600 C within a
+	# tick, so poll past its life instead of waiting for an edit that could not arrive yet.
+	var leak6 := 0.0
+	var burning6 := false
+	var leak_end6 := Time.get_ticks_msec() + 2000
+	while Time.get_ticks_msec() < leak_end6:
+		await process_frame
+		var q6: Dictionary = c6.get_chemistry(spot6)
+		leak6 = maxf(leak6, absf(q6.temperature - c6.ambient_temperature))
+		burning6 = burning6 or q6.burning
+	check(leak6 < 1.0 and not burning6, "chemistry: no old-generation element lands after reset (max +%.1f C, burning %s)" % [leak6, burning6])
 	await await_seconds(5.0)
 	check(absf(c6.get_density(spot6) - before6) < 0.05, "chemistry: reset restores the generator's terrain (%.2f, want %.2f)" % [c6.get_density(spot6), before6])
 	check(chem6 == edits_at_reset, "chemistry: no chemistry edit lands after reset (%d -> %d)" % [edits_at_reset, chem6])
 	c6.free()
 	cv6.free()
+
+	# Chemistry: with two viewers the snapshot cube follows the one nearest the world origin, not the first one
+	# added. A 7 m cube (chemistry_distance 3) around the first viewer cannot see an element at the second.
+	var c8 := VoxelWorld.new()
+	c8.bounds_size = Vector3i(6, 4, 6)
+	c8.cell_size = 0.5
+	root.add_child(c8)
+	c8.build_box(Transform3D(Basis(), Vector3(24, 2, 24)), Vector3(20, 2, 16), 3)
+	var far8 := VoxelViewer.new() # added first, so it is the cube's centre if the first viewer wins
+	far8.position = Vector3(40, 5, 24)
+	far8.chemistry_distance = 3.0
+	root.add_child(far8)
+	var near8 := VoxelViewer.new()
+	near8.position = Vector3(10, 5, 24)
+	near8.chemistry_distance = 3.0
+	root.add_child(near8)
+	var hot8 := Vector3(10, 3.5, 24)
+	c8.add_element_sphere(hot8, 0.6, {"temperature": 600.0}, 10.0)
+	var warmed8 := await await_chem(4.0, func() -> bool: return c8.get_chemistry(hot8).temperature > 200.0)
+	check(warmed8, "chemistry: the snapshot cube follows the nearest viewer (%.0f C)" % c8.get_chemistry(hot8).temperature)
+	c8.free()
+	far8.free()
+	near8.free()
 
 	print("ALL GODOT TESTS PASSED" if failed == 0 else "FAILED (%d)" % failed)
 	quit(1 if failed else 0)
