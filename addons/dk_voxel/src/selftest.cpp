@@ -1,4 +1,6 @@
 // Core self-test: scons selftest && build/selftest
+#include "chem_registry.gen.h"
+#include "core/chemistry/chem.h"
 #include "terrain/demo_terrain.h"
 #include "terrain/level_terrain.h"
 #include "core/noise.h"
@@ -11,6 +13,7 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include <string>
 #include <thread>
 #include <tuple>
 
@@ -440,6 +443,13 @@ int main() {
 		const double grown = total() - flat;
 		CHECK(grown > vol * 0.5 && grown < vol * 1.15, "fused elsewhere adds %.2f m3 of %.2f", grown, vol);
 		printf("  torn %.2f m3, %zu tris, signed mesh volume %.2f\n", vol, m.idx.size() / 3, std::fabs(signed_vol));
+	}
+
+	printf("chemistry registry\n");
+	{
+		CHECK(chem::FIELD_COUNT >= 1, "no fields");
+		CHECK(std::string(chem::FIELDS[chem::F_temperature]->name) == "temperature", "field name %s", chem::FIELDS[chem::F_temperature]->name);
+		for (int i = 0; i < chem::FIELD_COUNT; i++) CHECK(chem::FIELDS[i] != nullptr, "null field %d", i);
 	}
 
 	printf(failures ? "FAILED (%d)\n" : "ALL CORE TESTS PASSED\n", failures);
