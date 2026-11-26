@@ -50,6 +50,16 @@ struct World {
 	size_t cell_cap = 200000;
 };
 
+// Fire's ignition gate, shared by cells and whole bodies: a fragment must light exactly where the terrain it
+// came from would. Kept here because 30_fire.cpp and the body stage in sim.cpp must not drift apart.
+constexpr float MIN_OFFER = 0.1f;    // an offer below this never ignites
+constexpr float WET_IGNITION = 0.3f; // wetter than this never ignites
+
+inline bool ignites(const MaterialProps &p, float offer, float wetness, float temperature) {
+	return !std::isnan(p.ignition_temperature) && offer >= MIN_OFFER && wetness < WET_IGNITION &&
+			temperature >= p.ignition_temperature;
+}
+
 struct Zone {
 	Vec3 center; // volume space, metres
 	float radius;

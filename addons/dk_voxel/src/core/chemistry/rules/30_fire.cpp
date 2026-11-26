@@ -114,9 +114,7 @@ DKV_CHEM_RULE(fire) {
 		if (c.v[F_burn] > 0) return;
 		const MaterialProps &p = c.p;
 		const float offer = c.v[F_fire_strength];
-		if (std::isnan(p.ignition_temperature) || offer < MIN_STRENGTH) return;
-		if (c.v[F_wetness] >= WET_IGNITION) return;
-		if (sim.absolute(c, F_temperature) < p.ignition_temperature) return;
+		if (!ignites(p, offer, c.v[F_wetness], sim.absolute(c, F_temperature))) return;
 		c.v[F_burn] = p.burn_duration;
 		c.v[F_fire_strength] = offer * p.fire_spread;
 	});

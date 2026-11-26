@@ -284,10 +284,8 @@ void Sim::write_element(const Element &e, float dt) {
 	if (in_zone(x, y, z)) write(x, y, z);
 }
 
-// A body ignites under the same gates as a cell (30_fire.cpp); the body step runs before RULES, so it
-// carries its own copy of the two offer constants.
-static const float BODY_MIN_OFFER = 0.1f;
-static const float BODY_WET_IGNITION = 0.3f;
+// The body step runs before RULES, so it cannot call 30_fire.cpp's rule; it shares that rule's ignition gate
+// (chem.h) instead.
 static const float BODY_IN_RATE = 2.0f;  // per second toward the mean of the cells inside
 static const float BODY_OUT_RATE = 4.0f; // per second toward burn_temperature / its own fire_strength
 
@@ -330,8 +328,7 @@ void Sim::step_bodies(float dt) {
 		}
 		if (offer > 0) b.v[F_fire_strength] = std::max(b.v[F_fire_strength], offer);
 
-		if (b.v[F_burn] <= 0 && !std::isnan(p.ignition_temperature) && b.v[F_fire_strength] >= BODY_MIN_OFFER &&
-				b.v[F_wetness] < BODY_WET_IGNITION && b.v[F_temperature] >= p.ignition_temperature) {
+		if (b.v[F_burn] <= 0 && ignites(p, b.v[F_fire_strength], b.v[F_wetness], b.v[F_temperature])) {
 			b.v[F_burn] = p.burn_duration;
 			b.v[F_fire_strength] *= p.fire_spread;
 		}

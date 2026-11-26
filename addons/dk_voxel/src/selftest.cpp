@@ -913,6 +913,60 @@ int main() {
 			printf("  dropped body lit at tick %d\n", lit);
 			CHECK(lit >= 0, "a wood body at rest on burning wood never ignited");
 		}
+
+		{ // one ignition gate: a body and a cell with the same state either both light or both don't
+			Volume gv(2, 2, 2, 0.5f);
+			gv.edit(BOX, BUILD, {8.25f, 8.25f, 8.25f}, {0.25f, 0.25f, 0.25f}, ID, 5, 0, 1, false);
+			auto kindling = [](chem::Sim &s) {
+				s.props[5].ignition_temperature = 50; // below boiling, so the wetness is not dried away first
+				s.props[5].burn_duration = 2;
+				s.props[5].burn_temperature = 100;
+				s.props[5].fire_spread = 1;
+			};
+			struct Gate {
+				float offer, wetness, temperature;
+				bool lights;
+			};
+			const Gate gates[] = {
+				{0.106f, 0, 60, true},  // offer just over 0.1
+				{0.094f, 0, 60, false}, // offer just under 0.1
+				{1, 0.295f, 60, true},  // wetness just under 0.3
+				{1, 0.31f, 60, false},  // wetness over 0.3
+				{1, 0, 51, true},       // just over the ignition temperature
+				{1, 0, 49, false},      // under it
+			};
+			for (const Gate &g : gates) {
+				chem::Sim cs(0.5f);
+				kindling(cs);
+				chem::Element e{SPHERE, {8.25f, 8.25f, 8.25f}, {0.05f, 0.05f, 0.05f}, {1, 0, 0, 0, 1, 0, 0, 0, 1}, {},
+						1ull << chem::F_temperature | 1ull << chem::F_fire_strength | 1ull << chem::F_wetness, 100.0f, 0.1f};
+				e.target[chem::F_temperature] = g.temperature;
+				e.target[chem::F_fire_strength] = g.offer;
+				e.target[chem::F_wetness] = g.wetness;
+				cs.add_element(e);
+				cs.tick(gv, {{{8, 8, 8}, 40}}, 0.1f, out);
+				// The cell's state after the tick is what its gate saw, so the body starts from exactly that.
+				const float offer = cs.field(16, 16, 16, chem::F_fire_strength);
+				const float wetness = cs.field(16, 16, 16, chem::F_wetness);
+				const float temperature = cs.field(16, 16, 16, chem::F_temperature) + cs.world.ambient;
+				const bool cell_lit = cs.field(16, 16, 16, chem::F_burn) > 0;
+				chem::Sim bs(0.5f);
+				kindling(bs);
+				float init[chem::FIELD_COUNT] = {};
+				init[chem::F_temperature] = temperature;
+				init[chem::F_fire_strength] = offer;
+				init[chem::F_wetness] = wetness;
+				const int id = bs.add_body(5, {2, 2, 2}, 0.4f, init); // over air: the body keeps the state it was given
+				bs.tick(gv, {{{8, 8, 8}, 40}}, 0.1f, out);
+				const chem::Sim::Body *b = bs.body(id);
+				const bool body_lit = b && b->v[chem::F_burn] > 0;
+				printf("  gate: offer %.3f wet %.3f temp %.1f C -> cell %d body %d, want %d\n", offer, wetness, temperature, cell_lit,
+						body_lit, g.lights);
+				CHECK(cell_lit == g.lights, "a cell with offer %.3f, wetness %.3f, %.1f C lit %d", offer, wetness, temperature, cell_lit);
+				CHECK(body_lit == cell_lit, "a body and a cell differ: body %d cell %d", body_lit, cell_lit);
+				CHECK(chem::ignites(bs.props[5], offer, wetness, temperature) == cell_lit, "the shared gate disagrees with the cell");
+			}
+		}
 	}
 
 	printf("chemistry charge and phase\n");
