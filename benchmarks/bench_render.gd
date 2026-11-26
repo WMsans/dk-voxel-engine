@@ -7,7 +7,8 @@ extends SceneTree
 ##   no_post  without the CelEffect pass
 ##   minimal  no_post, and also without SSAO, SSIL, glow and sun shadows (each only if the scene enables it)
 ## then flies an orbit around the spawn (streaming while rendering), then plays: walks while digging and
-## bombing, and sprints in fly mode (see play()). VSync is off and max_fps is 0.
+## bombing, lights the grove and walks through it while it burns, and sprints in fly mode (see play()).
+## VSync is off and max_fps is 0.
 ## GPU and render-CPU times come from the RenderingServer's viewport measurements.
 ## Writes benchmarks/results/render_<time>.json.
 
@@ -97,7 +98,8 @@ func run_profile(profile: String) -> void:
 
 ## Play: what a player does, under the full settings. Walks (real input actions, physics body) while digging
 ## at the tools' own rate and throwing a bomb every 1.5 s, so remeshing, collision rebuilds, debris and bombs
-## all land in the measured frames; then sprints in fly mode (streaming at ~28 m/s).
+## all land in the measured frames; then lights the grove with the fire tool's element and walks through it
+## while it burns; then sprints in fly mode (streaming at ~28 m/s).
 func play(main: Node, profile: String) -> void:
 	var player: FlyWalkController = main.player
 	var cam: Camera3D = player.cam
@@ -109,10 +111,13 @@ func play(main: Node, profile: String) -> void:
 	cam.rotation = Vector3(-0.45, 0, 0) # looking at the ground a few metres ahead
 	await create_timer(0.5).timeout
 	await lib.await_idle(world, 30000.0, 10)
-	for phase in ["walk+dig", "fly"]:
+	for phase in ["walk+dig", "fire", "fly"]:
 		var fly: bool = phase == "fly"
+		var fire: bool = phase == "fire"
+		if fire:
+			await light_grove(main, profile)
 		player.fly = fly
-		cam.rotation.x = -0.1 if fly else -0.45
+		cam.rotation.x = -0.12 if fire else (-0.1 if fly else -0.45)
 		Input.action_press(&"ui_up")
 		var times := PackedFloat64Array()
 		var t_end := Lib.now_ms() + 10000.0
@@ -122,13 +127,14 @@ func play(main: Node, profile: String) -> void:
 		var last := start
 		while Lib.now_ms() < t_end:
 			var now := Lib.now_ms() - start
-			player.rotate_y((0.35 if profile == "level" else 0.08) * (Lib.now_ms() - last) / 1000.0) # level: circle inside the bounds
-			if not fly and now >= next_dig: # the tools' LMB path, at their 0.07 s cooldown
+			if not fire:
+				player.rotate_y((0.35 if profile == "level" else 0.08) * (Lib.now_ms() - last) / 1000.0) # level: circle inside the bounds
+			if not fly and not fire and now >= next_dig: # the tools' LMB path, at their 0.07 s cooldown
 				next_dig = now + 70.0
 				var hit := world.raycast(cam.global_position, -cam.global_basis.z, tools.reach)
 				if not hit.is_empty():
 					tools.dug.emit(world.dig_sphere(hit.position - hit.normal * tools.brush * 0.3, tools.brush, tools.dig_power), hit.position, 4.0, tools.brush)
-			if not fly and now >= next_bomb:
+			if not fly and not fire and now >= next_bomb:
 				next_bomb = now + 1500.0
 				tools.throw_bomb()
 			await process_frame
@@ -145,6 +151,36 @@ func play(main: Node, profile: String) -> void:
 				"frame_p50_ms": Lib.percentile(times, 50), "frame_p99_ms": Lib.percentile(times, 99),
 				"frame_max_ms": Lib.percentile(times, 100), "frames_over_16.7ms": over, "triangles": s.triangles, "bodies": s.bodies,
 				"render_scale": root.scaling_3d_scale})
+
+
+## Puts the player at the grove's edge, facing it, then lights the procedural profile's five trees and the
+## grass at their feet (or the level's planted tree) with the fire tool's element. The 10 s walk follows at
+## once, so the fire is lit, spreads and burns out inside the measured frames.
+func light_grove(main: Node, profile: String) -> void:
+	var world: VoxelWorld = main.world
+	var player: FlyWalkController = main.player
+	await lib.await_idle(world, 30000.0, 10) # the dig phase's remeshes do not belong to this phase's frames
+	var spawn: Vector3 = main.spawn_position()
+	var centre: Vector3
+	var trees: Array[Vector3] = []
+	if profile == "level":
+		centre = spawn + main.LEVEL_TREE
+		trees.append(centre)
+	else:
+		centre = spawn + Vector3(-14.0, 0, 10.0)
+		for i in 5:
+			var a := TAU * i / 5
+			trees.append(centre + Vector3(cos(a), 0, sin(a)) * 11.0)
+	var from := spawn if profile == "level" else centre + (spawn - centre).normalized() * 18.0
+	player.global_position = VoxelUtil.ground(world, from) + Vector3.UP * 2.0
+	player.velocity = Vector3.ZERO
+	var dir := centre - from
+	player.rotation = Vector3(0, atan2(-dir.x, -dir.z), 0)
+	await create_timer(0.5).timeout
+	await lib.await_idle(world, 30000.0, 10) # the grove is meshed before it burns, so its remeshes are the fire's
+	for at in trees: # light it last, so the whole burn lands inside the measured frames
+		world.add_element_sphere(VoxelUtil.ground(world, at) + Vector3.UP * 0.6, 0.6,
+				{temperature = 600.0, fire_strength = 1.0}, 3.0)
 
 
 ## [camera position, look-at] pairs, the demo's own beauty-shot views.

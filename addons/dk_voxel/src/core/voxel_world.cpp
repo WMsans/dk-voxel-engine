@@ -814,7 +814,10 @@ void VoxelWorld::update_chemistry_texture() {
 			slices[z] = Image::create_from_data(side, side, false, Image::FORMAT_RGBA8, bytes);
 		}
 		if (st->chem_texture.is_null()) st->chem_texture.instantiate();
-		st->chem_texture->create(Image::FORMAT_RGBA8, side, side, side, false, slices);
+		// Reuse the texture when only its content changed: create() allocates and re-uploads a new one, which
+		// was the biggest chemistry cost on the main thread at ten changed snapshots a second.
+		if (st->chem_texture->get_width() == side) st->chem_texture->update(slices);
+		else st->chem_texture->create(Image::FORMAT_RGBA8, side, side, side, false, slices);
 		st->chem_tex_uploaded = true;
 		st->chem_tex_gen = s.gen;
 		st->chem_tex_hash = s.tex_hash;
