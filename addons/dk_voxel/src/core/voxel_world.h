@@ -129,8 +129,11 @@ public:
 	// state comes back on the fragment. Tracking the same fragment again replaces the old body.
 	void track_fragment(const Ref<VoxelFragment> &fragment, Node3D *node);
 	void untrack_fragment(const Ref<VoxelFragment> &fragment);
+	// True while the world follows the fragment's body (for a game's own bookkeeping and for tests).
+	bool is_fragment_tracked(const Ref<VoxelFragment> &fragment) const;
 	// The terrain material with its texture projection in object space, for meshes of fragments on moving
-	// bodies. Follows the material set. A material that is not a ShaderMaterial is returned as it is.
+	// bodies. A copy whose shader variant declares the instance uniform. Follows the material set; a material
+	// that is not a ShaderMaterial is returned as it is.
 	Ref<Material> get_fragment_material();
 
 	// Marches the voxel field itself, so it works before (and beyond where) collision exists.

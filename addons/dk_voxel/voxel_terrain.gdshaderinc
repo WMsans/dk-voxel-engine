@@ -24,7 +24,12 @@ uniform sampler3D chem_tex : filter_linear;
 uniform vec3 chem_origin;
 uniform float chem_size;
 // A fragment on a moving body carries its whole-body state here (VoxelFragment.get_chem_color()) instead.
+// Only the fragment variant declares it: an instance uniform costs instance data on every instance of the
+// material, and the chunk material is shared by tens of thousands of far-view instances. get_fragment_material()
+// makes that variant by prepending #define VOXEL_FRAGMENT to the shader's code.
+#ifdef VOXEL_FRAGMENT
 instance uniform vec4 chem_instance;
+#endif
 
 varying vec3 vpos;
 varying vec3 vnrm;
@@ -127,7 +132,9 @@ void fragment() {
 	// that same encoding. Outside the cube (or with no cube) the texel is zero, which is rest for every look.
 	vec4 chem = vec4(0.0);
 	if (object_space) {
+#ifdef VOXEL_FRAGMENT
 		chem = chem_instance;
+#endif
 	} else if (chem_size > 0.0) {
 		vec3 uvw = (vpos - chem_origin) / chem_size;
 		if (all(greaterThanEqual(uvw, vec3(0.0))) && all(lessThan(uvw, vec3(1.0)))) chem = texture(chem_tex, uvw);

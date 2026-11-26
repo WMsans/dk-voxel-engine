@@ -268,9 +268,21 @@ func demo_checks() -> void:
 	check(fused_ok and f2 != null and f2.is_burning(), "demo: the chunk to fuse is burning")
 	gcam.look_at(Vector3(16, 2, 21))
 	check(ggrab.fuse(), "demo: the burning chunk fuses into the ground")
+	check(f2 != null and not gw.is_fragment_tracked(f2), "demo: a fused chunk is untracked")
 	gone.clear()
 	await await_seconds(5.0)
-	check(not ggrab.is_holding() and gone.is_empty(), "demo: a fused chunk is untracked, so it never burns out late (%d)" % gone.size())
+	check(not ggrab.is_holding() and gone.is_empty(), "demo: a fused chunk never burns out late (%d)" % gone.size())
+
+	# The loose-chunk path settles the same way: merging stops the tracking before the body goes.
+	gw.build_box(Transform3D(Basis(), Vector3(16, 4, 24)), Vector3(1.5, 1.5, 1.5), 1) # a lump to drop
+	var settle_f: VoxelFragment = gw.tear_sphere(Vector3(16, 4, 24), 1.2, gtools.dig_power)
+	check(settle_f != null, "demo: the settle-test chunk is torn from the ground")
+	if settle_f != null:
+		var settle_c := ggrab._spawn(settle_f)
+		ggrab._loose.append(settle_c)
+		check(gw.is_fragment_tracked(settle_f), "demo: a dropped chunk is tracked")
+		ggrab._settle(settle_c)
+		check(not gw.is_fragment_tracked(settle_f), "demo: a settled chunk is untracked")
 
 	dw.free()
 	dwroot.free()
@@ -992,6 +1004,10 @@ func _initialize() -> void:
 	tw.material = tmat
 	var fmat: ShaderMaterial = tw.get_fragment_material()
 	check(fmat != tmat and fmat.get_shader_parameter(&"object_space") == true, "fragment material projects in object space")
+	# The instance uniform lives in a variant: on the chunk shader it would reserve instance data for every chunk.
+	var fshader: Shader = fmat.get_shader()
+	check(fshader != null and fshader != tmat.get_shader() and fshader.get_code().contains("#define VOXEL_FRAGMENT"),
+			"fragment material uses the shader variant that declares the instance uniform")
 	if DisplayServer.get_name() == "headless":
 		print("  skip  fragment material textures (headless renderer stores no params; run without --headless)")
 	else:

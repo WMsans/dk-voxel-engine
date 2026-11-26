@@ -7,6 +7,7 @@
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/physics_server3d.hpp>
 #include <godot_cpp/classes/rendering_server.hpp>
+#include <godot_cpp/classes/shader.hpp>
 #include <godot_cpp/classes/shader_material.hpp>
 #include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/classes/world3d.hpp>
@@ -257,6 +258,7 @@ void VoxelWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("merge_fragment", "fragment", "transform"), &VoxelWorld::merge_fragment);
 	ClassDB::bind_method(D_METHOD("track_fragment", "fragment", "node"), &VoxelWorld::track_fragment);
 	ClassDB::bind_method(D_METHOD("untrack_fragment", "fragment"), &VoxelWorld::untrack_fragment);
+	ClassDB::bind_method(D_METHOD("is_fragment_tracked", "fragment"), &VoxelWorld::is_fragment_tracked);
 	ClassDB::bind_method(D_METHOD("get_fragment_material"), &VoxelWorld::get_fragment_material);
 	ClassDB::bind_method(D_METHOD("raycast", "origin", "direction", "max_distance"), &VoxelWorld::raycast);
 	ClassDB::bind_method(D_METHOD("get_density", "position"), &VoxelWorld::get_density);
@@ -534,6 +536,14 @@ Ref<Material> VoxelWorld::get_fragment_material() {
 		ShaderMaterial *sm = Object::cast_to<ShaderMaterial>(st->material.ptr());
 		if (!sm) return st->material;
 		st->fragment_material = sm->duplicate(); // has no textures yet: the world pushes those past the resource
+		// A variant that declares the per-fragment instance uniform. Declaring it in the chunk shader would
+		// reserve instance data on every chunk instance, and the far view has too many for the buffer.
+		Ref<Shader> base = sm->get_shader();
+		if (base.is_valid()) {
+			Ref<Shader> variant = base->duplicate();
+			variant->set_code("#define VOXEL_FRAGMENT\n" + base->get_code());
+			st->fragment_material->set_shader(variant);
+		}
 		st->fragment_material->set_shader_parameter("object_space", true);
 		dkv::apply_material_set(*st);
 	}
@@ -601,6 +611,12 @@ void VoxelWorld::untrack_fragment(const Ref<VoxelFragment> &f) {
 			tracks.pop_back();
 			return;
 		}
+}
+
+bool VoxelWorld::is_fragment_tracked(const Ref<VoxelFragment> &f) const {
+	for (const FragmentTrack &t : tracks)
+		if (t.fragment == f) return true;
+	return false;
 }
 
 void VoxelWorld::process_fragments() {
