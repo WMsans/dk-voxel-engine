@@ -34,6 +34,8 @@ class VoxelWorld;
 
 namespace dkv {
 
+struct ChemState;
+
 struct WorldState {
 	// A chunk the node tracks: its render/physics RIDs, the version its mesh was built from, and its LOD.
 	struct Chunk {
@@ -62,6 +64,7 @@ struct WorldState {
 		float view_distance = 160.0f;
 		float vertical_view_distance = 96.0f;
 		float collision_distance = 40.0f;
+		float chemistry_distance = 20.0f; // only cells this close to a viewer are stepped
 	};
 	// An unloaded edited chunk, kept in memory until something generates it again.
 	struct StoredChunk {
@@ -91,6 +94,10 @@ struct WorldState {
 	};
 
 	std::unique_ptr<Volume> vol;
+	// The chemistry Sim, its thread and the snapshot the node reads. ChemState is incomplete here, so the
+	// destructor below is out of line, where voxel_chemistry.h is included.
+	std::unique_ptr<ChemState> chem;
+	bool chemistry_enabled = true;
 	std::vector<Chunk> chunks; // bounded: one per chunk in the bounds, indexed as in the Volume
 	std::unordered_map<ChunkKey, int32_t, ChunkKeyHash> chunk_lookup; // endless: key -> index in chunks
 	std::unordered_map<ChunkKey, StoredChunk, ChunkKeyHash> store; // endless: unloaded edits
@@ -171,6 +178,7 @@ struct WorldState {
 	int ncz() const { return vol->bmax[2] - vol->bmin[2]; }
 	int chunk_index(int x, int y, int z) const { return ((int)((size_t)(z - vol->bmin[2]) * ncy() + (y - vol->bmin[1])) * ncx() + (x - vol->bmin[0])); }
 	Transform3D chunk_transform(const Transform3D &gx, const Chunk &c) const { return gx * Transform3D(Basis(), c.offset); }
+	~WorldState();
 };
 
 // voxel_chunks.cpp: chunk RID lifecycle.

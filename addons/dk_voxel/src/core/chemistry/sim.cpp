@@ -17,7 +17,12 @@ uint64_t Sim::key(int x, int y, int z) {
 	return ox | oy << 21 | oz << 42;
 }
 
-int Sim::add_element(const Element &e) {
+int Sim::add_element(const Element &e, int id) {
+	if (id > 0) {
+		elements[id] = e;
+		if (id >= next_element) next_element = id + 1;
+		return id;
+	}
 	elements[next_element] = e;
 	return next_element++;
 }

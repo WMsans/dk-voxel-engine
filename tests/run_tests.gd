@@ -48,6 +48,43 @@ func await_ready(w: VoxelWorld, aabb: AABB, need_collision := true, frames := 30
 	return false
 
 
+## A material set whose entry `id` is wood with the core selftest's values (ignites at 250 C, burns 3 s at
+## 700 C, spreads at 1, burns away) and every other id left inert.
+func wood_set(id: int) -> VoxelMaterialSet:
+	var defs: Array[VoxelMaterialDef] = []
+	for i in id + 1:
+		var d := VoxelMaterialDef.new()
+		if i == id:
+			d.chem_ignition_temperature = 250.0
+			d.chem_burn_duration = 3.0
+			d.chem_burn_temperature = 700.0
+			d.chem_fire_spread = 1.0
+			d.chem_thermal_conductivity = 0.5
+			# chem_burnt_material stays -1 = removed, so burnt wood leaves a hole.
+		defs.append(d)
+	var set := VoxelMaterialSet.new()
+	set.materials = defs
+	return set
+
+
+## Chemistry ticks on its own thread in real time, so a wait for it is in seconds, not frames: headless runs
+## _process far faster than the 60 fps the brief's frame budgets assume.
+func await_seconds(seconds: float) -> void:
+	var until := Time.get_ticks_msec() + int(seconds * 1000.0)
+	while Time.get_ticks_msec() < until:
+		await process_frame
+
+
+## Waits until `f` is true, for at most `seconds` of real time. Returns the last answer.
+func await_chem(seconds: float, f: Callable) -> bool:
+	var until := Time.get_ticks_msec() + int(seconds * 1000.0)
+	while Time.get_ticks_msec() < until:
+		if f.call():
+			return true
+		await process_frame
+	return f.call()
+
+
 ## Waits until the world has applied everything it queued, so stats describe a settled world.
 func await_idle(w: VoxelWorld, frames := 3000) -> bool:
 	var quiet := 0
@@ -781,6 +818,185 @@ func _initialize() -> void:
 		check(falbedo != null and falbedo == RenderingServer.material_get_param(tmat.get_rid(), &"albedo_tex"), "fragment material has the terrain's textures")
 	tw.free()
 	tcam.free()
+
+	# Chemistry: a fire element burns a wooden box away through the normal remesh and collision path, and
+	# the edit is announced with chemistry = true so game code can tell a burn-out from a dig.
+	var c1 := VoxelWorld.new()
+	c1.bounds_size = Vector3i(4, 4, 4)
+	c1.cell_size = 0.5
+	c1.material_set = wood_set(1)
+	root.add_child(c1)
+	c1.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3) # ground slab, top face y = 2
+	c1.build_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(1, 1, 1), 1) # wooden box, y 2..4
+	var cv1 := VoxelViewer.new()
+	cv1.position = Vector3(16, 8, 16)
+	root.add_child(cv1)
+	var cb := RigidBody3D.new()
+	var cbs := CollisionShape3D.new()
+	cbs.shape = SphereShape3D.new() # radius 0.5
+	cb.add_child(cbs)
+	cb.position = Vector3(16, 7, 16)
+	root.add_child(cb)
+	check(await await_ready(c1, AABB(Vector3(8, 0, 8), Vector3(16, 14, 16))), "chemistry: the box area is ready")
+	await settle(150)
+	check(absf(cb.position.y - 4.5) < 0.1, "chemistry: the ball rests on the wooden box (y = %.2f, want 4.5)" % cb.position.y)
+	var chem_edits: Array = []
+	c1.terrain_edited.connect(func(_aabb: AABB, result: Dictionary) -> void:
+		if result.get("chemistry", false):
+			chem_edits.append(result))
+	var e1: int = c1.add_element_sphere(Vector3(16, 3.8, 16), 0.6, {"temperature": 600.0, "fire_strength": 1.0}, 2.0)
+	check(e1 >= 0, "chemistry: fire element added (id %d)" % e1)
+	var burnt := await await_chem(15.0, func() -> bool: return c1.get_density(Vector3(16, 3, 16)) < 0.5)
+	check(burnt, "chemistry: the wooden box burned away (density %.2f)" % c1.get_density(Vector3(16, 3, 16)))
+	check(not chem_edits.is_empty(), "chemistry: terrain_edited fired with chemistry = true (%d edits)" % chem_edits.size())
+	if not chem_edits.is_empty():
+		check(chem_edits[0].get("changed", false) and chem_edits[0].get("chemistry", false), "chemistry: the edit carries changed and chemistry")
+	cb.sleeping = false
+	await settle(250)
+	check(cb.position.y < 2.8, "chemistry: the ball falls through where the box stood (y = %.2f, want 2.5)" % cb.position.y)
+	c1.free()
+	cv1.free()
+	cb.free()
+
+	# Chemistry pauses outside every viewer's chemistry_distance and resumes when one returns. The viewer moves
+	# 60 m, past the 20 m chemistry distance but inside the view distance, so the chunk stays loaded.
+	var c2 := VoxelWorld.new()
+	c2.bounds_size = Vector3i(4, 4, 4)
+	c2.cell_size = 0.5
+	c2.material_set = wood_set(1)
+	root.add_child(c2)
+	c2.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	c2.build_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(1, 1, 1), 1)
+	var cv2 := VoxelViewer.new()
+	cv2.position = Vector3(16, 8, 16)
+	root.add_child(cv2)
+	c2.add_element_sphere(Vector3(16, 3.8, 16), 0.6, {"temperature": 600.0, "fire_strength": 1.0}, 3.0)
+	var lit := await await_chem(5.0, func() -> bool: return c2.get_chemistry(Vector3(16, 3.8, 16)).burning)
+	check(lit, "chemistry: the box caught fire")
+	cv2.position = Vector3(76, 8, 16) # 60 m away: beyond chemistry_distance, inside view_distance
+	await await_seconds(5.0)
+	check(c2.get_density(Vector3(16, 3, 16)) >= 0.5, "chemistry: the fire pauses beyond chemistry_distance (density %.2f)" % c2.get_density(Vector3(16, 3, 16)))
+	cv2.position = Vector3(16, 8, 16)
+	var resumed := await await_chem(15.0, func() -> bool: return c2.get_density(Vector3(16, 3, 16)) < 0.5)
+	check(resumed, "chemistry: the fire resumes when the viewer returns (density %.2f)" % c2.get_density(Vector3(16, 3, 16)))
+	c2.free()
+	cv2.free()
+
+	# Chemistry: a burn that cut into generated ground leaves a crater that survives an unload/reload. Only the
+	# edited chunk being saved (or stored) can keep it: the generator alone fills the hole back in.
+	var chem_save := "user://dkv_test_chem_save"
+	rm_dir(chem_save)
+	var c3 := VoxelWorld.new()
+	c3.cell_size = 0.5
+	var chem_gen3 := DemoTerrainGenerator.new()
+	chem_gen3.seed = 3
+	c3.generator = chem_gen3
+	c3.material_set = wood_set(9)
+	c3.save_directory = chem_save
+	root.add_child(c3)
+	var cv3 := VoxelViewer.new()
+	cv3.position = Vector3(0, 40, 0)
+	root.add_child(cv3)
+	check(await await_ready(c3, area), "chemistry: endless area is ready")
+	var g3 := c3.raycast(Vector3(0, 63, 0), Vector3.DOWN, 80.0)
+	var spot3: Vector3 = g3.position - Vector3(0, 0.25, 0)
+	cv3.position = g3.position + Vector3(0, 8, 0) # the ground is below the 20 m chemistry distance otherwise
+	# A pit dug and filled with wood: build only fills air, so the ground has to be dug first. Burning the block
+	# then leaves a crater that only the edited chunk can keep; the generator would fill it back in.
+	check(c3.dig_box(Transform3D(Basis(), g3.position), Vector3(2, 2, 2), 255, false).changed, "chemistry: dug a pit at the surface")
+	c3.build_box(Transform3D(Basis(), g3.position), Vector3(2, 2, 2), 9)
+	var wood3 := c3.raycast(g3.position + Vector3(0, 2.5, 0), Vector3.DOWN, 10.0)
+	check(wood3.get("material", -1) == 9, "chemistry: the block is wood (%s)" % wood3)
+	c3.add_element_sphere(g3.position, 1.0, {"temperature": 600.0, "fire_strength": 1.0}, 3.0)
+	var burnt3 := await await_chem(20.0, func() -> bool: return c3.get_density(spot3) < 0.5)
+	check(burnt3, "chemistry: the block burned a hole into the ground (density %.2f)" % c3.get_density(spot3))
+	cv3.position = Vector3(600, 40, 0)
+	for i in 900:
+		await process_frame
+		if c3.raycast(Vector3(0, 63, 0), Vector3.DOWN, 80.0).is_empty():
+			break
+	cv3.position = Vector3(0, 40, 0)
+	check(await await_ready(c3, area), "chemistry: the burned area reloads")
+	check(c3.get_density(spot3) < 0.2, "chemistry: the burned hole survives unload (density %.2f)" % c3.get_density(spot3))
+	c3.free()
+	cv3.free()
+	rm_dir(chem_save)
+
+	# Chemistry Review Focus 4: a material set with no chemistry properties stays inert. The element heats one
+	# cell, nothing transitions, an untouched cell reads ambient, and the heat relaxes (0.05/s, the field's own
+	# rate) once the element expires. Half its peak needs ln(2)/0.05 = 13.9 s of sim time, more than 600 frames.
+	var c4 := VoxelWorld.new()
+	c4.bounds_size = Vector3i(4, 4, 4)
+	c4.cell_size = 0.5
+	root.add_child(c4) # no material set at all: every chemistry property is the inert default
+	c4.build_box(Transform3D(Basis(), Vector3(16, 2, 16)), Vector3(10, 2, 10), 3) # stone slab, top face y = 4
+	var cv4 := VoxelViewer.new()
+	cv4.position = Vector3(16, 10, 16)
+	root.add_child(cv4)
+	var inert_edits := 0
+	c4.terrain_edited.connect(func(_aabb: AABB, result: Dictionary) -> void:
+		if result.get("chemistry", false):
+			inert_edits += 1)
+	var hot := Vector3(16, 3.75, 16)
+	c4.add_element_sphere(hot, 0.6, {"temperature": 600.0}, 2.0)
+	var peak := -1e9
+	var t4 := 0.0
+	var end4 := Time.get_ticks_msec() + 10000 # the brief's 600 frames at 60 fps
+	while Time.get_ticks_msec() < end4:
+		await process_frame
+		t4 = c4.get_chemistry(hot).temperature
+		peak = maxf(peak, t4)
+	var ambient: float = c4.ambient_temperature
+	var untouched: float = c4.get_chemistry(hot + Vector3(4, 0, 0)).temperature
+	var cooled := (peak - t4) / maxf(1.0, peak - ambient)
+	print("  ..  inert: peak %.1f C, after 600 frames %.1f C (%.0f %% of the rise gone)" % [peak, t4, cooled * 100.0])
+	check(inert_edits == 0, "chemistry: an inert material set edits no terrain")
+	check(absf(untouched - ambient) < 1.0, "chemistry: an untouched cell reads ambient (%.1f C, want %.1f)" % [untouched, ambient])
+	check(cooled > 0.2, "chemistry: the heated cell relaxes back (%.1f -> %.1f C)" % [peak, t4])
+
+	# Chemistry Review Focus 5: bad element input. An unknown field name is reported and ignored; a lifetime
+	# of zero is rejected outright.
+	var e5: int = c4.add_element_sphere(hot, 1.0, {"nonsense": 1.0}, 1.0)
+	check(e5 >= 0, "chemistry: an unknown field name is ignored and the element is added (id %d)" % e5)
+	check(c4.add_element_sphere(hot, 1.0, {"temperature": 600.0}, 0.0) == -1, "chemistry: a zero lifetime is rejected")
+	c4.remove_element(e5)
+	c4.free()
+	cv4.free()
+
+	# Chemistry Review Focus 2: reset() mid-fire joins the chemistry thread, starts a fresh Sim, and no
+	# transition or element from the old world lands in the new one.
+	var c6 := VoxelWorld.new()
+	c6.cell_size = 0.5
+	var chem_gen6 := DemoTerrainGenerator.new()
+	chem_gen6.seed = 3
+	c6.generator = chem_gen6
+	c6.material_set = wood_set(9)
+	root.add_child(c6)
+	var cv6 := VoxelViewer.new()
+	cv6.position = Vector3(0, 40, 0)
+	root.add_child(cv6)
+	check(await await_ready(c6, area), "chemistry: reset area is ready")
+	var g6 := c6.raycast(Vector3(0, 63, 0), Vector3.DOWN, 80.0)
+	var spot6: Vector3 = g6.position - Vector3(0, 0.25, 0)
+	cv6.position = g6.position + Vector3(0, 8, 0)
+	var before6 := c6.get_density(spot6)
+	c6.dig_box(Transform3D(Basis(), g6.position), Vector3(2, 2, 2), 255, false)
+	c6.build_box(Transform3D(Basis(), g6.position), Vector3(2, 2, 2), 9)
+	c6.add_element_sphere(g6.position, 1.0, {"temperature": 600.0, "fire_strength": 1.0}, 3.0)
+	var chem6 := 0
+	c6.terrain_edited.connect(func(_aabb: AABB, result: Dictionary) -> void:
+		if result.get("chemistry", false):
+			chem6 += 1)
+	for i in 5:
+		await process_frame
+	c6.reset()
+	var edits_at_reset := chem6
+	check(await await_ready(c6, area), "chemistry: reset area reloads")
+	await await_seconds(5.0)
+	check(absf(c6.get_density(spot6) - before6) < 0.05, "chemistry: reset restores the generator's terrain (%.2f, want %.2f)" % [c6.get_density(spot6), before6])
+	check(chem6 == edits_at_reset, "chemistry: no chemistry edit lands after reset (%d -> %d)" % [edits_at_reset, chem6])
+	c6.free()
+	cv6.free()
 
 	print("ALL GODOT TESTS PASSED" if failed == 0 else "FAILED (%d)" % failed)
 	quit(1 if failed else 0)

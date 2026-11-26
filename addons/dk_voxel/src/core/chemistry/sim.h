@@ -8,6 +8,7 @@
 #include "core/chemistry/chem.h"
 #include "core/voxel_types.h"
 
+#include <algorithm>
 #include <bitset>
 #include <memory>
 #include <optional>
@@ -61,7 +62,9 @@ public:
 	MaterialProps props[256];
 	World world;
 
-	int add_element(const Element &e);
+	// `id` > 0 inserts under the caller's id: the Godot side hands element ids out on the main thread, so
+	// add_element() there can return before this thread applies the op. 0 = take the next id.
+	int add_element(const Element &e, int id = 0);
 	void move_element(int id, Vec3 center, const float basis[9]);
 	void remove_element(int id);
 
@@ -69,6 +72,7 @@ public:
 	void move_body(int id, Vec3 center);
 	void remove_body(int id);
 	const Body *body(int id) const;
+	const std::unordered_map<int, Body> &all_bodies() const { return bodies; }
 	std::vector<int> take_burned_out();
 
 	// One tick. `vol` is read through copy_chunk only. Appends transitions to `out`.
@@ -113,6 +117,31 @@ public:
 	float field(int x, int y, int z, FieldId f) const; // deviation, 0 if no storage (tests, snapshot)
 	size_t chunk_count() const;
 	size_t active_count() const;
+	// Visits every cell of a side^3 cell cube whose min corner is `lo`, in any order: its voxel and its
+	// deviations (null when the cell has no state). Reads the Volume chunk by chunk, so the chemistry thread
+	// can fill the snapshot texture outside a tick. Godot-free: the caller owns the encoding.
+	// `Vol` is a Volume: a template parameter so this header need not include voxel_volume.h.
+	template <class Vol, class F> void each_cell(const Vol &vol, const int lo[3], int side, F &&f) const {
+		std::vector<Voxel> vox(CHUNK_CELLS);
+		const int hi[3] = {lo[0] + side, lo[1] + side, lo[2] + side};
+		for (int cz = floordiv(lo[2], CHUNK); cz * CHUNK < hi[2]; cz++)
+			for (int cy = floordiv(lo[1], CHUNK); cy * CHUNK < hi[1]; cy++)
+				for (int cx = floordiv(lo[0], CHUNK); cx * CHUNK < hi[0]; cx++) {
+					const bool has = vol.copy_chunk(cx, cy, cz, vox.data());
+					auto it = storage.find(ChunkKey(cx, cy, cz));
+					const ChemChunk *c = it == storage.end() ? nullptr : it->second.get();
+					const int z0 = std::max(lo[2], cz * CHUNK), z1 = std::min(hi[2], (cz + 1) * CHUNK);
+					const int y0 = std::max(lo[1], cy * CHUNK), y1 = std::min(hi[1], (cy + 1) * CHUNK);
+					const int x0 = std::max(lo[0], cx * CHUNK), x1 = std::min(hi[0], (cx + 1) * CHUNK);
+					for (int z = z0; z < z1; z++)
+						for (int y = y0; y < y1; y++)
+							for (int x = x0; x < x1; x++) {
+								const int idx = local(x, y, z);
+								const float *dev = (c && c->is_active.test(idx)) ? c->v[idx] : nullptr;
+								f(x, y, z, has ? vox[idx] : Voxel{}, dev);
+							}
+				}
+	}
 	// Rules that hand a neighbour state must test this first: the front stops at the chemistry distance, so
 	// a cell outside every zone is never visited again and would keep whatever it was given.
 	bool in_zone(int x, int y, int z) const;

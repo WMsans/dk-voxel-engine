@@ -52,6 +52,7 @@ sources = [obj.File(name) for name in (
 	"core/register_types.cpp",
 	"core/sdf_grid.cpp",
 	"core/voxel_chunks.cpp",
+	"core/voxel_chemistry.cpp",
 	"core/voxel_far.cpp",
 	"core/voxel_materials.cpp",
 	"core/voxel_mesher.cpp",

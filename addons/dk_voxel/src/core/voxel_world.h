@@ -64,6 +64,11 @@ class VoxelWorld : public Node3D {
 	Dictionary do_edit(dkv::Shape s, dkv::Mode m, const Transform3D &xf, Vector3 half, int mat, int power, float strength, bool sharp, const dkv::SdfGrid *grid = nullptr);
 	Dictionary do_grid(const dkv::SdfGrid &g, dkv::Mode m, int mat, int power); // an edit shaped by a volume-space grid
 
+	// Chemistry once a frame: pushes the viewers' zones, takes the last snapshot and applies its transitions in
+	// one batch every CHEM_APPLY_SECONDS.
+	void chem_process(double delta);
+	void apply_chem_changes();
+
 protected:
 	static void _bind_methods();
 
@@ -105,6 +110,19 @@ public:
 	// Marches the voxel field itself, so it works before (and beyond where) collision exists.
 	Dictionary raycast(Vector3 origin, Vector3 dir, float max_dist);
 	float get_density(Vector3 p);
+
+	// Chemistry. An element pulls the fields of every solid cell its shape covers towards `values` (field name ->
+	// target: temperature, wetness, charge, fire_strength, burn), for `lifetime` seconds at `rate` per second. The
+	// id comes back at once; an unknown field name is reported and ignored. A lifetime <= 0 returns -1.
+	int add_element_sphere(Vector3 center, float radius, const Dictionary &values, float lifetime, float rate = 4.0);
+	int add_element_box(const Transform3D &xf, Vector3 half, const Dictionary &values, float lifetime, float rate = 4.0);
+	void move_element(int id, const Transform3D &xf);
+	void remove_element(int id);
+	// The fields at a point: {temperature (absolute), wetness, charge, fire_strength, burning}. Decoded from the
+	// last snapshot's cube; outside it the point is at rest.
+	Dictionary get_chemistry(Vector3 pos);
+	// Burning cell centres inside `aabb` (global), for a game's flames and smoke.
+	PackedVector3Array get_burning_points(const AABB &aabb, int max_points = 256);
 	// True when every chunk under `aabb` (global) is loaded and meshed at its wanted LOD, and, with
 	// `need_collision`, has a body unless it has no surface.
 	bool is_area_ready(const AABB &aabb, bool need_collision = true);
@@ -133,6 +151,15 @@ public:
 	Ref<VoxelMaterialSet> get_material_set() const { return st->material_set; }
 	void set_cell_size(float v) { st->cell_size = v; }
 	float get_cell_size() const { return st->cell_size; }
+	void set_chemistry_enabled(bool v) { st->chemistry_enabled = v; }
+	bool get_chemistry_enabled() const { return st->chemistry_enabled; }
+	// The world's resting temperature, the chemistry tick rate (Hz) and how many cells a charge front moves per tick.
+	void set_ambient_temperature(float v);
+	float get_ambient_temperature() const;
+	void set_chemistry_rate(float v);
+	float get_chemistry_rate() const;
+	void set_charge_speed(float v);
+	float get_charge_speed() const;
 	void set_bounds_size(const Vector3i &v) { st->bounds_size = v; }
 	Vector3i get_bounds_size() const { return st->bounds_size; }
 	void set_threads(int v) { st->threads = v; }

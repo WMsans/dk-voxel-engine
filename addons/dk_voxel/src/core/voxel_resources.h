@@ -36,6 +36,7 @@ class VoxelViewer : public Node3D {
 	float view_distance = 160.0f;
 	float vertical_view_distance = 96.0f;
 	float collision_distance = 40.0f;
+	float chemistry_distance = 20.0f;
 	bool enabled = true;
 
 protected:
@@ -50,6 +51,9 @@ public:
 	float get_vertical_view_distance() const { return vertical_view_distance; }
 	void set_collision_distance(float v) { collision_distance = v; }
 	float get_collision_distance() const { return collision_distance; }
+	// Only voxels this close are stepped by chemistry: moving a viewer further away pauses a fire in place.
+	void set_chemistry_distance(float v) { chemistry_distance = v; }
+	float get_chemistry_distance() const { return chemistry_distance; }
 	void set_enabled(bool v) { enabled = v; }
 	bool get_enabled() const { return enabled; }
 };
