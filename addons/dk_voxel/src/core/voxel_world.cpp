@@ -558,7 +558,9 @@ Dictionary VoxelWorld::merge_fragment(const Ref<VoxelFragment> &f, const Transfo
 		e.target[dkv::chem::F_charge] = f->charge;
 		e.target[dkv::chem::F_fire_strength] = f->fire_strength;
 		e.target[dkv::chem::F_burn] = f->burn;
-		e.rate = 4.0f;
+		// One tick of life, so it must land whole: at any finite rate a 10 Hz tick would only move the cells part of
+		// the way, and a piece nearly out would go out on the next tick.
+		e.rate = 1e9f;
 		e.life = 1.0f / std::max(0.1f, st->chem->get_rate());
 		st->chem->add_element(e);
 	}
@@ -621,7 +623,10 @@ void VoxelWorld::process_fragments() {
 			}
 		++i;
 	}
-	for (int id : snap.burned_out)
+	// A burned-out handler may reset() the world, which restarts chemistry and drops the snapshot: walk a copy of
+	// the ids, never the vector inside it.
+	const std::vector<int> gone = snap.burned_out;
+	for (int id : gone)
 		for (size_t i = 0; i < tracks.size(); i++)
 			if (tracks[i].body == id) {
 				const Ref<VoxelFragment> f = tracks[i].fragment;

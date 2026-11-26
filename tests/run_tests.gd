@@ -1159,8 +1159,15 @@ func _initialize() -> void:
 	check(f12 != null and f12.is_burning(), "chemistry: the fragment for the merge is burning")
 	if f12 != null:
 		c12.merge_fragment(f12, Transform3D(Basis(), Vector3(24, 3, 16)))
-		var kept12 := await await_chem(3.0, func() -> bool: return c12.get_chemistry(Vector3(24, 3.25, 16)).burning)
+		var spot12 := Vector3(24, 3.25, 16)
+		var kept12 := await await_chem(3.0, func() -> bool: return c12.get_chemistry(spot12).burning)
 		check(kept12, "chemistry: a merged burning fragment keeps the wood burning")
+		# The write is the piece's whole remaining burn, not the share of it a rate-per-tick element hands over:
+		# wood burns for 3 s, so a 40 % write would leave the fused wood out after about 1.2 s.
+		var t12 := Time.get_ticks_msec()
+		var out12 := await await_chem(4.0, func() -> bool: return not c12.get_chemistry(spot12).burning)
+		var burned12 := (Time.get_ticks_msec() - t12) / 1000.0
+		check(out12 and burned12 > 2.0, "chemistry: the fused wood keeps the piece's whole burn (%.1f s of 3 s)" % burned12)
 	c12.free()
 	cv12.free()
 
@@ -1190,6 +1197,48 @@ func _initialize() -> void:
 		check(not is_instance_valid(b11) and signals11 == 0, "chemistry: a freed body is untracked quietly")
 	c11.free()
 	cv11.free()
+
+	# Chemistry Task 7 fix: a burned-out handler may reset() the world, which restarts chemistry and drops every
+	# track. Two pieces burn out in the same tick, so the report has to be walked as a copy: the reset must not
+	# free the ids under the loop, and the second piece must not emit again (its track is gone with the reset).
+	var c13 := VoxelWorld.new()
+	c13.bounds_size = Vector3i(4, 4, 4)
+	c13.cell_size = 0.5
+	c13.material_set = fire_set()
+	root.add_child(c13)
+	c13.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	c13.build_box(Transform3D(Basis(), Vector3(16, 5, 16)), Vector3(2, 2, 0.5), 1)
+	var cv13 := VoxelViewer.new()
+	cv13.position = Vector3(16, 10, 16)
+	root.add_child(cv13)
+	check(await await_ready(c13, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "chemistry: the reset-handler wall is ready")
+	c13.add_element_sphere(Vector3(16, 5, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 5.0)
+	var lit13 := await await_chem(10.0, func() -> bool:
+		return c13.get_chemistry(Vector3(15, 5, 16)).burning and c13.get_chemistry(Vector3(17, 5, 16)).burning)
+	check(lit13, "chemistry: the wall for the reset handler caught fire")
+	var f13a: VoxelFragment = c13.tear_sphere(Vector3(15, 5, 16), 1.0, 0)
+	var f13b: VoxelFragment = c13.tear_sphere(Vector3(17, 5, 16), 1.0, 0)
+	check(f13a != null and f13b != null and f13a.is_burning() and f13b.is_burning(), "chemistry: two burning pieces were torn from one wall")
+	if f13a != null and f13b != null:
+		var b13a := Node3D.new()
+		var b13b := Node3D.new()
+		b13a.position = f13a.get_center()
+		b13b.position = f13b.get_center()
+		root.add_child(b13a)
+		root.add_child(b13b)
+		var gone13: Array = []
+		c13.fragment_burned_out.connect(func(f: VoxelFragment) -> void:
+			gone13.append(f)
+			c13.reset())
+		c13.track_fragment(f13a, b13a)
+		c13.track_fragment(f13b, b13b)
+		var burned13 := await await_chem(6.0, func() -> bool: return not gone13.is_empty())
+		await await_seconds(0.5)
+		check(burned13 and gone13.size() == 1, "chemistry: a reset in the burned-out handler emits once and does not crash (%d)" % gone13.size())
+		b13a.free()
+		b13b.free()
+	c13.free()
+	cv13.free()
 
 	print("ALL GODOT TESTS PASSED" if failed == 0 else "FAILED (%d)" % failed)
 	quit(1 if failed else 0)
