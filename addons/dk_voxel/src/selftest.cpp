@@ -753,6 +753,167 @@ int main() {
 		}
 	}
 
+	printf("chemistry charge and phase\n");
+	{
+		// 1 = gold (r = 0.1), ice and water; 2 = stone (r = INF, the default); 3 = wood; 5 = frozen water.
+		auto basis = [](chem::Element &e) {
+			for (int i = 0; i < 9; i++) e.basis[i] = i % 4 == 0 ? 1.0f : 0.0f;
+			for (int f = 0; f < chem::FIELD_COUNT; f++) e.target[f] = 0;
+		};
+		std::vector<chem::CellChange> out;
+
+		{ // a 20-cell gold vein through stone: charge enters at one end and runs the length within 4 ticks
+			Volume v(2, 1, 1, 1.0f); // 32 x 16 x 16 cells
+			v.edit(BOX, BUILD, {16, 8, 8}, {15.5f, 7.5f, 7.5f}, ID, 2, 0, 1, false); // stone
+			// A build only raises density, so the channel is cut first and filled with gold after.
+			v.edit(BOX, ERASE, {10.5f, 8, 8}, {10, 0.6f, 0.6f}, ID, 0, 0, 1, false);
+			v.edit(BOX, BUILD, {10.5f, 8, 8}, {10, 0.6f, 0.6f}, ID, 1, 0, 1, false); // gold, x 1..20
+			int gold = 0;
+			for (int x = 0; x < 32; x++) gold += v.get(x, 8, 8).m == 1 && v.get(x, 8, 8).d >= 128;
+			bool vein = gold == 20 && v.get(1, 8, 8).m == 1 && v.get(20, 8, 8).m == 1;
+			printf("  vein: %d gold cells, end m %d, stone m %d\n", gold, v.get(20, 8, 8).m, v.get(21, 8, 8).m);
+			CHECK(vein && v.get(21, 8, 8).m == 2, "the vein is not 20 gold cells in stone: %d", gold);
+			chem::Sim s(1.0f);
+			s.props[1].electrical_resistivity = 0.1f;
+			chem::Element bolt;
+			bolt.shape = SPHERE;
+			bolt.center = {1.5f, 8.5f, 8.5f}; // cell (1,8,8): radius 0.4 m reaches no other cell
+			bolt.half = {0.4f, 0.4f, 0.4f};
+			basis(bolt);
+			bolt.mask = 1ull << chem::F_charge;
+			bolt.target[chem::F_charge] = 1;
+			bolt.rate = 4;
+			bolt.life = 0.2f;
+			s.add_element(bolt);
+			std::vector<chem::Zone> z{{{16, 8.5f, 8.5f}, 40}};
+			float at2 = 0;
+			bool stone_charged = false;
+			for (int i = 0; i < 4; i++) {
+				s.tick(v, z, 0.1f, out);
+				out.clear();
+				if (i == 1) at2 = s.field(20, 8, 8, chem::F_charge);
+				for (int x = 0; x < 32; x++)
+					for (int y = 0; y < 16; y++)
+						for (int zc = 0; zc < 16; zc++) {
+							if (x >= 1 && x <= 20 && y == 8 && zc == 8) continue; // the vein is the source path
+							stone_charged |= s.field(x, y, zc, chem::F_charge) > 0;
+						}
+			}
+			const float far = s.field(20, 8, 8, chem::F_charge);
+			printf("  vein: far charge %.3f after 4 ticks (%.3f after 2)\n", far, at2);
+			CHECK(at2 == 0, "charge crossed 19 cells in 2 ticks: %.3f", at2);
+			CHECK(far > 0.05f, "the front did not reach the far end: %.3f", far);
+			CHECK(!stone_charged, "a stone cell took charge");
+		}
+
+		{ // wood (r = 50, ignition 250) under a charge element catches within 3 ticks
+			Volume v(2, 2, 2, 0.5f);
+			v.edit(BOX, BUILD, {8, 8, 8}, {2, 2, 2}, ID, 3, 0, 1, false);
+			chem::Sim s(0.5f);
+			s.props[3].electrical_resistivity = 50;
+			s.props[3].ignition_temperature = 250;
+			s.props[3].burn_duration = 3;
+			s.props[3].burn_temperature = 700;
+			s.props[3].fire_spread = 1;
+			s.props[3].burnt_material = chem::REMOVE;
+			chem::Element e;
+			e.shape = SPHERE;
+			e.center = {8, 8, 8};
+			e.half = {0.6f, 0.6f, 0.6f};
+			basis(e);
+			e.mask = 1ull << chem::F_charge; // charge only: the heat has to come from Joule
+			e.target[chem::F_charge] = 1;
+			e.rate = 10;
+			e.life = 1.0f;
+			s.add_element(e);
+			std::vector<chem::Zone> z{{{8, 8, 8}, 40}};
+			int lit = -1;
+			for (int i = 0; i < 10 && lit < 0; i++) {
+				s.tick(v, z, 0.1f, out);
+				v.apply_cells(out);
+				out.clear();
+				if (s.field(16, 16, 16, chem::F_burn) > 0) lit = i;
+			}
+			printf("  charge ignition: tick %d\n", lit);
+			CHECK(lit >= 0 && lit < 3, "wood did not catch from charge within 3 ticks: %d", lit);
+		}
+
+		{ // ice melts under a heat element, and stays ice without one
+			auto ice = [](chem::Sim &s) {
+				s.props[1].rest_temperature = -10;
+				s.props[1].melt_temperature = 0;
+				s.props[1].melted_material = chem::REMOVE;
+				s.props[1].thermal_conductivity = 1;
+			};
+			chem::Element warm; // temperature only: 30_fire gets no offer, so only 50_phase can act
+			warm.shape = SPHERE;
+			warm.center = {8, 8, 8};
+			warm.half = {2, 2, 2};
+			basis(warm);
+			warm.mask = 1ull << chem::F_temperature;
+			warm.target[chem::F_temperature] = 600;
+			warm.rate = 4;
+			warm.life = 1.0f;
+			std::vector<chem::Zone> z{{{8, 8, 8}, 40}};
+
+			Volume v(2, 2, 2, 0.5f);
+			v.edit(BOX, BUILD, {8, 8, 8}, {2, 2, 2}, ID, 1, 0, 1, false);
+			chem::Sim s(0.5f);
+			ice(s);
+			s.add_element(warm);
+			bool to_remove = false;
+			float removed = 0;
+			for (int i = 0; i < 10; i++) {
+				s.tick(v, z, 0.1f, out);
+				for (const chem::CellChange &c : out) to_remove |= c.to == chem::REMOVE;
+				removed += v.apply_cells(out).removed[1];
+				out.clear();
+			}
+			printf("  melt: %d cell(s) removed, centre density %d\n", (int)removed, v.get(16, 16, 16).d);
+			CHECK(to_remove, "ice never transitioned to REMOVE");
+			CHECK(removed > 0 && v.get(16, 16, 16).d < 128, "the heated ice is still there");
+
+			Volume still(2, 2, 2, 0.5f);
+			still.edit(BOX, BUILD, {8, 8, 8}, {2, 2, 2}, ID, 1, 0, 1, false);
+			chem::Sim cold(0.5f);
+			ice(cold);
+			bool any = false;
+			for (int i = 0; i < 10; i++) {
+				cold.tick(still, z, 0.1f, out);
+				any |= !out.empty();
+				out.clear();
+			}
+			CHECK(!any && cold.active_count() == 0, "idle ice transitioned or stayed active");
+		}
+
+		{ // water freezes below its threshold into the named material
+			Volume v(2, 2, 2, 0.5f);
+			v.edit(BOX, BUILD, {8, 8, 8}, {2, 2, 2}, ID, 1, 0, 1, false);
+			chem::Sim s(0.5f);
+			s.props[1].freeze_temperature = 0;
+			s.props[1].frozen_material = 5;
+			s.props[1].thermal_conductivity = 1;
+			chem::Element frost;
+			frost.shape = SPHERE;
+			frost.center = {8, 8, 8};
+			frost.half = {2, 2, 2};
+			basis(frost);
+			frost.mask = 1ull << chem::F_temperature;
+			frost.target[chem::F_temperature] = -100;
+			frost.rate = 4;
+			frost.life = 1.0f;
+			s.add_element(frost);
+			std::vector<chem::Zone> z{{{8, 8, 8}, 40}};
+			for (int i = 0; i < 10; i++) {
+				s.tick(v, z, 0.1f, out);
+				v.apply_cells(out);
+				out.clear();
+			}
+			printf("  freeze: centre material %d\n", v.get(16, 16, 16).m);
+			CHECK(v.get(16, 16, 16).m == 5, "frozen water did not become material 5: m %d", v.get(16, 16, 16).m);
+		}
+	}
+
 	printf(failures ? "FAILED (%d)\n" : "ALL CORE TESTS PASSED\n", failures);
 	return failures ? 1 : 0;
 }
