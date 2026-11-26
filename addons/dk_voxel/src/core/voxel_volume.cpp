@@ -254,6 +254,23 @@ Voxel Volume::get_unlocked(int x, int y, int z) const {
 	return p ? p->v[vidx(x, y, z)] : c->uniform[bi];
 }
 
+bool Volume::copy_chunk(int cx, int cy, int cz, Voxel out[CHUNK * CHUNK * CHUNK]) const {
+	std::shared_lock lk(mtx);
+	const Chunk *c = chunk_at(cx, cy, cz);
+	if (!c) return false;
+	for (int bi = 0; bi < 8; bi++) {
+		const Block *b = c->b[bi].get();
+		const int ox = (bi & 1) * BLOCK, oy = ((bi >> 1) & 1) * BLOCK, oz = (bi >> 2) * BLOCK;
+		for (int z = 0; z < BLOCK; z++)
+			for (int y = 0; y < BLOCK; y++)
+				for (int x = 0; x < BLOCK; x++) {
+					const int X = ox + x, Y = oy + y, Z = oz + z;
+					out[X + CHUNK * (Y + CHUNK * Z)] = b ? b->v[vidx(x, y, z)] : c->uniform[bi];
+				}
+	}
+	return true;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Editing
 // ---------------------------------------------------------------------------------------------

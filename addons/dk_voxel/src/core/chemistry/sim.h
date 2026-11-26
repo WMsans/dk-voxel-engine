@@ -1,0 +1,135 @@
+// The simulation core: sparse per-cell field deviations, elements and zones. Godot-free (see selftest.cpp).
+//
+// Only solid voxels (density >= 128) hold state. A cell is active while any field's |deviation| is at or
+// above that field's epsilon, and a chunk with no active cells frees its storage. Rules only ever see the
+// copied voxels of a tick, never the Volume.
+#pragma once
+#include "chem_registry.gen.h"
+#include "core/chemistry/chem.h"
+#include "core/voxel_types.h"
+
+#include <bitset>
+#include <memory>
+#include <optional>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace dkv {
+class Volume;
+}
+
+namespace dkv::chem {
+
+constexpr int CHUNK_CELLS = CHUNK * CHUNK * CHUNK;
+
+// One 16^3 chunk of deviations, cell-major so Sim::Cell::v indexes the fields of one cell. `dv` accumulates
+// one field's conduction before anything is applied, so a pass reads only old values.
+struct ChemChunk {
+	float v[CHUNK_CELLS][FIELD_COUNT];
+	float dv[CHUNK_CELLS];
+	std::vector<uint16_t> active;
+	std::bitset<CHUNK_CELLS> is_active;
+	uint32_t pass = 0; // the pass that took `pass_n`, so cells activated during it wait for the next one
+	size_t pass_n = 0;
+};
+
+class Sim {
+public:
+	// `v` is null when the cell holds no state (its deviation reads as 0); rules call activate() before
+	// writing one. `dv` is the accumulator of the field being conducted.
+	struct Cell {
+		int x, y, z;
+		uint8_t material;
+		float *v;
+		float *dv;
+		const MaterialProps &p;
+	};
+
+	explicit Sim(float cell);
+
+	MaterialProps props[256];
+	World world;
+
+	int add_element(const Element &e);
+	void move_element(int id, Vec3 center, const float basis[9]);
+	void remove_element(int id);
+
+	// One tick. `vol` is read through copy_chunk only. Appends transitions to `out`.
+	void tick(const Volume &vol, const std::vector<Zone> &zones, float dt, std::vector<CellChange> &out);
+
+	// Visits every active cell inside a zone, chunk by chunk. This is one pass: a cell activated while it
+	// runs is visited by the next pass, so a rule reads one consistent set of values.
+	template <class F> void each_active(F &&f) {
+		++pass;
+		// shortcut: a key vector per pass, a handful of allocations per tick; keep a member buffer if this gets hot.
+		std::vector<ChunkKey> keys;
+		keys.reserve(storage.size());
+		for (const auto &kv : storage) keys.push_back(kv.first);
+		for (const ChunkKey &k : keys) {
+			auto it = storage.find(k); // a rule may have created chunks since the snapshot
+			if (it == storage.end()) continue;
+			const Sample *sm = sample(k);
+			if (!sm) continue;
+			ChemChunk &c = *it->second;
+			if (c.pass != pass) {
+				c.pass = pass;
+				c.pass_n = c.active.size();
+			}
+			for (size_t i = 0; i < c.pass_n; i++) {
+				const int idx = c.active[i];
+				const int x = k.x * CHUNK + (idx & 15), y = k.y * CHUNK + ((idx >> 4) & 15), z = k.z * CHUNK + (idx >> 8);
+				if (!in_zone(x, y, z)) continue;
+				if (!skipped.empty() && skipped.count(key(x, y, z))) continue;
+				const uint8_t m = sm->vox[idx].m;
+				Cell cell{x, y, z, m, &c.v[idx][0], &c.dv[idx], props[m]};
+				f(cell);
+			}
+		}
+	}
+
+	float absolute(const Cell &c, FieldId f) const;
+	void set_absolute(Cell &c, FieldId f, float a);
+	// Null when air or the chunk was not copied this tick. The returned Cell is valid until the next call.
+	Cell *neighbor(const Cell &c, int dx, int dy, int dz);
+	void activate(int x, int y, int z); // marks a solid cell active, creating its storage
+	void transition(const Cell &c, int16_t to);
+	float field(int x, int y, int z, FieldId f) const; // deviation, 0 if no storage (tests, snapshot)
+	size_t chunk_count() const;
+	size_t active_count() const;
+
+private:
+	struct Sample {
+		Voxel vox[CHUNK_CELLS];
+		uint32_t tick = 0;
+	};
+
+	void copy_voxels(const Volume &vol); // every stored chunk + its face neighbours, once each
+	void element_bounds(const Element &e, int lo[3], int hi[3]) const; // cell box the element can write
+	void drop_air();
+	void cap_cells();
+	void step_elements(float dt);
+	void write_element(const Element &e, float dt);
+	void settle(); // deactivates cells at rest, frees chunks with none
+
+	const Sample *sample(const ChunkKey &k) const;
+	Voxel voxel_at(int x, int y, int z) const;
+	Cell *cell_at(int x, int y, int z); // null when the voxel is air (or its chunk was not copied)
+	bool in_zone(int x, int y, int z) const;
+	static int local(int x, int y, int z) { return (x & 15) | ((y & 15) << 4) | ((z & 15) << 8); }
+	static uint64_t key(int x, int y, int z);
+
+	const float cell;
+	std::unordered_map<ChunkKey, std::unique_ptr<ChemChunk>, ChunkKeyHash> storage;
+	std::unordered_map<ChunkKey, std::unique_ptr<Sample>, ChunkKeyHash> samples;
+	std::unordered_map<int, Element> elements;
+	std::unordered_set<uint64_t> skipped; // over world.cell_cap: the cells farthest from every zone
+	std::vector<CellChange> pending;
+	std::optional<Cell> nb; // the one Cell neighbor() and cell_at() hand out
+	const std::vector<Zone> *zones = nullptr;
+	uint32_t now = 0;
+	uint32_t pass = 0;
+	int next_element = 1;
+};
+
+} // namespace dkv::chem

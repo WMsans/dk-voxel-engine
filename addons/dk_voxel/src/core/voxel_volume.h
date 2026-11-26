@@ -63,6 +63,8 @@ public:
 	RayHit raycast(Vec3 origin, Vec3 dir, float max_dist) const; // locks mtx for the whole march
 	float density(Vec3 p) const; // trilinear, 0..255, locks mtx
 	Voxel get(int x, int y, int z) const; // missing chunk or outside bounds = air, locked against fill_chunk
+	// Copy one chunk's voxels out, index x + 16 * (y + 16 * z): one shared lock, false if the chunk is missing.
+	bool copy_chunk(int cx, int cy, int cz, Voxel out[CHUNK * CHUNK * CHUNK]) const;
 
 private:
 	struct Chunk; // defined in voxel_volume.cpp

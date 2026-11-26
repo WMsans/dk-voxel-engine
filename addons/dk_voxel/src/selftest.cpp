@@ -1,6 +1,7 @@
 // Core self-test: scons selftest && build/selftest
 #include "chem_registry.gen.h"
 #include "core/chemistry/chem.h"
+#include "core/chemistry/sim.h"
 #include "terrain/demo_terrain.h"
 #include "terrain/level_terrain.h"
 #include "core/noise.h"
@@ -450,6 +451,40 @@ int main() {
 		CHECK(chem::FIELD_COUNT >= 1, "no fields");
 		CHECK(std::string(chem::FIELDS[chem::F_temperature]->name) == "temperature", "field name %s", chem::FIELDS[chem::F_temperature]->name);
 		for (int i = 0; i < chem::FIELD_COUNT; i++) CHECK(chem::FIELDS[i] != nullptr, "null field %d", i);
+	}
+
+	printf("chemistry core\n");
+	{
+		Volume v(2, 2, 2, 0.5f);
+		v.edit(BOX, BUILD, {8, 8, 8}, {6, 6, 6}, ID, 1, 0, 1, false); // material 1 = "stone", 2..14 m solid
+		chem::Sim s(0.5f);
+		s.props[1].thermal_conductivity = 2.0f;
+		std::vector<chem::Zone> z{{{8, 8, 8}, 40}};
+		std::vector<chem::CellChange> out;
+		chem::Element e{SPHERE, {8, 14, 8}, {0.6f, 0.6f, 0.6f}, {1, 0, 0, 0, 1, 0, 0, 0, 1}, {}, 1ull << chem::F_temperature, 4.0f, 1.0f};
+		e.target[chem::F_temperature] = 600;
+		s.add_element(e);
+		for (int i = 0; i < 10; i++) s.tick(v, z, 0.1f, out);
+		float hot = s.field(16, 27, 16, chem::F_temperature), far = s.field(16, 6, 16, chem::F_temperature);
+		CHECK(hot > 200, "element did not heat its cells: %.1f", hot);
+		CHECK(s.field(17, 27, 16, chem::F_temperature) > 0, "no conduction to a neighbour");
+		CHECK(far == 0, "far cell changed: %.2f", far);
+		CHECK(s.field(16, 29, 16, chem::F_temperature) == 0, "air cell holds state");
+		for (int i = 0; i < 2000; i++) s.tick(v, z, 0.1f, out); // element expired; relax to rest
+		CHECK(s.chunk_count() == 0 && s.active_count() == 0, "settled world keeps %zu chunks", s.chunk_count());
+		CHECK(out.empty(), "inert material transitioned");
+
+		chem::Sim q(0.5f); // outside every zone: nothing happens
+		q.add_element(e);
+		q.tick(v, {{{100, 100, 100}, 5}}, 0.1f, out);
+		CHECK(q.active_count() == 0, "stepped outside the zones");
+
+		chem::Sim r(0.5f); // own rest temperature: ice stays
+		r.props[1].rest_temperature = -10;
+		r.props[1].melt_temperature = 0;
+		r.props[1].thermal_conductivity = 2;
+		for (int i = 0; i < 50; i++) r.tick(v, z, 0.1f, out);
+		CHECK(r.active_count() == 0 && out.empty(), "ice at rest became active");
 	}
 
 	printf(failures ? "FAILED (%d)\n" : "ALL CORE TESTS PASSED\n", failures);

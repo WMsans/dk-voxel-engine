@@ -1,0 +1,287 @@
+#include "core/chemistry/sim.h"
+
+#include "core/voxel_volume.h"
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+namespace dkv::chem {
+
+Sim::Sim(float cell) : cell(cell) {}
+
+uint64_t Sim::key(int x, int y, int z) {
+	const uint64_t ox = (uint64_t)(uint32_t)(x + (1 << 20)) & 0x1fffff;
+	const uint64_t oy = (uint64_t)(uint32_t)(y + (1 << 20)) & 0x1fffff;
+	const uint64_t oz = (uint64_t)(uint32_t)(z + (1 << 20)) & 0x1fffff;
+	return ox | oy << 21 | oz << 42;
+}
+
+int Sim::add_element(const Element &e) {
+	elements[next_element] = e;
+	return next_element++;
+}
+
+void Sim::move_element(int id, Vec3 center, const float basis[9]) {
+	auto it = elements.find(id);
+	if (it == elements.end()) return;
+	it->second.center = center;
+	for (int i = 0; i < 9; i++) it->second.basis[i] = basis[i];
+}
+
+void Sim::remove_element(int id) {
+	elements.erase(id);
+}
+
+const Sim::Sample *Sim::sample(const ChunkKey &k) const {
+	auto it = samples.find(k);
+	return it == samples.end() || it->second->tick != now ? nullptr : it->second.get();
+}
+
+Voxel Sim::voxel_at(int x, int y, int z) const {
+	const Sample *s = sample(ChunkKey(floordiv(x, CHUNK), floordiv(y, CHUNK), floordiv(z, CHUNK)));
+	return s ? s->vox[local(x, y, z)] : Voxel{};
+}
+
+bool Sim::in_zone(int x, int y, int z) const {
+	if (!zones || zones->empty()) return false;
+	const Vec3 p((x + 0.5f) * cell, (y + 0.5f) * cell, (z + 0.5f) * cell);
+	for (const Zone &zn : *zones)
+		if ((p - zn.center).len() <= zn.radius) return true;
+	return false;
+}
+
+float Sim::absolute(const Cell &c, FieldId f) const {
+	const float rest = FIELDS[f]->rest ? FIELDS[f]->rest(c.p, world) : 0.0f;
+	return (c.v ? c.v[f] : 0.0f) + rest;
+}
+
+void Sim::set_absolute(Cell &c, FieldId f, float a) {
+	if (!c.v) return;
+	const float rest = FIELDS[f]->rest ? FIELDS[f]->rest(c.p, world) : 0.0f;
+	c.v[f] = a - rest;
+}
+
+Sim::Cell *Sim::cell_at(int x, int y, int z) {
+	const Voxel vox = voxel_at(x, y, z);
+	if (vox.d < 128) return nullptr; // air holds no state
+	const MaterialProps &p = props[vox.m];
+	auto it = storage.find(ChunkKey(floordiv(x, CHUNK), floordiv(y, CHUNK), floordiv(z, CHUNK)));
+	if (it != storage.end()) {
+		const int idx = local(x, y, z);
+		if (it->second->is_active.test(idx)) {
+			ChemChunk &c = *it->second;
+			return &nb.emplace(Cell{x, y, z, vox.m, &c.v[idx][0], &c.dv[idx], p});
+		}
+	}
+	return &nb.emplace(Cell{x, y, z, vox.m, nullptr, nullptr, p}); // solid, no storage: deviation 0
+}
+
+Sim::Cell *Sim::neighbor(const Cell &c, int dx, int dy, int dz) {
+	return cell_at(c.x + dx, c.y + dy, c.z + dz);
+}
+
+void Sim::activate(int x, int y, int z) {
+	if (voxel_at(x, y, z).d < 128) return;
+	const ChunkKey k(floordiv(x, CHUNK), floordiv(y, CHUNK), floordiv(z, CHUNK));
+	std::unique_ptr<ChemChunk> &c = storage[k];
+	if (!c) c = std::make_unique<ChemChunk>();
+	const int idx = local(x, y, z);
+	if (c->is_active.test(idx)) return;
+	c->is_active.set(idx);
+	c->active.push_back((uint16_t)idx);
+}
+
+void Sim::transition(const Cell &c, int16_t to) {
+	pending.push_back({c.x, c.y, c.z, c.material, to}); // the caller applies it to the Volume after the tick
+}
+
+float Sim::field(int x, int y, int z, FieldId f) const {
+	auto it = storage.find(ChunkKey(floordiv(x, CHUNK), floordiv(y, CHUNK), floordiv(z, CHUNK)));
+	if (it == storage.end()) return 0;
+	const int idx = local(x, y, z);
+	return it->second->is_active.test(idx) ? it->second->v[idx][f] : 0.0f;
+}
+
+size_t Sim::chunk_count() const {
+	return storage.size();
+}
+
+size_t Sim::active_count() const {
+	size_t n = 0;
+	for (const auto &kv : storage) n += kv.second->active.size();
+	return n;
+}
+
+void Sim::copy_voxels(const Volume &vol) {
+	++now;
+	std::vector<ChunkKey> roots;
+	roots.reserve(storage.size());
+	for (const auto &kv : storage) roots.push_back(kv.first);
+	for (const auto &kv : elements) { // an element writes cells that had no storage, so its chunks are roots too
+		int lo[3], hi[3];
+		element_bounds(kv.second, lo, hi);
+		for (int z = floordiv(lo[2] - 1, CHUNK); z <= floordiv(hi[2] + 1, CHUNK); z++)
+			for (int y = floordiv(lo[1] - 1, CHUNK); y <= floordiv(hi[1] + 1, CHUNK); y++)
+				for (int x = floordiv(lo[0] - 1, CHUNK); x <= floordiv(hi[0] + 1, CHUNK); x++) roots.push_back(ChunkKey(x, y, z));
+	}
+	static const int NEAR[7][3] = {{0, 0, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+	for (const ChunkKey &k : roots)
+		for (const auto &d : NEAR) {
+			const ChunkKey nk(k.x + d[0], k.y + d[1], k.z + d[2]);
+			std::unique_ptr<Sample> &s = samples[nk];
+			if (!s) s = std::make_unique<Sample>();
+			if (s->tick == now) continue; // already copied this tick
+			if (vol.copy_chunk(nk.x, nk.y, nk.z, s->vox)) s->tick = now;
+		}
+	for (auto it = storage.begin(); it != storage.end();) { // an unloaded chunk takes its state with it
+		if (!sample(it->first)) it = storage.erase(it);
+		else ++it;
+	}
+	for (auto it = samples.begin(); it != samples.end();) { // forget chunks nobody asked about
+		if (it->second->tick != now) it = samples.erase(it);
+		else ++it;
+	}
+}
+
+void Sim::drop_air() {
+	for (auto &kv : storage) {
+		ChemChunk &c = *kv.second;
+		const Sample *s = sample(kv.first);
+		size_t n = c.active.size();
+		for (size_t i = 0; i < n;) {
+			const int idx = c.active[i];
+			if (s && s->vox[idx].d >= 128) {
+				i++;
+				continue;
+			}
+			c.is_active.reset(idx);
+			c.active[i] = c.active[--n];
+			c.dv[idx] = 0;
+		}
+		c.active.resize(n);
+	}
+}
+
+void Sim::cap_cells() {
+	skipped.clear();
+	if (!zones || zones->empty() || !world.cell_cap) return;
+	auto dist = [&](int x, int y, int z) {
+		const Vec3 p((x + 0.5f) * cell, (y + 0.5f) * cell, (z + 0.5f) * cell);
+		float best = INFINITY;
+		for (const Zone &zn : *zones) best = std::min(best, (p - zn.center).len());
+		return best;
+	};
+	size_t n = 0;
+	for (const auto &kv : storage)
+		for (const int idx : kv.second->active) {
+			const int x = kv.first.x * CHUNK + (idx & 15), y = kv.first.y * CHUNK + ((idx >> 4) & 15), z = kv.first.z * CHUNK + (idx >> 8);
+			if (in_zone(x, y, z)) n++;
+		}
+	if (n <= world.cell_cap) return;
+	std::vector<std::pair<float, uint64_t>> rank;
+	rank.reserve(n);
+	for (const auto &kv : storage)
+		for (const int idx : kv.second->active) {
+			const int x = kv.first.x * CHUNK + (idx & 15), y = kv.first.y * CHUNK + ((idx >> 4) & 15), z = kv.first.z * CHUNK + (idx >> 8);
+			if (in_zone(x, y, z)) rank.push_back({dist(x, y, z), key(x, y, z)});
+		}
+	std::nth_element(rank.begin(), rank.begin() + world.cell_cap, rank.end());
+	for (size_t i = world.cell_cap; i < rank.size(); i++) skipped.insert(rank[i].second);
+}
+
+void Sim::step_elements(float dt) {
+	for (auto it = elements.begin(); it != elements.end();) {
+		write_element(it->second, dt);
+		it->second.life -= dt;
+		if (it->second.life <= 0) it = elements.erase(it); // expired, inside a zone or not
+		else ++it;
+	}
+}
+
+void Sim::element_bounds(const Element &e, int lo[3], int hi[3]) const {
+	const float R = e.shape == SPHERE ? e.half.x : e.shape == CYLINDER ? std::sqrt(e.half.x * e.half.x + e.half.y * e.half.y) : e.half.len();
+	for (int i = 0; i < 3; i++) {
+		lo[i] = (int)std::floor((e.center[i] - R) / cell) - 2;
+		hi[i] = (int)std::ceil((e.center[i] + R) / cell) + 2;
+	}
+}
+
+void Sim::write_element(const Element &e, float dt) {
+	if (!zones || zones->empty()) return;
+	const Vec3 c = e.center;
+	const float *B = e.basis;
+	auto sdf = [&](Vec3 w) -> float { // world units, < 0 inside, same convention as Volume::edit
+		Vec3 d = w - c;
+		Vec3 p(d.x * B[0] + d.y * B[3] + d.z * B[6], d.x * B[1] + d.y * B[4] + d.z * B[7], d.x * B[2] + d.y * B[5] + d.z * B[8]);
+		if (e.shape == SPHERE) return p.len() - e.half.x;
+		if (e.shape == CYLINDER) {
+			float dr = std::sqrt(p.x * p.x + p.z * p.z) - e.half.x, dy = std::fabs(p.y) - e.half.y;
+			return std::min(std::max(dr, dy), 0.0f) + Vec3(std::max(dr, 0.0f), std::max(dy, 0.0f), 0).len();
+		}
+		Vec3 q(std::fabs(p.x) - e.half.x, std::fabs(p.y) - e.half.y, std::fabs(p.z) - e.half.z);
+		return Vec3(std::max(q.x, 0.0f), std::max(q.y, 0.0f), std::max(q.z, 0.0f)).len() + std::min(std::max(q.x, std::max(q.y, q.z)), 0.0f);
+	};
+	int lo[3], hi[3];
+	element_bounds(e, lo, hi);
+	auto write = [&](int x, int y, int z) {
+		activate(x, y, z);
+		Cell *cell = cell_at(x, y, z);
+		if (!cell) return;
+		for (int f = 0; f < FIELD_COUNT; f++) {
+			if (!((e.mask >> f) & 1)) continue;
+			const float a = absolute(*cell, (FieldId)f);
+			set_absolute(*cell, (FieldId)f, a + (e.target[f] - a) * std::min(1.0f, e.rate * dt));
+		}
+	};
+	bool inside_any = false;
+	for (int z = lo[2]; z <= hi[2]; z++)
+		for (int y = lo[1]; y <= hi[1]; y++)
+			for (int x = lo[0]; x <= hi[0]; x++) {
+				if (sdf(Vec3((x + 0.5f) * cell, (y + 0.5f) * cell, (z + 0.5f) * cell)) >= 0) continue;
+				inside_any = true;
+				if (in_zone(x, y, z))
+					write(x, y, z);
+			}
+	if (inside_any) return;
+	// Too small to cover a cell centre: the cell holding the shape's centre takes the write.
+	const int x = (int)std::floor(c.x / cell), y = (int)std::floor(c.y / cell), z = (int)std::floor(c.z / cell);
+	if (in_zone(x, y, z)) write(x, y, z);
+}
+
+void Sim::settle() {
+	for (auto it = storage.begin(); it != storage.end();) {
+		ChemChunk &c = *it->second;
+		size_t n = c.active.size();
+		for (size_t i = 0; i < n;) {
+			const int idx = c.active[i];
+			bool rest = true;
+			for (int f = 0; f < FIELD_COUNT && rest; f++) rest = std::fabs(c.v[idx][f]) < FIELDS[f]->epsilon;
+			if (!rest) {
+				i++;
+				continue;
+			}
+			c.is_active.reset(idx);
+			c.active[i] = c.active[--n];
+			c.dv[idx] = 0;
+		}
+		c.active.resize(n);
+		if (c.active.empty()) it = storage.erase(it); // nothing active: the storage goes
+		else ++it;
+	}
+}
+
+void Sim::tick(const Volume &vol, const std::vector<Zone> &z, float dt, std::vector<CellChange> &out) {
+	zones = &z;
+	copy_voxels(vol);
+	drop_air();
+	cap_cells();
+	step_elements(dt);
+	for (int i = 0; i < RULE_COUNT; i++) RULES[i].fn(*this, dt);
+	settle();
+	zones = nullptr;
+	out.insert(out.end(), pending.begin(), pending.end());
+	pending.clear();
+}
+
+} // namespace dkv::chem
