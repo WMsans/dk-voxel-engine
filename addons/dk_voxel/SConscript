@@ -4,7 +4,11 @@
 #
 #     dk_sources, dk_include, chem_sources = SConscript("addons/dk_voxel/SConscript", {"env": env})
 #     env.Append(CPPPATH=[dk_include])
-#     env.SharedLibrary("bin/mygame", source=dk_sources + chem_sources + env.Glob("src/*.cpp"))
+#     chem_nodes = [File("addons/dk_voxel/" + s) for s in chem_sources]
+#     env.SharedLibrary("bin/mygame", source=dk_sources + chem_nodes + env.Glob("src/*.cpp"))
+#
+# `chem_sources` are plain paths relative to `addons/dk_voxel/`, not SCons nodes, so the game must
+# prefix them with the addon's path before handing them to SCons.
 #
 # `dk_sources` are the addon's .cpp files as SCons nodes in the addon's `build/obj` VariantDir: they
 # compile with the game's `env` and flags, but their objects land next to the addon, not in the game's
@@ -60,6 +64,6 @@ sources = [obj.File(name) for name in (
 	"terrain/level_terrain.cpp",
 	"terrain/terrain_resources.cpp",
 )]
-chem_sources = ["core/chemistry/rules/" + f.name for f in rule_files] + ["build/gen/chem_registry.gen.cpp"]
-sources += [obj.File(name) if name.startswith("core/") else here.File(name) for name in chem_sources]
+chem_sources = ["src/core/chemistry/rules/" + f.name for f in rule_files] + ["build/gen/chem_registry.gen.cpp"]
+sources += [obj.File(name[len("src/"):]) if name.startswith("src/core/") else here.File(name) for name in chem_sources]
 Return("sources", "src", "chem_sources")

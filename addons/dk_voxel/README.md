@@ -189,10 +189,14 @@ replaces it).
 2. Pull the addon's source list into your `SConstruct`, after godot-cpp has set up `env`:
 
    ```python
-   dk_sources, dk_include = SConscript("addons/dk_voxel/SConscript", {"env": env})
+   dk_sources, dk_include, chem_sources = SConscript("addons/dk_voxel/SConscript", {"env": env})
    env.Append(CPPPATH=[dk_include])
-   env.SharedLibrary("bin/mygame", source=dk_sources + env.Glob("src/*.cpp"))
+   chem_nodes = [File("addons/dk_voxel/" + s) for s in chem_sources]
+   env.SharedLibrary("bin/mygame", source=dk_sources + chem_nodes + env.Glob("src/*.cpp"))
    ```
+
+   `chem_sources` are paths relative to `addons/dk_voxel/`, not SCons nodes, so map them onto the
+   addon's directory as above before passing them to `SharedLibrary`.
 
    `dk_sources` are the addon's library `.cpp` files (`selftest.cpp` is a host-side test and is not in
    the list): they compile with your `env` and flags, and their objects land in
