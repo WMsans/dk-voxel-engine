@@ -14,7 +14,6 @@ using namespace dkv::chem;
 // fire_strength is the spread budget it carries, and the field's relax (0.5/s, applied by 10_temperature)
 // spends it: that, times fire_spread, is what stops a fire on its own. A cell ignites only when a burning cell
 // offered it enough strength, so an element that is merely hot never lights anything.
-static const float MIN_STRENGTH = 0.1f;   // an offer below this never ignites
 static const float RADIANT_REACH = 1.5f;  // cells
 // Radiant heat coefficient. A builder numeric default, not a spec constant: the design spec leaves rates to
 // the builder and fixes only the behaviour (a 1x1x20 column burns to the top, a grass fire stops on its own).
@@ -23,7 +22,6 @@ static const float RADIANT_REACH = 1.5f;  // cells
 // pins the per-tick rise, so it cannot drift unreviewed.
 static const float RADIANT_RATE = 8.0f;   // per second, times the burning cell's fire_strength
 static const float BURN_HEAT_RATE = 2.0f; // per second, pull toward burn_temperature
-static const float WET_IGNITION = 0.3f;   // wetter than this never ignites
 static const float WET_OUT = 0.5f;        // wetter than this puts a burning cell out
 
 DKV_CHEM_FIELD(burn, 0, 0.001f, nullptr, nullptr);
