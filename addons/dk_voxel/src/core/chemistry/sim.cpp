@@ -90,6 +90,8 @@ void Sim::activate(int x, int y, int z) {
 	if (c->is_active.test(idx)) return;
 	c->is_active.set(idx);
 	c->active.push_back((uint16_t)idx);
+	for (int f = 0; f < FIELD_COUNT; f++) c->v[idx][f] = 0; // a cell that lost its state starts at rest
+	c->dv[idx] = 0;
 }
 
 void Sim::transition(const Cell &c, int16_t to) {
@@ -211,20 +213,10 @@ void Sim::write_element(const Element &e, float dt) {
 	if (!zones || zones->empty()) return;
 	const Vec3 c = e.center;
 	const float *B = e.basis;
-	auto sdf = [&](Vec3 w) -> float { // world units, < 0 inside, same convention as Volume::edit
-		Vec3 d = w - c;
-		Vec3 p(d.x * B[0] + d.y * B[3] + d.z * B[6], d.x * B[1] + d.y * B[4] + d.z * B[7], d.x * B[2] + d.y * B[5] + d.z * B[8]);
-		if (e.shape == SPHERE) return p.len() - e.half.x;
-		if (e.shape == CYLINDER) {
-			float dr = std::sqrt(p.x * p.x + p.z * p.z) - e.half.x, dy = std::fabs(p.y) - e.half.y;
-			return std::min(std::max(dr, dy), 0.0f) + Vec3(std::max(dr, 0.0f), std::max(dy, 0.0f), 0).len();
-		}
-		Vec3 q(std::fabs(p.x) - e.half.x, std::fabs(p.y) - e.half.y, std::fabs(p.z) - e.half.z);
-		return Vec3(std::max(q.x, 0.0f), std::max(q.y, 0.0f), std::max(q.z, 0.0f)).len() + std::min(std::max(q.x, std::max(q.y, q.z)), 0.0f);
-	};
 	int lo[3], hi[3];
 	element_bounds(e, lo, hi);
 	auto write = [&](int x, int y, int z) {
+		if (skipped.count(key(x, y, z))) return; // over the cap: an element does not write into a skipped cell
 		activate(x, y, z);
 		Cell *cell = cell_at(x, y, z);
 		if (!cell) return;
@@ -238,7 +230,7 @@ void Sim::write_element(const Element &e, float dt) {
 	for (int z = lo[2]; z <= hi[2]; z++)
 		for (int y = lo[1]; y <= hi[1]; y++)
 			for (int x = lo[0]; x <= hi[0]; x++) {
-				if (sdf(Vec3((x + 0.5f) * cell, (y + 0.5f) * cell, (z + 0.5f) * cell)) >= 0) continue;
+				if (shape_sdf(e.shape, Vec3((x + 0.5f) * cell, (y + 0.5f) * cell, (z + 0.5f) * cell), c, e.half, B) >= 0) continue;
 				inside_any = true;
 				if (in_zone(x, y, z))
 					write(x, y, z);

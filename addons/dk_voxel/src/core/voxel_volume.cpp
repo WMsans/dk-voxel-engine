@@ -280,15 +280,7 @@ EditResult Volume::edit(Shape shape, Mode mode, Vec3 c, Vec3 half, const float B
 	if (shape == MESH && !grid) return res;
 	auto sdf = [&](Vec3 w) -> float { // world units, < 0 inside
 		if (shape == MESH) return grid->sample(w);
-		Vec3 d = w - c;
-		Vec3 p(d.x * B[0] + d.y * B[3] + d.z * B[6], d.x * B[1] + d.y * B[4] + d.z * B[7], d.x * B[2] + d.y * B[5] + d.z * B[8]);
-		if (shape == SPHERE) return p.len() - half.x;
-		if (shape == CYLINDER) {
-			float dr = std::sqrt(p.x * p.x + p.z * p.z) - half.x, dy = std::fabs(p.y) - half.y;
-			return std::min(std::max(dr, dy), 0.0f) + Vec3(std::max(dr, 0.0f), std::max(dy, 0.0f), 0).len();
-		}
-		Vec3 q(std::fabs(p.x) - half.x, std::fabs(p.y) - half.y, std::fabs(p.z) - half.z);
-		return Vec3(std::max(q.x, 0.0f), std::max(q.y, 0.0f), std::max(q.z, 0.0f)).len() + std::min(std::max(q.x, std::max(q.y, q.z)), 0.0f);
+		return shape_sdf(shape, w, c, half, B);
 	};
 	float R = shape == SPHERE ? half.x : shape == CYLINDER ? std::sqrt(half.x * half.x + half.y * half.y) : half.len();
 	int lo[3], hi[3];

@@ -85,6 +85,21 @@ void add_skirts(MeshData &m, float depth);
 enum Shape { SPHERE, BOX, CYLINDER, MESH }; // MESH samples an SdfGrid (sdf_grid.h)
 enum Mode { ERASE, BUILD, SMOOTH };
 
+// The analytic signed distance (world units, < 0 inside) of an edit shape. `basis` = 3x3 rotation, shape-local
+// axes in columns. Shared by Volume::edit and the chemistry elements so both carve the same cells; a MESH has no
+// closed form and falls through to the box.
+inline float shape_sdf(Shape s, Vec3 w, Vec3 c, Vec3 half, const float B[9]) {
+	Vec3 d = w - c;
+	Vec3 p(d.x * B[0] + d.y * B[3] + d.z * B[6], d.x * B[1] + d.y * B[4] + d.z * B[7], d.x * B[2] + d.y * B[5] + d.z * B[8]);
+	if (s == SPHERE) return p.len() - half.x;
+	if (s == CYLINDER) {
+		float dr = std::sqrt(p.x * p.x + p.z * p.z) - half.x, dy = std::fabs(p.y) - half.y;
+		return std::min(std::max(dr, dy), 0.0f) + Vec3(std::max(dr, 0.0f), std::max(dy, 0.0f), 0).len();
+	}
+	Vec3 q(std::fabs(p.x) - half.x, std::fabs(p.y) - half.y, std::fabs(p.z) - half.z);
+	return Vec3(std::max(q.x, 0.0f), std::max(q.y, 0.0f), std::max(q.z, 0.0f)).len() + std::min(std::max(q.x, std::max(q.y, q.z)), 0.0f);
+}
+
 struct EditResult {
 	std::array<float, 256> removed{}; // solid volume removed per material, in voxels
 	int cmin[3] = {0, 0, 0}, cmax[3] = {-1, -1, -1}; // inclusive range of chunks to remesh

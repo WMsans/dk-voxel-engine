@@ -487,6 +487,58 @@ int main() {
 		CHECK(r.active_count() == 0 && out.empty(), "ice at rest became active");
 	}
 
+	printf("chemistry storage\n");
+	{
+		Volume sv(2, 2, 2, 0.5f);
+		sv.edit(BOX, BUILD, {8, 8, 8}, {6, 6, 6}, ID, 1, 0, 1, false);
+		std::vector<chem::Zone> zs{{{8, 8, 8}, 40}};
+		std::vector<chem::CellChange> sout;
+		chem::Element box{BOX, {3, 3, 3}, {1, 1, 1}, {1, 0, 0, 0, 1, 0, 0, 0, 1}, {}, 1ull << chem::F_temperature, 4.0f, 10.0f};
+		box.target[chem::F_temperature] = 600;
+		chem::Sim capped(0.5f); // 64 cells inside the box, the cap keeps only the 8 nearest the zone centre
+		capped.world.cell_cap = 8;
+		capped.add_element(box);
+		for (int i = 0; i < 3; i++) capped.tick(sv, zs, 0.1f, sout);
+		const float near = capped.field(7, 7, 7, chem::F_temperature), far = capped.field(4, 4, 4, chem::F_temperature);
+		CHECK(near > far + 50, "cell cap kept the far cells: near %.1f far %.1f", near, far);
+
+		chem::Sim uncapped(0.5f); // under the cap every cell of the box is written
+		uncapped.add_element(box);
+		for (int i = 0; i < 3; i++) uncapped.tick(sv, zs, 0.1f, sout);
+		const float a = uncapped.field(7, 7, 7, chem::F_temperature), b = uncapped.field(4, 4, 4, chem::F_temperature);
+		CHECK(std::fabs(a - b) < 1e-3f, "uncapped cells differ: %.2f vs %.2f", a, b);
+
+		Volume hv(2, 2, 2, 0.5f);
+		hv.edit(BOX, BUILD, {8, 8, 8}, {6, 6, 6}, ID, 1, 0, 1, false);
+		chem::Element ea{SPHERE, {8.25f, 8.25f, 8.25f}, {0.3f, 0.3f, 0.3f}, {1, 0, 0, 0, 1, 0, 0, 0, 1}, {}, 1ull << chem::F_temperature, 4.0f, 10.0f};
+		ea.target[chem::F_temperature] = 600;
+		chem::Element eb = ea;
+		eb.center = {9.25f, 9.25f, 9.25f}; // same chunk as cell (16,16,16), and outside the dig below
+		chem::Sim h(0.5f);
+		const int ia = h.add_element(ea), ib = h.add_element(eb);
+		for (int i = 0; i < 3; i++) h.tick(hv, zs, 0.1f, sout);
+		CHECK(h.field(16, 16, 16, chem::F_temperature) > 100 && h.field(18, 18, 18, chem::F_temperature) > 100, "element did not heat both cells");
+		h.remove_element(ia);
+		h.remove_element(ib);
+		hv.edit(SPHERE, ERASE, {8.25f, 8.25f, 8.25f}, {1, 0, 0}, ID, 0, 3, 1, false); // cell 16 becomes air, 18 stays solid
+		h.tick(hv, zs, 0.1f, sout);
+		CHECK(h.field(16, 16, 16, chem::F_temperature) == 0, "air cell kept its state");
+		CHECK(h.chunk_count() == 1 && h.active_count() == 1, "the drop took the whole chunk: %zu chunks %zu active", h.chunk_count(), h.active_count());
+		hv.edit(BOX, BUILD, {8.25f, 8.25f, 8.25f}, {0.5f, 0.5f, 0.5f}, ID, 1, 0, 1, false); // cell 16 is solid again
+		h.tick(hv, zs, 0.1f, sout);
+		h.activate(16, 16, 16);
+		const float back = h.field(16, 16, 16, chem::F_temperature);
+		CHECK(back == 0, "a rebuilt cell came back hot: %.1f", back);
+
+		chem::Sim u(0.5f); // the chunk goes missing: its storage goes with it
+		u.add_element(ea);
+		for (int i = 0; i < 3; i++) u.tick(hv, zs, 0.1f, sout);
+		CHECK(u.chunk_count() == 1 && u.active_count() == 1, "no state before the unload: %zu chunks %zu active", u.chunk_count(), u.active_count());
+		hv.remove_chunks({ChunkKey(1, 1, 1)});
+		u.tick(hv, zs, 0.1f, sout);
+		CHECK(u.chunk_count() == 0 && u.active_count() == 0, "an unloaded chunk kept %zu chunks %zu active", u.chunk_count(), u.active_count());
+	}
+
 	printf(failures ? "FAILED (%d)\n" : "ALL CORE TESTS PASSED\n", failures);
 	return failures ? 1 : 0;
 }
