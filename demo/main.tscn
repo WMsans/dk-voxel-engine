@@ -12,6 +12,7 @@
 [ext_resource type="Script" uid="uid://ckcsn6i6nvtqr" path="res://demo/voxel_tools.gd" id="11_tools"]
 [ext_resource type="Script" uid="uid://5ure7bf6eyqf" path="res://demo/dynamic_resolution.gd" id="12_drs"]
 [ext_resource type="Script" uid="uid://bqbxtjuv1xrj6" path="res://demo/voxel_grab.gd" id="13_grab"]
+[ext_resource type="Script" uid="uid://cef8tuujsuq7q" path="res://demo/voxel_flames.gd" id="14_flames"]
 [ext_resource type="ArrayMesh" path="res://demo/shards/shard_0.res" id="s0"]
 [ext_resource type="ArrayMesh" path="res://demo/shards/shard_1.res" id="s1"]
 [ext_resource type="ArrayMesh" path="res://demo/shards/shard_2.res" id="s2"]
@@ -84,6 +85,33 @@ shader_parameter/rim = 0.35
 radius = 0.4
 height = 1.7
 
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_flame"]
+transparency = 1
+blend_mode = 1
+shading_mode = 0
+vertex_color_use_as_albedo = true
+albedo_color = Color(1, 1, 1, 0.4)
+billboard_mode = 1
+
+[sub_resource type="QuadMesh" id="QuadMesh_flame"]
+material = SubResource("StandardMaterial3D_flame")
+size = Vector2(0.35, 0.35)
+
+[sub_resource type="Gradient" id="Gradient_flame"]
+offsets = PackedFloat32Array(0, 0.4, 1)
+colors = PackedColorArray(1, 0.9, 0.4, 1, 1, 0.45, 0.1, 0.8, 0.2, 0.06, 0.02, 0)
+
+[sub_resource type="GradientTexture1D" id="GradientTexture1D_flame"]
+gradient = SubResource("Gradient_flame")
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_flame"]
+gravity = Vector3(0, 0.8, 0)
+damping_min = 0.5
+damping_max = 1.0
+scale_min = 0.6
+scale_max = 1.1
+color_ramp = SubResource("GradientTexture1D_flame")
+
 [node name="Main" type="Node3D" unique_id=1780926282]
 script = ExtResource("1_main")
 
@@ -143,6 +171,16 @@ script = ExtResource("13_grab")
 world = NodePath("../../World")
 tools = NodePath("../Tools")
 camera = NodePath("../Camera3D")
+
+[node name="Flames" type="GPUParticles3D" parent="." node_paths=PackedStringArray("world", "camera")]
+script = ExtResource("14_flames")
+world = NodePath("../World")
+camera = NodePath("../Player/Camera3D")
+emitting = false
+amount = 576
+lifetime = 0.6
+process_material = SubResource("ParticleProcessMaterial_flame")
+draw_pass_1 = SubResource("QuadMesh_flame")
 
 [node name="HUD" type="CanvasLayer" parent="." unique_id=1328889621 node_paths=PackedStringArray("world")]
 script = ExtResource("4_hud")

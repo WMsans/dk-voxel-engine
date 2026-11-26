@@ -30,10 +30,15 @@ var _loose: Array[Chunk] = []
 
 class Chunk:
 	var body: RigidBody3D
+	var mesh: MeshInstance3D
 	var fragment: VoxelFragment
 	var radius: float
 	var velocity: Vector3
 	var age := 0.0 ## seconds since it was let go
+
+
+func _ready() -> void:
+	world.fragment_burned_out.connect(_on_burned_out)
 
 
 func is_holding() -> bool:
@@ -105,6 +110,7 @@ func fuse() -> bool:
 	var away := at - carrier.global_position
 	if away.length() < _held.radius + 0.7: # slid clear of the player: never entomb them
 		at = carrier.global_position + away.normalized() * (_held.radius + 0.7)
+	world.untrack_fragment(_held.fragment) # merged: the body is done, so stop following it
 	world.merge_fragment(_held.fragment, Transform3D(_held.body.global_basis, at))
 	_held.body.queue_free()
 	_set_held(null)
@@ -116,7 +122,9 @@ func _physics_process(dt: float) -> void:
 		var b := camera.global_basis
 		var to := camera.global_position + b.y * (_held.radius + 0.8) - b.z * (_held.radius + 0.5) # overhead, clear of the crosshair
 		_held.body.global_position = _held.body.global_position.lerp(to, 1.0 - exp(-14.0 * dt))
+		_show_chem(_held)
 	for c in _loose.duplicate():
+		_show_chem(c)
 		c.age += dt
 		if c.age > IMPACT_GRACE and (c.velocity - c.body.linear_velocity).length() > shatter_speed:
 			_shatter(c)
@@ -132,6 +140,22 @@ func _shatter(c: Chunk) -> void:
 	c.body.queue_free()
 
 
+## The world reports a tracked chunk that burnt out: it is gone, so free the body that carried it.
+func _on_burned_out(f: VoxelFragment) -> void:
+	if _held and _held.fragment == f:
+		_held.body.queue_free()
+		_set_held(null)
+	for c in _loose.duplicate():
+		if c.fragment == f:
+			_loose.erase(c)
+			c.body.queue_free()
+
+
+## A chunk's whole-body chemistry drives its shader look (heat, fire, wetness, charge).
+func _show_chem(c: Chunk) -> void:
+	c.mesh.set_instance_shader_parameter(&"chem_instance", c.fragment.get_chem_color())
+
+
 ## Fuses a chunk where it rests. One still in the air fuses where it would land; over the void it is gone.
 func _settle(c: Chunk) -> void:
 	_loose.erase(c)
@@ -144,6 +168,7 @@ func _settle(c: Chunk) -> void:
 			c.body.queue_free()
 			return
 		xf.origin = hit.position + hit.normal * c.radius * 0.35
+	world.untrack_fragment(c.fragment) # merged: the body is done, so stop following it
 	world.merge_fragment(c.fragment, xf)
 	c.body.queue_free()
 
@@ -183,6 +208,8 @@ func _spawn(f: VoxelFragment) -> Chunk:
 	c.body.add_child(cs)
 	c.body.position = f.get_center()
 	world.get_parent().add_child(c.body)
+	world.track_fragment(f, c.body) # its chemistry follows the body from here on
+	c.mesh = mi
 	return c
 
 

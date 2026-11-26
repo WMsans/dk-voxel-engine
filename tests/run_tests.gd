@@ -122,6 +122,164 @@ func await_idle(w: VoxelWorld, frames := 3000) -> bool:
 	return false
 
 
+## Chemistry Task 9: the demo's materials.tres content, its four element tools, and the grab's fragment
+## tracking (a torn chunk burns out and is dropped; a fused one is untracked).
+func demo_checks() -> void:
+	# --- materials.tres ---
+	var demo: VoxelMaterialSet = load("res://demo/materials.tres")
+	var mats := demo.materials
+	check(mats.size() == 22 and mats.size() <= 32, "demo: 22 material ids, inside the shader's 32 slots (%d)" % mats.size())
+	if mats.size() < 22:
+		return
+	var wood: VoxelMaterialDef = mats[19]
+	var ice: VoxelMaterialDef = mats[20]
+	var scorched: VoxelMaterialDef = mats[21]
+	check(wood.name == "Wood" and ice.name == "Ice" and scorched.name == "Scorched soil", "demo: ids 19-21 are Wood, Ice, Scorched soil")
+	check(is_equal_approx(wood.chem_ignition_temperature, 250.0) and is_equal_approx(wood.chem_burn_duration, 3.0)
+			and is_equal_approx(wood.chem_burn_temperature, 700.0) and is_equal_approx(wood.chem_fire_spread, 1.0)
+			and wood.chem_burnt_material == -1 and is_equal_approx(wood.chem_thermal_conductivity, 0.5)
+			and is_equal_approx(wood.chem_electrical_resistivity, 50.0), "demo: wood ignites at 250 and burns away in 3 s at 700")
+	var bark: VoxelMaterialDef = mats[17]
+	check(is_equal_approx(bark.chem_ignition_temperature, 250.0) and is_equal_approx(bark.chem_burn_duration, 3.0)
+			and is_equal_approx(bark.chem_fire_spread, 1.0) and is_equal_approx(bark.chem_thermal_conductivity, 0.5), "demo: bark matches wood")
+	var leaf: VoxelMaterialDef = mats[18]
+	check(is_equal_approx(leaf.chem_ignition_temperature, 200.0) and is_equal_approx(leaf.chem_burn_duration, 1.0)
+			and is_equal_approx(leaf.chem_burn_temperature, 600.0) and leaf.chem_burnt_material == -1, "demo: leaves ignite at 200 and burn away in 1 s")
+	var grass: VoxelMaterialDef = mats[1]
+	check(is_equal_approx(grass.chem_ignition_temperature, 200.0) and is_equal_approx(grass.chem_burn_duration, 1.5)
+			and is_equal_approx(grass.chem_burn_temperature, 500.0) and is_equal_approx(grass.chem_fire_spread, 0.9)
+			and grass.chem_burnt_material == 21, "demo: grass burns to scorched soil")
+	var slop: VoxelMaterialDef = mats[16]
+	check(is_equal_approx(slop.chem_ignition_temperature, 200.0) and is_equal_approx(slop.chem_burn_duration, 1.5)
+			and is_equal_approx(slop.chem_fire_spread, 0.9) and slop.chem_burnt_material == 21, "demo: slop grass matches grass")
+	var gold: VoxelMaterialDef = mats[5]
+	check(is_equal_approx(gold.chem_electrical_resistivity, 0.1) and is_equal_approx(gold.chem_thermal_conductivity, 3.0), "demo: gold conducts heat and charge")
+	check(ice.chem_rest_temperature_enabled and is_equal_approx(ice.chem_rest_temperature, -10.0) and ice.chem_melt_temperature_enabled
+			and is_equal_approx(ice.chem_melt_temperature, 0.0) and ice.chem_melted_material == -1
+			and is_equal_approx(ice.chem_thermal_conductivity, 1.0), "demo: ice rests at -10 C and melts away at 0")
+	check(not scorched.chem_ignition_temperature_enabled and is_equal_approx(scorched.chem_thermal_conductivity, 0.0), "demo: scorched soil is inert")
+
+	# --- the four element tools, against the demo's own material set ---
+	var dw := VoxelWorld.new()
+	dw.bounds_size = Vector3i(4, 4, 4)
+	dw.cell_size = 0.5
+	dw.material_set = demo
+	var dwroot := Node3D.new()
+	root.add_child(dwroot)
+	dwroot.add_child(dw)
+	dw.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 1) # grass ground, top y = 2
+	dw.build_box(Transform3D(Basis(), Vector3(16, 4, 16)), Vector3(1.5, 1, 1.5), 19) # wood block, y 3..5
+	dw.build_box(Transform3D(Basis(), Vector3(8, 2.5, 8)), Vector3(1, 0.5, 1), 20) # ice block, y 2..3
+	dw.build_box(Transform3D(Basis(), Vector3(24, 2.5, 16)), Vector3(1, 0.5, 1), 5) # gold block, y 2..3
+	var dview := VoxelViewer.new()
+	dview.position = Vector3(16, 10, 16)
+	root.add_child(dview)
+	check(await await_ready(dw, AABB(Vector3(4, 0, 4), Vector3(24, 12, 24)), false), "demo: the tool-test ground is ready")
+
+	var dcarrier := CharacterBody3D.new()
+	dwroot.add_child(dcarrier)
+	var dcam := Camera3D.new()
+	dcarrier.add_child(dcam)
+	var dtools := VoxelTools.new()
+	dtools.world = dw
+	dtools.camera = dcam
+	dcarrier.add_child(dtools)
+	dcam.global_position = Vector3(16, 6, 24)
+	dcam.look_at(Vector3(16, 4, 16))
+	dtools.fire()
+	var lit := await await_chem(5.0, func() -> bool: return dw.get_chemistry(Vector3(16, 4, 16)).burning)
+	check(lit, "demo: the fire tool lights wood")
+
+	dcam.global_position = Vector3(8, 5, 14)
+	dcam.look_at(Vector3(8, 2.5, 8))
+	dtools.frost()
+	check(await await_chem(3.0, func() -> bool: return dw.get_chemistry(Vector3(8, 2.5, 8)).temperature < 0.0), "demo: the frost tool cools ice below freezing")
+	var ice_top: float = dw.raycast(Vector3(8, 8, 8), Vector3.DOWN, 8.0).get("position", Vector3.ZERO).y
+	dcam.global_position = Vector3(8.5, 6, 8.5)
+	dcam.look_at(Vector3(8, 3, 8))
+	dtools.fire()
+	check(await await_chem(6.0, func() -> bool:
+		return dw.raycast(Vector3(8, 8, 8), Vector3.DOWN, 8.0).get("position", Vector3.ZERO).y < ice_top - 0.4),
+		"demo: frost then fire melts the ice away")
+
+	dcam.global_position = Vector3(16, 4, 24)
+	dcam.look_at(Vector3(16, 2, 22))
+	dtools.splash()
+	check(await await_chem(3.0, func() -> bool: return dw.get_chemistry(Vector3(16, 2, 22)).wetness > 0.3), "demo: the splash tool soaks the ground")
+
+	dcam.global_position = Vector3(24, 5, 22)
+	dcam.look_at(Vector3(24, 2.5, 16))
+	dtools.lightning()
+	check(await await_chem(3.0, func() -> bool: return dw.get_chemistry(Vector3(24, 2.5, 16)).charge > 0.1), "demo: the lightning tool charges gold")
+
+	# --- grab: a torn burning fragment is tracked, dies with its body, and is untracked when merged ---
+	var gw := VoxelWorld.new()
+	gw.bounds_size = Vector3i(4, 4, 4)
+	gw.cell_size = 0.5
+	gw.material_set = fire_set()
+	var gwroot := Node3D.new()
+	root.add_child(gwroot)
+	gwroot.add_child(gw)
+	gw.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3) # stone ground
+	gw.build_box(Transform3D(Basis(), Vector3(16, 5, 16)), Vector3(3, 2, 0.5), 1) # wooden wall, 1 m thick
+	var gview := VoxelViewer.new()
+	gview.position = Vector3(16, 10, 16)
+	root.add_child(gview)
+	check(await await_ready(gw, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16)), false), "demo: the grab-test wall is ready")
+	gw.add_element_sphere(Vector3(15, 5, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 5.0)
+	check(await await_chem(10.0, func() -> bool: return gw.get_chemistry(Vector3(15, 5, 16)).burning), "demo: the grab-test wall caught fire")
+	var gcarrier := CharacterBody3D.new()
+	gwroot.add_child(gcarrier)
+	gcarrier.global_position = Vector3(15, 2, 22)
+	var gcam := Camera3D.new()
+	gcarrier.add_child(gcam)
+	gcam.global_position = Vector3(15, 5, 22)
+	var gtools := VoxelTools.new()
+	gtools.world = gw
+	gtools.camera = gcam
+	gcarrier.add_child(gtools)
+	var ggrab := VoxelGrab.new()
+	ggrab.world = gw
+	ggrab.tools = gtools
+	ggrab.camera = gcam
+	gcarrier.add_child(ggrab)
+	gcam.look_at(Vector3(15, 5, 16))
+	check(ggrab.grab() and ggrab.is_holding(), "demo: the grab tool tears off a chunk")
+	var burning_chunk := ggrab._held != null and ggrab._held.fragment.is_burning()
+	check(burning_chunk, "demo: the grabbed chunk is burning")
+	var gone: Array = []
+	gw.fragment_burned_out.connect(func(f: VoxelFragment) -> void: gone.append(f))
+	if burning_chunk:
+		var body: RigidBody3D = ggrab._held.body
+		check(await await_chem(5.0, func() -> bool: return not ggrab.is_holding()), "demo: a held chunk that burns out is dropped")
+		check(not is_instance_valid(body), "demo: the burned-out chunk's body is freed")
+		gone.clear()
+
+	# Fuse a burning chunk into the ground: the merged terrain keeps burning, the piece must be untracked, so no
+	# burned-out signal arrives for it later.
+	gw.build_box(Transform3D(Basis(), Vector3(16, 5, 18.5)), Vector3(3, 2, 0.5), 1)
+	gw.add_element_sphere(Vector3(15, 5, 18.5), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 5.0)
+	check(await await_chem(10.0, func() -> bool: return gw.get_chemistry(Vector3(15, 5, 18.5)).burning), "demo: the fuse-test wall caught fire")
+	gcam.global_position = Vector3(15, 5, 22.5)
+	gcam.look_at(Vector3(15, 5, 18.5))
+	ggrab.grab()
+	var fused_ok := ggrab.is_holding()
+	var f2: VoxelFragment = ggrab._held.fragment if fused_ok else null
+	check(fused_ok and f2 != null and f2.is_burning(), "demo: the chunk to fuse is burning")
+	gcam.look_at(Vector3(16, 2, 21))
+	check(ggrab.fuse(), "demo: the burning chunk fuses into the ground")
+	gone.clear()
+	await await_seconds(5.0)
+	check(not ggrab.is_holding() and gone.is_empty(), "demo: a fused chunk is untracked, so it never burns out late (%d)" % gone.size())
+
+	dw.free()
+	dwroot.free()
+	dview.free()
+	gw.free()
+	gwroot.free()
+	gview.free()
+
+
 func _initialize() -> void:
 	var endless := VoxelWorld.new() # not in the tree: get_world_size() must report zero, and free() keeps it out of the leak check
 	check(endless.get_world_size() == Vector3.ZERO, "endless world reports zero size")
@@ -1280,6 +1438,8 @@ func _initialize() -> void:
 		b13b.free()
 	c13.free()
 	cv13.free()
+
+	await demo_checks()
 
 	print("ALL GODOT TESTS PASSED" if failed == 0 else "FAILED (%d)" % failed)
 	quit(1 if failed else 0)

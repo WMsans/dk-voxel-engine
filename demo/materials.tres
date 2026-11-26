@@ -82,6 +82,12 @@ color_b = Color(1, 1, 1, 1)
 pattern_scale = 0.22
 roughness = 0.95
 inner_material = 9
+chem_ignition_temperature_enabled = true
+chem_ignition_temperature = 200.0
+chem_burn_duration = 1.5
+chem_burn_temperature = 500.0
+chem_fire_spread = 0.9
+chem_burnt_material = 21
 albedo = ExtResource("5_rijv4")
 normal = ExtResource("7_yctrp")
 roughness_map = ExtResource("8_e7jy2")
@@ -131,6 +137,8 @@ roughness = 0.3
 metallic = 1.0
 emission = 0.2
 hardness = 1
+chem_thermal_conductivity = 3.0
+chem_electrical_resistivity = 0.1
 albedo = ExtResource("17_dinu1")
 normal = ExtResource("19_djl44")
 roughness_map = ExtResource("20_i1yf3")
@@ -260,6 +268,12 @@ color_b = Color(1, 1, 1, 1)
 pattern_scale = 0.22
 roughness = 0.95
 hardness = 1
+chem_ignition_temperature_enabled = true
+chem_ignition_temperature = 200.0
+chem_burn_duration = 1.5
+chem_burn_temperature = 500.0
+chem_fire_spread = 0.9
+chem_burnt_material = 21
 albedo = ExtResource("61_slopgrs_al")
 normal = ExtResource("62_slopgrs_nm")
 roughness_map = ExtResource("63_slopgrs_rg")
@@ -279,6 +293,14 @@ color_a = Color(0.5838, 0.3811, 0.2348, 1)
 color_b = Color(0.5838, 0.3811, 0.2348, 1)
 roughness = 1.0
 inner_material = 12
+chem_thermal_conductivity = 0.5
+chem_electrical_resistivity = 50.0
+chem_ignition_temperature_enabled = true
+chem_ignition_temperature = 250.0
+chem_burn_duration = 3.0
+chem_burn_temperature = 700.0
+chem_fire_spread = 1.0
+chem_burnt_material = -1
 albedo = SubResource("GradientTexture2D_white")
 
 [sub_resource type="VoxelMaterialDef" id="VoxelMaterialDef_leaves"]
@@ -286,7 +308,52 @@ name = "Leaves"
 color_a = Color(0.41, 0.65, 0.2934, 1)
 color_b = Color(0.41, 0.65, 0.2934, 1)
 roughness = 1.0
+chem_ignition_temperature_enabled = true
+chem_ignition_temperature = 200.0
+chem_burn_duration = 1.0
+chem_burn_temperature = 600.0
+chem_fire_spread = 1.0
+chem_burnt_material = -1
 albedo = SubResource("GradientTexture2D_white")
 
+[sub_resource type="VoxelMaterialDef" id="VoxelMaterialDef_wood"]
+name = "Wood"
+color_a = Color(0.6627, 0.4627, 0.2706, 1)
+color_b = Color(0.502, 0.3412, 0.1882, 1)
+pattern_scale = 0.3
+roughness = 0.9
+chem_thermal_conductivity = 0.5
+chem_electrical_resistivity = 50.0
+chem_ignition_temperature_enabled = true
+chem_ignition_temperature = 250.0
+chem_burn_duration = 3.0
+chem_burn_temperature = 700.0
+chem_fire_spread = 1.0
+chem_burnt_material = -1
+albedo = SubResource("GradientTexture2D_white")
+
+[sub_resource type="VoxelMaterialDef" id="VoxelMaterialDef_ice"]
+name = "Ice"
+color_a = Color(0.7255, 0.8784, 0.9804, 1)
+color_b = Color(0.549, 0.7804, 0.9412, 1)
+roughness = 0.12
+metallic = 0.1
+chem_thermal_conductivity = 1.0
+chem_rest_temperature = -10.0
+chem_melt_temperature = 0.0
+chem_melted_material = -1
+albedo = SubResource("GradientTexture2D_white")
+
+[sub_resource type="VoxelMaterialDef" id="VoxelMaterialDef_scorched"]
+name = "Scorched soil"
+color_a = Color(0.1882, 0.1412, 0.1059, 1)
+color_b = Color(0.1216, 0.0902, 0.0706, 1)
+pattern_scale = 0.45
+roughness = 1.0
+albedo = ExtResource("1_jgy7g")
+normal = ExtResource("3_cvb3q")
+roughness_map = ExtResource("4_w0u1v")
+ao_map = ExtResource("2_h5dwu")
+
 [resource]
-materials = Array[VoxelMaterialDef]([SubResource("VoxelMaterialDef_y75bd"), SubResource("VoxelMaterialDef_rmhbd"), SubResource("VoxelMaterialDef_pwduh"), SubResource("VoxelMaterialDef_ad1sy"), SubResource("VoxelMaterialDef_862dx"), SubResource("VoxelMaterialDef_ef1jq"), SubResource("VoxelMaterialDef_88735"), SubResource("VoxelMaterialDef_osbb7"), SubResource("VoxelMaterialDef_7a2se"), SubResource("VoxelMaterialDef_wue3q"), SubResource("VoxelMaterialDef_8vsxf"), SubResource("VoxelMaterialDef_s1g8y"), SubResource("VoxelMaterialDef_2ua1j"), SubResource("VoxelMaterialDef_tdd1w"), SubResource("VoxelMaterialDef_slopckr"), SubResource("VoxelMaterialDef_slopcrk"), SubResource("VoxelMaterialDef_slopgrs"), SubResource("VoxelMaterialDef_bark"), SubResource("VoxelMaterialDef_leaves")])
+materials = Array[VoxelMaterialDef]([SubResource("VoxelMaterialDef_y75bd"), SubResource("VoxelMaterialDef_rmhbd"), SubResource("VoxelMaterialDef_pwduh"), SubResource("VoxelMaterialDef_ad1sy"), SubResource("VoxelMaterialDef_862dx"), SubResource("VoxelMaterialDef_ef1jq"), SubResource("VoxelMaterialDef_88735"), SubResource("VoxelMaterialDef_osbb7"), SubResource("VoxelMaterialDef_7a2se"), SubResource("VoxelMaterialDef_wue3q"), SubResource("VoxelMaterialDef_8vsxf"), SubResource("VoxelMaterialDef_s1g8y"), SubResource("VoxelMaterialDef_2ua1j"), SubResource("VoxelMaterialDef_tdd1w"), SubResource("VoxelMaterialDef_slopckr"), SubResource("VoxelMaterialDef_slopcrk"), SubResource("VoxelMaterialDef_slopgrs"), SubResource("VoxelMaterialDef_bark"), SubResource("VoxelMaterialDef_leaves"), SubResource("VoxelMaterialDef_wood"), SubResource("VoxelMaterialDef_ice"), SubResource("VoxelMaterialDef_scorched")])
