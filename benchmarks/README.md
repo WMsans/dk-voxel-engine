@@ -39,27 +39,32 @@ triangles); the level profile never leaves native resolution.
 
 The extension only ships a `template_debug` build, so numbers are for that build.
 
-Fire phase (`render_2026-11-26T16-49-16`):
+Fire phase (`render_2026-11-26T17-02-14`):
 
 | | p50 | p99 | render scale |
 |---|---|---|---|
-| level play fire | 12.3 | 14.3 | 1.0 |
-| procedural play fire | 12.5 | 25.0 | 0.7 |
+| level play fire | 12.3 | 14.3 | 0.95 |
+| procedural play fire | 12.6 | 26.6 | 0.7 |
 
 The grove fire covers the five trees and the grass at their feet in the procedural profile, and the planted
-tree in the level profile, and it is alight for the whole 10 s: the player moves around a 6 m ring inside the
-grove at the 7 m/s walk speed, facing along it, so every measured frame has burning grove 5–17 m away and
-inside the 20 m `chemistry_distance` zone. The row records the ring it actually traced (`orbit_min_m` /
-`orbit_max_m`: 5.76–6.10 m here) and the script fails if it leaves 6 ± 3 m. The walk before this one went
-straight out, left the chemistry zone about 7 s in, so its last third had no chemistry in it (it read 20.8).
+tree in the level profile. The player moves around a 6 m ring inside the grove at the 7 m/s walk speed, facing
+along it, so the trees stay 5–17 m away and inside the 20 m `chemistry_distance` zone for the whole 10 s. The
+fire is alight from ignition through the measured frames and its burn-outs (wood removed, grass → scorched
+soil) land inside them; the row records that rather than asserting it, with the ring it actually traced
+(`orbit_min_m` / `orbit_max_m`: 5.73–6.14 m here) and the burning points left at the end (`burning_at_end`: 0
+here; the fire spread and burned out inside the 10 s). The script fails if the ring leaves 6 ± 0.5 m: the
+glide pins the body to the ring, so the only expected drift is the body's collision response (0.14 m in the
+recorded run), and that band still catches a walk that drifts off it (the old tangent sign swept 5.12–8.83 m,
+which a 3 m band accepted). The walk before this one went straight out, left the chemistry zone about 7 s in,
+so its last third had no chemistry in it (it read 20.8).
 
 The ring is glided along the ground, not walked with physics: it crosses a 10 m step (the terrain around the
 grove is 10–30 m), where a walking body falls off, is blocked, and drifts 8.8–10 m out against the tree ring.
 The initial facing is `UP × radial` in `light_grove()`; the opposite cross product curves the walk *away*
 from the centre (a 6 m circle centred 12 m out, i.e. a 6–18 m sweep through the 11 m tree ring).
 
-The target is not met: **25.0 ms p99 with the grove burning, against 16.7**. Every procedural row on this
-run carries the same tail (walk+dig 25.4, fly 26.4, orbit p99 25.9) with p50 at 12.5–14.2, so the machine is
+The target is not met: **26.6 ms p99 with the grove burning, against 16.7**. Every procedural row on this
+run carries the same tail (walk+dig 25.8, fly 26.2, orbit p99 25.8) with p50 at 12.6–14.1, so the machine is
 still adding stalls (a 1080p animated wallpaper and WindowServer, ~35 % of a core); the bounded level
 profile is 14.3. A back-to-back probe of only the fire phase reads 22 ms p99 with chemistry and 17–18 ms with
 `chemistry_enabled = false` (p50 13–14 both), so the fire adds about 4–5 ms.

@@ -172,12 +172,16 @@ func play(main: Node, profile: String) -> void:
 		if glide:
 			row["orbit_min_m"] = snappedf(orbit_min, 0.01)
 			row["orbit_max_m"] = snappedf(orbit_max, 0.01)
-			# The row claims a 6 m ring around the grove for the whole 10 s; a path that sweeps to the 11 m
-			# tree ring measures a different walk, so fail instead of recording it.
-			if orbit_max > FIRE_RING + 3.0 or orbit_min < FIRE_RING - 3.0:
-				push_error("bench_render: the fire walk left its 6 m ring, %.1f-%.1f m from the grove centre" % [orbit_min, orbit_max])
+			# The row claims a 6 m ring around the grove for the whole 10 s. The glide sets the position on the
+			# ring, so the only expected drift is the body being pushed by collisions (0.14 m in the recorded
+			# run); 0.5 m leaves room for that and still fails a walk that drifts off the ring (the old tangent
+			# sign swept 5.12-8.83 m, well inside a 3 m band).
+			if absf(orbit_max - FIRE_RING) > 0.5 or absf(orbit_min - FIRE_RING) > 0.5:
+				push_error("bench_render: the fire walk left its 6 m ring, %.2f-%.2f m from the grove centre" % [orbit_min, orbit_max])
 				quit(1)
 				return
+			# The fire burning out inside the measured frames is recorded, not asserted, as the ring above is.
+			row["burning_at_end"] = world.get_burning_points(AABB(ring - Vector3(30, 30, 30), Vector3(60, 60, 60))).size()
 		lib.record("%s play %s" % [profile, phase], row)
 
 
