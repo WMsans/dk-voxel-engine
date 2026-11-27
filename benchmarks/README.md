@@ -18,10 +18,10 @@ Each run prints a table and writes `benchmarks/results/<core|render>_<time>.json
 - `bench_render.gd`: `demo/main.tscn` per profile, three fixed views under `full` (as shipped), `no_post`
   (no `CelEffect` pass) and `minimal` (also no SSAO, SSIL, glow, shadows, each only where the scene has
   it), then an orbit with streaming, then `play`: walking while digging at the tools' rate and bombing
-  every 1.5 s, lighting the grove with the fire tool's element and circling inside it while it burns, and a
-  fly-mode sprint, with `frames_over_16.7ms`. The demo's `DynamicResolution` stays active, so every row
-  records the `render_scale` it ran at. VSync is off. A tiling window manager can override the window size;
-  the size used is written to the results.
+  every 1.5 s, lighting the grove with the fire tool's element and circling a 6 m ring inside it while it
+  burns, and a fly-mode sprint, with `frames_over_16.7ms`. The demo's `DynamicResolution` stays active, so
+  every row records the `render_scale` it ran at. VSync is off. A tiling window manager can override the
+  window size; the size used is written to the results.
 
 M1, 1080p, frame p99 in ms (`render_2026-11-20T12-31-41` before, `render_2026-11-20T13-59-14` after):
 
@@ -39,25 +39,30 @@ triangles); the level profile never leaves native resolution.
 
 The extension only ships a `template_debug` build, so numbers are for that build.
 
-Fire phase (`render_2026-11-26T16-38-18`):
+Fire phase (`render_2026-11-26T16-49-16`):
 
 | | p50 | p99 | render scale |
 |---|---|---|---|
-| level play fire | 12.2 | 14.1 | 1.0 |
-| procedural play fire | 11.2 | 21.1 | 0.7 |
+| level play fire | 12.3 | 14.3 | 1.0 |
+| procedural play fire | 12.5 | 25.0 | 0.7 |
 
 The grove fire covers the five trees and the grass at their feet in the procedural profile, and the planted
-tree in the level profile. The player starts on a 6 m ring inside the grove and walks while turning at
-7/6 rad/s, so he stays within 6 m of its centre for the whole 10 s; the earlier straight walk left the 20 m
-`chemistry_distance` zone about 7 s in, so the last third of that row had no chemistry in it (it read 20.8).
-The measured frames include ignition, spread, the burn-outs with their remeshes and collision rebuilds, and
-the state-cube uploads.
+tree in the level profile, and it is alight for the whole 10 s: the player moves around a 6 m ring inside the
+grove at the 7 m/s walk speed, facing along it, so every measured frame has burning grove 5–17 m away and
+inside the 20 m `chemistry_distance` zone. The row records the ring it actually traced (`orbit_min_m` /
+`orbit_max_m`: 5.76–6.10 m here) and the script fails if it leaves 6 ± 3 m. The walk before this one went
+straight out, left the chemistry zone about 7 s in, so its last third had no chemistry in it (it read 20.8).
 
-The target is not met: **21.1 ms p99 with the grove burning, against 16.7**. Every procedural row on this
-run carries the same tail (walk+dig 27.3, fly 23.8, orbit p99 25.3) with the same p50 as the clean 11-20 run,
-so the machine is still adding stalls (a 1080p animated wallpaper and WindowServer); the bounded level
-profile is 14.1. A back-to-back probe of only the fire walk reads 20.3–20.5 ms p99 with chemistry and 15.8 ms
-with `chemistry_enabled = false`, so the fire adds about 4.6 ms.
+The ring is glided along the ground, not walked with physics: it crosses a 10 m step (the terrain around the
+grove is 10–30 m), where a walking body falls off, is blocked, and drifts 8.8–10 m out against the tree ring.
+The initial facing is `UP × radial` in `light_grove()`; the opposite cross product curves the walk *away*
+from the centre (a 6 m circle centred 12 m out, i.e. a 6–18 m sweep through the 11 m tree ring).
+
+The target is not met: **25.0 ms p99 with the grove burning, against 16.7**. Every procedural row on this
+run carries the same tail (walk+dig 25.4, fly 26.4, orbit p99 25.9) with p50 at 12.5–14.2, so the machine is
+still adding stalls (a 1080p animated wallpaper and WindowServer, ~35 % of a core); the bounded level
+profile is 14.3. A back-to-back probe of only the fire phase reads 22 ms p99 with chemistry and 17–18 ms with
+`chemistry_enabled = false` (p50 13–14 both), so the fire adds about 4–5 ms.
 
 The 0.25 s transition batch is now applied a bounded 128 changes per frame (it used to be one `apply_cells`
 of up to 1573 changes, 4.3 ms), with the remainder carried to the next frame, one chunk version bump and one
@@ -66,4 +71,5 @@ frame (the suite asserts no frame applies more than 128) but does not move p99, 
 batch's remesh and collision rebuild, which still land once per batch, plus the ~0.7 ms cube upload. **The
 anti-goal is therefore unmet by chemistry**: a follow-up task needs to budget that residual (a chemistry
 batch's remesh/collision, or the upload), not the apply. The earlier `ImageTexture3D.update()` instead of
-`create()` took an upload from 1.2 to 0.7 ms and the full-benchmark procedural fire p99 from 24.6 to 20.8.
+`create()` took an upload from 1.2 to 0.7 ms and, on the previous straight walk, the procedural fire p99 from
+24.6 to 20.8.
