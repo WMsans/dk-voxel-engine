@@ -588,3 +588,75 @@ in the same `Compositor` array, and copies the colour buffer into an RGBA16F tex
   (**16.750**) / B 14.819 (15.914); grazing up A 16.013 (**17.020**) / B 15.050 (16.131). Fog, tint, wobble and caustics
   cost ~1.0 ms p50 (two full-screen RGBA16F passes, bandwidth-bound like the scene copy's 0.52 ms, plus 5 depth taps and
   6 wave taps on underwater pixels). All three views are over 16.7 at p99.
+
+### Carried from Task 9 (recorded here)
+
+- Underwater caustics are drawn by `VoxelUnderwaterEffect` after the cel pass, not by the terrain shader (Design,
+  *Underwater view* 3): the cel ramp banded the terrain-side version away. The effect fades them on steep faces
+  (`smoothstep(0.3, 0.7, |n.y|)` from the depth footprint) and with the fog's transmittance, and skips the surface
+  band (`wp.y < level − 0.05`). The terrain shader has no water code.
+- The back face draws Snell's window: the sky gradient along the refracted ray inside it, `water_color` past the
+  critical angle.
+- The back-face branch is gated on `water_camera_in` (with the camera in air a back face is a raised block's far wall).
+- The fog-restore test bobs 7 times, not 6: the brief's 6 ends under water, where "restored after leaving" cannot hold.
+
+### Demo chemistry, benchmarks and budget (Task 10)
+
+- **Frozen pond.** Ice's `melted_material` is now 22 (Water); Water's freeze props were set in Task 7 (freeze at −1 °C
+  to Ice). `--shot` ends with `<shot>_frozen_0` (a frost element, radius 8 m at −40 °C for 3 s, over the pond, then
+  4 s) and `<shot>_melted_0` (the fire tool's element, radius 3 m, on the ice, then 4 s): the pond turns to an ice
+  sheet, and the fire melts a hole back to water. The ice reads as a flat pale-blue slab; the melted hole shows water
+  with reflections (procedural) or the clear bed through it (level, seen steeply).
+- **Pond views shared.** `main.gd`'s `pond_views()` / `underwater_views()` are the `--shot` views; bench_render
+  measures shore, grazing and sun over the pond and the three under it, each as shipped (`full`) and `dry` (water
+  collapsed off-screen, scene copy off, `VoxelUnderwater` stopped). A water view waits 2.5 s after placing so
+  DynamicResolution recovers from the dive's first-frame hitch. bench_render's `apply_setting` leaves
+  `VoxelUnderwaterEffect` off in air (it used to switch every compositor effect on, which would have run the
+  underwater pass over the dry views). Every row records `render_scale_min` too.
+- **Budget levers (both kept; neither changes a pixel's maths).** Level profile, render scale 1.0, interleaved
+  probe (`scratchpad/t10/t10_probe.gd`, 3 rounds × 300 frames per phase), frame ms p50:
+  1. *The cel pass writes the scene copy.* `VoxelSceneColorEffect.provide_copy(render_data)` hands a look pass ahead
+     of it the copy texture; `CelEffect` (export `scene_color`) stores its result there as well as in the colour
+     buffer, and the copy effect skips its own dispatch that frame. Sun view 15.94 → 15.52 (−0.42). Bit-identical
+     data: the same value goes to both images.
+  2. *Unshaded water while the camera is in water.* `voxel_water.gdshader` is now a thin file over
+     `voxel_water.gdshaderinc`; `voxel_water_under.gdshader` includes it with `WATER_UNSHADED` and `unshaded`.
+     `VoxelUnderwater` swaps the water material's shader to it on entering and back on leaving (only when it is
+     `voxel_water.gdshader`; parameters live on the material and carry over). From below the lit part is exactly 0
+     (alpha 0, the light normal faces away from the sun), so the unshaded output equals the shaded one; measured
+     mean colour of the up and grazing views agrees to 0.2/255. Across 16.42 → 14.88 (−1.54), up 15.69 → 12.29,
+     grazing up 16.02 → 13.79. The lit pass on a water pixel costs ~1.7 ms at this coverage (unshaded vs shaded:
+     −1.79 across, −1.69 sun), of which shadow sampling 0.42.
+     Ceiling: a front face drawn while the camera is in water (another body's surface not behind this one's) is
+     unlit; every line of sight out of the water crosses its own surface, drawn later and opaque (ALPHA 1), so none
+     was seen.
+- **Levers measured and not taken** (saving p50, ms; view):
+  - SSR skipped from below: −0.64 across, −0.65 grazing up, 0 up. Visible: the surface's underside loses the mirrored
+    bed (total internal reflection), it goes flat navy (`t10/cmp/ab_across.png`, `ab_ugrazing.png`).
+  - SSR from below at 5 steps / 20 m: −0.19 across, −0.08 grazing up.
+  - Parallax 1 iteration −0.05, none −0.10; above-water caustics off −0.15; highlight off −0.30; diffuse off −0.30
+    (sun view). Lambert moved into the specular term: 0. Precomputing the GGX in `fragment()`: 0. Shadows off −0.41
+    (the look keeps shadows on water).
+  - SSR depth from the z row only (exact): −0.03. SSR without bisection from below: −0.18 across.
+  - Underwater effect: its snapshot copy costs 0.57, its pass 0.61 (caustics 0.11 of it).
+  - An R11G11B10 scene copy: Texture2DRD cannot wrap the format (the water read a placeholder), dropped.
+- **Formal numbers (bench_render, DynamicResolution active, 1920x1018).** Level, frame ms p50 / p99, two interleaved
+  runs (`render_2026-11-27T11-24-02`, `T11-27-36`) around a `41f8450` run (`T11-25-10` in that worktree), all at
+  render scale 1.0:
+
+  | view | full | dry |
+  |---|---|---|
+  | water shore | 13.91–13.92 / 14.84–14.92 | 12.06–12.08 / 13.08–13.41 |
+  | water grazing | 15.06 / 15.97–15.98 | 11.01–11.19 / 12.23–12.29 |
+  | water sun | 15.54–15.58 / **16.45–16.68** | 13.21–13.22 / 14.24–14.29 |
+  | underwater across | 14.82–14.83 / 15.99–16.12 | 12.61–12.62 / 13.53–13.60 |
+  | underwater up | 12.30–12.37 / 13.46–13.54 | 9.30–9.34 / 10.48–10.52 |
+  | underwater grazing | 13.81–13.86 / 14.81–14.96 | 11.00–11.16 / 12.32–12.42 |
+
+  All under 16.7 at p99. The sun view is the tightest: 16.41–16.68 over five full runs (spread 0.27 ms). In one of
+  the earlier full-profile runs the across view dipped to scale 0.95 during its frames (`render_scale_min`); the
+  probe at a pinned 1.0 reads 14.88 / 15.92 there. Procedural: every water and underwater view runs at the 0.70
+  floor, `full` and `dry` alike, so no DynamicResolution step is lost to water (p50 13.0 vs 11.7–12.4).
+  Dry views against `41f8450`: `no_post` and `minimal` within ±0.1 ms p50; the pond is in all three fixed level views,
+  so their `full` rows cost 0.4–0.6 ms p50 more (the water), and their new `dry` rows (pond hidden) are 0.2–0.4 ms
+  below the old `full`. Run-to-run spread A1 vs A2: ≤ 0.1 ms p50 and ≤ 0.45 ms p99 on the views (play rows more, they move).

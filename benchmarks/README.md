@@ -19,8 +19,11 @@ Each run prints a table and writes `benchmarks/results/<core|render>_<time>.json
   (no `CelEffect` pass) and `minimal` (also no SSAO, SSIL, glow, shadows, each only where the scene has
   it), then an orbit with streaming, then `play`: walking while digging at the tools' rate and bombing
   every 1.5 s, lighting the grove with the fire tool's element and circling a 6 m ring inside it while it
-  burns, and a fly-mode sprint, with `frames_over_16.7ms`. The demo's `DynamicResolution` stays active, so
-  every row records the `render_scale` it ran at. VSync is off. A tiling window manager can override the
+  burns, and a fly-mode sprint, with `frames_over_16.7ms`. Between the views and the orbit it measures the demo
+  pond (the `--shot` views from `main.gd`): shore, grazing and sun glint over it, and across, up and grazing up
+  under it, each `full` and `dry` (no water drawn, no scene copy, no underwater look). The fixed views get a
+  `dry` row too, since the pond is in them. The demo's `DynamicResolution` stays active, so
+  every row records the `render_scale` it ran at, and `render_scale_min`, the lowest during its frames. VSync is off. A tiling window manager can override the
   window size; the size used is written to the results.
 
 M1, 1080p, frame p99 in ms (`render_2026-11-20T12-31-41` before, `render_2026-11-20T13-59-14` after):
@@ -78,3 +81,29 @@ What changed in the fix wave:
 The earlier `ImageTexture3D.update()` instead of `create()` took an upload from 1.2 to 0.7 ms; the apply cap
 removed the single 4.3 ms batch frame but did not move p99, which is why this wave budgets the remesh and
 upload instead.
+
+Water (`render_2026-11-27T11-24-02` and `T11-27-36`, level profile; procedural from `T11-13-45` and `T11-20-58`),
+frame p50 / p99 in ms, two runs each:
+
+| | full | dry | render scale |
+|---|---|---|---|
+| level water shore | 13.9 / 14.8–14.9 | 12.1 / 13.1–13.4 | 1.0 |
+| level water grazing | 15.1 / 16.0 | 11.0–11.2 / 12.2–12.3 | 1.0 |
+| level water sun (glint) | 15.5–15.6 / 16.5–16.7 | 13.2 / 14.2–14.3 | 1.0 |
+| level underwater across | 14.8 / 16.0–16.1 | 12.6 / 13.5–13.6 | 1.0 |
+| level underwater up | 12.3–12.4 / 13.5 | 9.3 / 10.5 | 1.0 |
+| level underwater grazing | 13.8–13.9 / 14.8–15.0 | 11.0–11.2 / 12.3–12.4 | 1.0 |
+| procedural water / underwater views (not up) | 13.0–13.1 / 17.5–18.0 | 11.7–12.4 / 17.2–18.5 | 0.7 (both) |
+
+The level views meet the 16.7 ms p99 budget at render scale 1.0; the sun view is the tightest (16.41–16.68 over
+five runs). The procedural profile sits at its 0.7 floor with and without water, so the water costs it no
+resolution step; its p99 is the profile's own tail (dry is as high). Its underwater-up view has a 26–33 ms p99
+tail with and without water (8.3 ms p50). Two changes paid for the budget: `CelEffect` writes the water's scene
+copy as it writes its result (`VoxelSceneColorEffect.provide_copy`), saving the copy's own full-screen pass
+(−0.42 ms on the sun view), and while the camera is under water `VoxelUnderwater` swaps the water to its unshaded
+variant, whose output from below is the same (−1.5 to −3.4 ms on the underwater views).
+
+Against `41f8450` (before water), level, interleaved A/B/A: `no_post` and `minimal` rows agree within ±0.1 ms p50;
+`dry` (the pond hidden) is 0.2–0.4 ms *faster* than the old `full`; `full` with the pond in view costs 0.4–0.6 ms
+p50 more, which is the pond's water.
+

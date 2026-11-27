@@ -241,23 +241,50 @@ func _beauty_shot() -> void:
 			[Vector3(-70.0, 60.0, 85.0), Vector3(0, 20, 0)],
 			[crater + Vector3(-9, 5, 7), crater + Vector3(4, -5, 0)],
 		]
-	# The pond: from its shore, 1 m over the bank, looking low across the water; from 25 m away; grazing, 0.5 m over
-	# the water at its edge looking across at the far bank; toward the sun, for the glint; the raised water block.
-	var shore := Vector3(-8.5, 0, 5.0) if profile == "level" else Vector3(5.0, 0, 9.0)
-	var far := Vector3(-4.0, 9.0, -23.0) if profile == "level" else Vector3(18.0, 9.0, 17.0)
-	var across := Vector3(0.5, 0, 0.86) if profile == "level" else Vector3(-0.8, 0, -0.6)
-	var sun := -($Sun as DirectionalLight3D).global_basis.z * Vector3(1, 0, 1)
-	var block := VoxelUtil.ground(world, pond + Vector3(9.5, 0, -6.0)) + Vector3.UP * 1.4
-	views += [[VoxelUtil.ground(world, pond + shore) + Vector3.UP, pond - shore * 0.7 + Vector3.DOWN * 0.2], [pond + far, pond],
-			[pond - across * 6.5 + Vector3.UP * 0.5, pond + across * 12.0 + Vector3.UP * 1.0],
-			[pond + sun.normalized() * 9.0 + Vector3.UP * 3.0, pond - sun.normalized() * 1.0],
-			[block + Vector3(-4.5, 2.5, 3.5), block]]
+	views += pond_views()
 	if profile == "procedural":
 		views.append(await _build_lake(Vector3(0, 0, -110.0)))
-	# Underwater, from over the pond's central hole: across at the bed, straight up at the surface, and up at it at a
-	# grazing angle, from 1 m down.
-	views += [[pond + Vector3.DOWN * 1.5, pond + across * 10.0 + Vector3.DOWN * 2.0],
+	views += underwater_views()
+	await BeautyShot.shoot(world, player.cam, views, shot_path)
+	# The pond frozen by a frost element over it (<shot>_frozen_0), then a fire element on the ice melting a hole
+	# back to water (<shot>_melted_0). The camera is over the pond, inside the chemistry zone, when each is lit.
+	var frozen := [[VoxelUtil.ground(world, pond + _pond_shore()) + Vector3.UP * 2.5, pond]]
+	world.add_element_sphere(pond, 8.0, {temperature = -40.0}, 3.0)
+	await get_tree().create_timer(4.0).timeout
+	await BeautyShot.shoot(world, player.cam, frozen, shot_path.trim_suffix(".png") + "_frozen.png")
+	world.add_element_sphere(pond, 3.0, {temperature = 600.0, fire_strength = 1.0}, 3.0)
+	await get_tree().create_timer(4.0).timeout
+	await BeautyShot.shoot(world, player.cam, frozen, shot_path.trim_suffix(".png") + "_melted.png")
+	get_tree().quit()
+
+
+## The pond's views as [camera, look-at] pairs (--shot and benchmarks/bench_render.gd): from its shore, 1 m over the
+## bank, looking low across the water; from 25 m away; grazing, 0.5 m over the water at its edge looking across at
+## the far bank; toward the sun, for the glint; the raised water block.
+func pond_views() -> Array:
+	var shore := _pond_shore()
+	var far := Vector3(-4.0, 9.0, -23.0) if profile == "level" else Vector3(18.0, 9.0, 17.0)
+	var across := _pond_across()
+	var sun := (-($Sun as DirectionalLight3D).global_basis.z * Vector3(1, 0, 1)).normalized()
+	var block := VoxelUtil.ground(world, pond + Vector3(9.5, 0, -6.0)) + Vector3.UP * 1.4
+	return [[VoxelUtil.ground(world, pond + shore) + Vector3.UP, pond - shore * 0.7 + Vector3.DOWN * 0.2], [pond + far, pond],
+			[pond - across * 6.5 + Vector3.UP * 0.5, pond + across * 12.0 + Vector3.UP * 1.0],
+			[pond + sun * 9.0 + Vector3.UP * 3.0, pond - sun * 1.0],
+			[block + Vector3(-4.5, 2.5, 3.5), block]]
+
+
+## Under the pond, from over its central hole: across at the bed, straight up at the surface, and up at it at a
+## grazing angle, from 1 m down.
+func underwater_views() -> Array:
+	var across := _pond_across()
+	return [[pond + Vector3.DOWN * 1.5, pond + across * 10.0 + Vector3.DOWN * 2.0],
 			[pond + Vector3.DOWN * 3.0, pond + Vector3(0, 10.0, 0.05)],
 			[pond - across * 3.0 + Vector3.DOWN * 1.0, pond + across * 12.0 + Vector3.UP * 1.5]]
-	await BeautyShot.shoot(world, player.cam, views, shot_path)
-	get_tree().quit()
+
+
+func _pond_shore() -> Vector3:
+	return Vector3(-8.5, 0, 5.0) if profile == "level" else Vector3(5.0, 0, 9.0)
+
+
+func _pond_across() -> Vector3:
+	return Vector3(0.5, 0, 0.86) if profile == "level" else Vector3(-0.8, 0, -0.6)

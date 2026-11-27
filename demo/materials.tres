@@ -341,7 +341,7 @@ metallic = 0.1
 chem_thermal_conductivity = 1.0
 chem_rest_temperature = -10.0
 chem_melt_temperature = 0.0
-chem_melted_material = -1
+chem_melted_material = 22
 albedo = SubResource("GradientTexture2D_white")
 
 [sub_resource type="VoxelMaterialDef" id="VoxelMaterialDef_scorched"]

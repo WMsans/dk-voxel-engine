@@ -1,0 +1,168 @@
+{
+  "system": {
+    "godot": "4.7.2-stable (official)",
+    "os": "macOS 26.4.1",
+    "cpu": "Apple M1",
+    "cores": 8,
+    "gpu": "",
+    "gpu_vendor": "",
+    "renderer": "forward_plus",
+    "display": "headless",
+    "debug_build": true,
+    "date": "2026-11-27T11:30:57"
+  },
+  "results": {
+    "generate threads=1": {
+      "total_ms": 678.257,
+      "idle_frame_ms": 0.039891666666666,
+      "chunks": 2048,
+      "meshes": 773,
+      "triangles": 620542,
+      "bodies": 7,
+      "mesh_ms_per_job": 0.114032846116268,
+      "chunks_per_s": 3019.50440614693
+    },
+    "generate threads=default(6)": {
+      "total_ms": 163.916,
+      "idle_frame_ms": 0.0391333333333326,
+      "chunks": 2048,
+      "meshes": 773,
+      "triangles": 620542,
+      "bodies": 7,
+      "mesh_ms_per_job": 0.171019249145091,
+      "chunks_per_s": 12494.2043485688
+    },
+    "level load": {
+      "total_ms": 51.5169999999998,
+      "size_m": "(73.0, 30.5, 69.0)",
+      "chunks": 360,
+      "meshes": 139,
+      "triangles": 81296,
+      "mesh_ms_per_job": 0.150251877777778
+    },
+    "endless load far_levels=0": {
+      "spawn_ready_ms": 312.645,
+      "total_ms": 2728.475,
+      "idle_frame_ms": 0.0391249999999976,
+      "chunks": 36296,
+      "far_chunks": 0,
+      "meshes": 3411,
+      "triangles": 1650002,
+      "bodies": 124
+    },
+    "endless load far_levels=6": {
+      "spawn_ready_ms": 310.142,
+      "total_ms": 4337.445,
+      "idle_frame_ms": 0.0384750000000016,
+      "chunks": 36296,
+      "far_chunks": 18048,
+      "meshes": 5320,
+      "triangles": 3143380,
+      "bodies": 124
+    },
+    "endless fly 10 m/s": {
+      "frames": 360,
+      "frame_avg_ms": 0.387036111111113,
+      "frame_p50_ms": 0.0450000000000728,
+      "frame_p99_ms": 4.17299999999886,
+      "frame_max_ms": 4.67100000000028,
+      "frames_over_16.7ms": 0,
+      "max_pending": 12408,
+      "drain_after_ms": 648.305,
+      "area_ready_at_end": true
+    },
+    "endless fly 30 m/s": {
+      "frames": 360,
+      "frame_avg_ms": 0.928783333333326,
+      "frame_p50_ms": 0.0640000000021246,
+      "frame_p99_ms": 4.52300000000105,
+      "frame_max_ms": 4.85900000000038,
+      "frames_over_16.7ms": 0,
+      "max_pending": 32322,
+      "drain_after_ms": 2079.784,
+      "area_ready_at_end": true
+    },
+    "endless fly 100 m/s": {
+      "frames": 360,
+      "frame_avg_ms": 1.29275555555555,
+      "frame_p50_ms": 0.0869999999995343,
+      "frame_p99_ms": 7.08200000000215,
+      "frame_max_ms": 7.65100000000166,
+      "frames_over_16.7ms": 0,
+      "max_pending": 92646,
+      "drain_after_ms": 6449.9,
+      "area_ready_at_end": true
+    },
+    "dig_sphere r=1.6": {
+      "n": 20,
+      "call_avg_ms": 0.0482500000000073,
+      "call_p95_ms": 0.0540000000000873,
+      "remesh_latency_avg_ms": 0.494166666666085,
+      "remesh_latency_p95_ms": 0.760999999998603,
+      "batch_drain_ms": 4.64899999999761
+    },
+    "dig_sphere r=4": {
+      "n": 20,
+      "call_avg_ms": 0.271150000000125,
+      "call_p95_ms": 0.319999999999709,
+      "remesh_latency_avg_ms": 0.976499999999457,
+      "remesh_latency_p95_ms": 1.77800000000207,
+      "batch_drain_ms": 9.42299999999886
+    },
+    "dig_sphere r=8": {
+      "n": 20,
+      "call_avg_ms": 1.53289999999997,
+      "call_p95_ms": 1.70300000000134,
+      "remesh_latency_avg_ms": 3.55933333333329,
+      "remesh_latency_p95_ms": 4.31499999999869,
+      "batch_drain_ms": 22.9550000000017
+    },
+    "build_sphere r=1.6": {
+      "n": 20,
+      "call_avg_ms": 0.04375,
+      "call_p95_ms": 0.0469999999986612,
+      "remesh_latency_avg_ms": 0.391833333333731,
+      "remesh_latency_p95_ms": 0.885999999998603,
+      "batch_drain_ms": 5.62699999999677
+    },
+    "smooth_sphere r=2.4": {
+      "n": 20,
+      "call_avg_ms": 0.106249999999636,
+      "call_p95_ms": 0.11699999999837,
+      "remesh_latency_avg_ms": 0.502833333333304,
+      "remesh_latency_p95_ms": 0.804999999996653,
+      "batch_drain_ms": 5.61099999999715
+    },
+    "build_box 2x2x2 sharp": {
+      "n": 20,
+      "call_avg_ms": 0.0708499999997002,
+      "call_p95_ms": 0.136000000002241,
+      "remesh_latency_avg_ms": 0.279500000000553,
+      "remesh_latency_p95_ms": 0.609000000000378,
+      "batch_drain_ms": 4.3070000000007
+    },
+    "dig_cylinder r=1.4 sharp": {
+      "n": 20,
+      "call_avg_ms": 0.0979000000001179,
+      "call_p95_ms": 0.11699999999837,
+      "remesh_latency_avg_ms": 0.611166666665667,
+      "remesh_latency_p95_ms": 1.05900000000111,
+      "batch_drain_ms": 5.42199999999866
+    },
+    "raycast 64 m": {
+      "n": 5000,
+      "us_per_ray": 11.307,
+      "hit_ratio": 0.4812
+    },
+    "get_density": {
+      "n": 50000,
+      "us_per_call": 0.150880000000034
+    },
+    "build_mesh (glb tree)": {
+      "trees": 5,
+      "avg_ms": 26.2247999999992,
+      "max_ms": 36.0859999999993,
+      "remesh_drain_ms": 10.7560000000012
+    }
+  }
+}

@@ -303,8 +303,8 @@ func demo_checks() -> void:
 	var gold: VoxelMaterialDef = mats[5]
 	check(is_equal_approx(gold.chem_electrical_resistivity, 0.1) and is_equal_approx(gold.chem_thermal_conductivity, 3.0), "demo: gold conducts heat and charge")
 	check(ice.chem_rest_temperature_enabled and is_equal_approx(ice.chem_rest_temperature, -10.0) and ice.chem_melt_temperature_enabled
-			and is_equal_approx(ice.chem_melt_temperature, 0.0) and ice.chem_melted_material == -1
-			and is_equal_approx(ice.chem_thermal_conductivity, 1.0), "demo: ice rests at -10 C and melts away at 0")
+			and is_equal_approx(ice.chem_melt_temperature, 0.0) and ice.chem_melted_material == 22
+			and is_equal_approx(ice.chem_thermal_conductivity, 1.0), "demo: ice rests at -10 C and melts into water (22) at 0")
 	check(not scorched.chem_ignition_temperature_enabled and is_equal_approx(scorched.chem_thermal_conductivity, 0.0), "demo: scorched soil is inert")
 
 	# --- the four element tools, against the demo's own material set ---
