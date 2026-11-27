@@ -3,10 +3,11 @@
 ## wave texture (from `world.water_material`), the fog and the time. On leaving, the air fog is restored exactly as
 ## it was.
 ##
-## While underwater the water material's shader (when it is voxel_water.gdshader) is swapped for
+## While underwater the world's water material, when it uses voxel_water.gdshader, is switched to
 ## voxel_water_under.gdshader, the same surface without lighting: from below it has no lit part, and the lit pass
-## costs about 1.7 ms at 1080p on an M1. It is swapped back on leaving. Parameters live on the material, so they carry
-## over.
+## costs about 1.7 ms at 1080p on an M1. This changes the material resource itself (shared, e.g. a .tres): it is
+## switched back on leaving, when the node leaves the tree or is disabled, and when `world.water_material` is replaced
+## meanwhile (the new one is switched instead). Parameters live on the material, so they carry over.
 class_name VoxelUnderwater
 extends Node
 
@@ -34,6 +35,7 @@ const SHADER_UNDER := preload("res://addons/dk_voxel/water/voxel_water_under.gds
 var is_underwater := false
 var _env: Environment # the environment switched to water fog, while underwater
 var _saved := {}
+var _swapped: ShaderMaterial # the water material switched to SHADER_UNDER, while underwater
 
 
 func _ready() -> void:
@@ -45,9 +47,16 @@ func _exit_tree() -> void:
 	_switch(false) # never leave a shared Environment fogged
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_DISABLED: # process_mode turned it off: leave the water as if the camera had
+		_switch(false)
+
+
 func _process(_dt: float) -> void:
 	var cam := get_viewport().get_camera_3d()
 	_switch(world != null and cam != null and world.is_in_liquid(cam.global_position))
+	if is_underwater:
+		_sync_water(true) # follows a replaced world.water_material
 	if is_underwater and effect:
 		effect.water_level = world.get_liquid_level(cam.global_position)
 		effect.fog_density = fog_density
@@ -81,9 +90,21 @@ func _switch(on: bool) -> void:
 		for f in _saved:
 			_env.set(f, _saved[f])
 		_env = null
-	var wm := world.water_material as ShaderMaterial if world else null
-	if wm and wm.shader == (SHADER if on else SHADER_UNDER):
-		wm.shader = SHADER_UNDER if on else SHADER
+	_sync_water(on)
 	if effect:
 		effect.enabled = on
 	underwater_changed.emit(on)
+
+
+## Underwater, the world's current water material on the unshaded variant (if it uses SHADER); every material this
+## switched earlier, back on SHADER.
+func _sync_water(on: bool) -> void:
+	var wm := world.water_material as ShaderMaterial if on and world else null
+	if wm == _swapped:
+		return
+	if _swapped and _swapped.shader == SHADER_UNDER:
+		_swapped.shader = SHADER
+	_swapped = null
+	if wm and wm.shader == SHADER:
+		wm.shader = SHADER_UNDER
+		_swapped = wm

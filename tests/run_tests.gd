@@ -238,6 +238,31 @@ func water_checks() -> void:
 		check(wmat.shader == (VoxelUnderwater.SHADER_UNDER if uw.is_underwater else VoxelUnderwater.SHADER), "unshaded water shader only while under water, bob %d" % i)
 	check(flips[0] == 6, "underwater_changed once per crossing (%d)" % flips[0])
 	check(fog.call() == env_before, "fog restored exactly after leaving the water (all %d fields)" % env_before.size())
+	# the water material replaced while under water: the old one gets its shader back, the new one is swapped
+	wmat.set_shader_parameter(&"ssr_steps", 7)
+	cam.position.y = level - 0.6
+	await process_frame
+	await process_frame
+	var wmat2 := ShaderMaterial.new()
+	wmat2.shader = VoxelUnderwater.SHADER
+	w.water_material = wmat2
+	await process_frame
+	await process_frame
+	check(wmat.shader == VoxelUnderwater.SHADER and wmat2.shader == VoxelUnderwater.SHADER_UNDER,
+			"water material replaced under water: the old one is restored, the new one swapped")
+	cam.position.y = level + 0.6
+	await process_frame
+	await process_frame
+	check(not uw.is_underwater and wmat.shader == VoxelUnderwater.SHADER and wmat2.shader == VoxelUnderwater.SHADER
+			and wmat.get_shader_parameter(&"ssr_steps") == 7, "after surfacing both materials are lit, parameters kept")
+	w.water_material = wmat
+	# stopping the node (process_mode disabled) under water leaves the water: fog and shader restored
+	cam.position.y = level - 0.6
+	await process_frame
+	await process_frame
+	uw.process_mode = Node.PROCESS_MODE_DISABLED
+	check(not uw.is_underwater and fog.call() == env_before and wmat.shader == VoxelUnderwater.SHADER, "disabling the node under water leaves the water")
+	uw.process_mode = Node.PROCESS_MODE_INHERIT
 	cam.position.y = level - 0.6
 	await process_frame
 	await process_frame
