@@ -121,7 +121,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_uniform(RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 3, [_sampler, nr]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 4, [_sampler, _seed[STEPS.size() % 2]]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 5, [_sampler, RenderingServer.texture_get_rd_texture(ramp.get_rid())]),
-		_uniform(RenderingDevice.UNIFORM_TYPE_IMAGE, 6, [copy if copy.is_valid() else _copy]), # unwritten without a copy
+		_uniform(RenderingDevice.UNIFORM_TYPE_IMAGE, 6, [copy if copy.is_valid() else color]), # unwritten without a copy; a storage image already, so no layout clash
 	])
 
 
