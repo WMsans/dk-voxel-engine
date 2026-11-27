@@ -1,6 +1,10 @@
-## The demo's cel look as one post-transparent compute effect: cel bands, outlines and scalloped leaf edges.
-## Add it to the Compositor of the WorldEnvironment or Camera3D. The scene must light the cel way (Lambert, no
-## specular, flat ambient, hard shadows) and mark leaves in roughness (voxel_terrain_cel.gdshader).
+## The demo's cel look as one pre-transparent compute effect: cel bands, outlines and scalloped leaf edges.
+## Before the transparent pass, so water and flames are drawn over the cel image untouched. Add it to the Compositor
+## of the WorldEnvironment or Camera3D. The scene must light the cel way (Lambert, no specular, flat ambient, hard
+## shadows) and mark leaves in roughness (voxel_terrain_cel.gdshader).
+##
+## Godot 4.7 copies the screen texture for hint_screen_texture after POST_SKY and before PRE_TRANSPARENT, so a
+## transparent shader reading it sees the image without the cel look (water reads its own copy instead).
 ##
 ## Two steps a frame: a half-resolution jump flood over leaf pixels (leaf_seed.glsl, whose first pass also
 ## snapshots the lit image), then cel_outline.glsl, which reads the snapshot and writes the result back. Compute on the colour buffer instead of full-screen quads with
@@ -44,7 +48,7 @@ var _bump_px: float = ProjectSettings.get_setting("shader_globals/leaf_bump_px",
 
 
 func _init() -> void:
-	effect_callback_type = EFFECT_CALLBACK_TYPE_POST_TRANSPARENT
+	effect_callback_type = EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT
 	needs_normal_roughness = true
 	RenderingServer.call_on_render_thread(_init_rd)
 

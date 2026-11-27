@@ -351,3 +351,63 @@ follows their notes.
 - Which `Environment` fog settings reproduce the underwater curve, or doing it in the pass.
 - Where the per-frame camera check lives (`VoxelWorld` or the effect).
 - All numeric defaults beyond the Unbound starting values above.
+
+## Deviations and measurements
+
+### Render order (Task 6 probe, Godot 4.7.2, Metal, M1)
+
+Probe: a `CompositorEffect` whose compute fills the colour buffer with pure red, at each callback in turn, and
+transparent quads (left half of the screen) outputting `textureLod(hint_screen_texture, SCREEN_UV, lod) + (0, 0,
+0.5)` (top: `filter_nearest`, lod 0; bottom: `filter_linear_mipmap`, lod 2). The tint proves the quad was drawn.
+Background clear (0.1, 0.2, 0.3), a green unshaded box.
+
+| callback | right half (colour buffer) | left half (screen texture + tint) | copy sees the callback |
+|---|---|---|---|
+| none | (0.10, 0.20, 0.30) | (0.10, 0.20, 0.78) | - |
+| `PRE_OPAQUE` (0) | (0.10, 0.20, 0.30) | (0.10, 0.20, 0.78) | (red cleared by the sky) |
+| `POST_OPAQUE` (1) | red | (1, 0, 0.74) | yes |
+| `POST_SKY` (2) | red | (1, 0, 0.74) | yes |
+| `PRE_TRANSPARENT` (3) | red | (0.10, 0.20, 0.78) | **no** |
+| `POST_TRANSPARENT` (4) | red | red (quad overwritten) | - |
+
+So the order is: opaque, sky, `POST_SKY` callback, **screen-texture copy (with its mips)**, `PRE_TRANSPARENT`
+callback, transparent pass. A `hint_screen_texture` read in the transparent pass does **not** see a
+`PRE_TRANSPARENT` effect; it would see a `POST_SKY` one.
+
+### Screen-texture copy cost (1080p, M1)
+
+1920x1080 `SubViewport`, VSync off, GPU-bound by an opaque full-screen quad with a sin loop (light scenes are
+display-capped at ~8.0 ms on this machine). Interleaved A B A C A D, 5 rounds, 400 frames each after 60 warm-up
+frames. Frame ms:
+
+| load | A: nothing | B: full-screen quad reading `hint_screen_texture`, `filter_linear` | C: same, `filter_linear_mipmap` | D: same quad, no screen texture |
+|---|---|---|---|---|
+| 300 iters | p50 18.171, p99 18.624 | p50 20.096, p99 20.557 | p50 20.092, p99 20.574 | p50 18.692, p99 19.126 |
+| 150 iters | p50 9.617, p99 10.117 | p50 11.558, p99 12.037 | p50 11.557, p99 12.074 | p50 10.135, p99 10.628 |
+
+A/A spread across rounds ≤ 0.03 ms. Using the screen texture costs **1.93 ms** p50 over nothing, **1.42 ms** over
+the same transparent quad without it, at both loads; the filter makes no difference (Godot builds the mip chain
+either way).
+
+### Decision: `scene_color_tex`
+
+Neither condition holds (copy precedes `PRE_TRANSPARENT`; cost 1.4-1.9 ms > 1.0 ms). The water reads a scene-colour
+copy made by a compositor effect at `PRE_TRANSPARENT`, after the cel pass, without mips, exposed as a
+`Texture2DRD` uniform `scene_color_tex` on `water_material`. `hint_depth_texture` is used as planned.
+
+### Cel pass before transparents
+
+`CelEffect` now runs at `PRE_TRANSPARENT` (in `cel_effect.gd` and in `demo/main.tscn`, which stores the callback
+and overrides `_init`). Beauty shots (`--shot`, both profiles) against a capture of `db46db0` (terrain as
+`41f8450`): the shots differ from run to run at HEAD itself (camera settle; up to 354k pixels > 8/255 between
+two HEAD runs), and where the poses matched (level views 1 and 2) the new capture is pixel-identical to a HEAD
+capture, view 0 within 167 pixels ≤ 8/255. Terrain unchanged.
+
+Transparent things: the only one in the demo is the fire tool's flames (`GPUParticles3D`, additive, unshaded,
+untextured square billboards). Same frame, flames frozen, cel at the old and new callback:
+- Before, the cel ramp posterised the flames into the flat bands of the surface behind them and outlines could
+  land on them; the flame mass read as one flat orange band.
+- Now they are drawn raw over the cel image: the additive quads keep their own colour, overlap toward white, get no
+  outline, and their **square shape shows** (the material has no texture; the ramp used to hide it). A soft
+  round flame texture would fix that if it matters.
+- Glow, tonemap and adjustments are applied after both callbacks and are unaffected.
