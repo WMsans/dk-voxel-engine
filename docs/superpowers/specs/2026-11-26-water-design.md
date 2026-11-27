@@ -527,8 +527,8 @@ in the same `Compositor` array, and copies the colour buffer into an RGBA16F tex
   near reflection keeps a fine step (1.4 m at 60 m reach) and the far end is still reached. The march is skipped
   where `F < 0.025` (views steeper than ~40 degrees over the water) and its weight fades in up to `F = 0.05`.
 - **Parallax 2 iterations** (spec: 4), the water height texture without anisotropic filtering, caustics skipped
-  where their weight is under 0.01 and read at one queried mip (`textureLod`), the highlight skipped outside its
-  lobe. All for the budget.
+  where their weight is under 0.01 and read at one queried mip (`textureLod`). All for the budget. (A highlight
+  early-out outside its lobe was tried and removed in round 2.)
 - **Cost, three views** (method as above: level profile, 1920x1018, scale 1.0, VSync off, 5 rounds of A water /
   B no water, 300 frames each). Frame ms p50 (p99), final shader:
 
@@ -545,3 +545,12 @@ in the same `Compositor` array, and copies the colour buffer into an RGBA16F tex
   left is the transparent pass itself and the wave/refraction maths. Anisotropic filtering of the normal texture
   measured no cost. Remaining levers: half-resolution water shading, fewer wave taps, or accepting the level
   profile's DynamicResolution there.
+
+### Task 8 review round 2
+
+- **Highlight early-out removed.** The round-1 cutoff `nh > 1 − 8α²` was a hard threshold. At α 0.015 the GGX tail
+  there (about 0.35 % of a very bright peak) still shows, so the glint had flat pale lobes with crisp outlines over the
+  hole and the bed. The lobe now runs everywhere. Sun views, same method, frame ms p50 (p99): level **15.945 (16.864)** /
+  dry 13.283 (14.336), still about 0.16 ms over 16.7 as in round 1 (with the early-out: 16.81-16.97, the same within
+  run-to-run spread). Procedural at scale 1.0 (it normally runs under DynamicResolution): 19.251 (21.906) / dry 16.055
+  (19.525).

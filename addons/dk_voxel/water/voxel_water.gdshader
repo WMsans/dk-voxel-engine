@@ -225,16 +225,14 @@ void light() {
 	DIFFUSE_LIGHT += max(dot(NORMAL, LIGHT), 0.0) * ATTENUATION * LIGHT_COLOR / PI;
 	if (LIGHT_IS_DIRECTIONAL && hl_weight > 0.0) {
 		vec3 h = normalize(LIGHT + VIEW);
-		float nh = dot(hl_normal, h);
-		float am = mix(0.015, 0.1, hl_far);
-		if (nh > 1.0 - 8.0 * am * am) { // outside, the lobe is under 0.4 % of its peak: skip
-			float nl = max(dot(hl_normal, LIGHT), 0.0);
-			float mult = mix(pow(nl / max(dot(hl_geo, LIGHT), 0.17) * 1.1, 4.0) * 0.24, 0.24, hl_far);
-			float a2 = am * am;
-			float q = nh * nh * (a2 - 1.0) + 1.0;
-			float vh = max(dot(VIEW, h), 0.05);
-			float f = 0.02 + 0.98 * pow(1.0 - vh, 5.0);
-			SPECULAR_LIGHT += a2 / (PI * q * q) * f * 0.25 / (vh * vh) * nl * mult * hl_weight * ATTENUATION * LIGHT_COLOR / PI;
-		}
+		float nh = max(dot(hl_normal, h), 0.0);
+		float nl = max(dot(hl_normal, LIGHT), 0.0);
+		float mult = mix(pow(nl / max(dot(hl_geo, LIGHT), 0.17) * 1.1, 4.0) * 0.24, 0.24, hl_far);
+		float a2 = pow(mix(0.015, 0.1, hl_far), 2.0);
+		float q = nh * nh * (a2 - 1.0) + 1.0;
+		float vh = max(dot(VIEW, h), 0.05);
+		float f = 0.02 + 0.98 * pow(1.0 - vh, 5.0);
+		// No early-out by lobe angle: any cutoff leaves a visible outline, the tail of so bright a peak still shows.
+		SPECULAR_LIGHT += a2 / (PI * q * q) * f * 0.25 / (vh * vh) * nl * mult * hl_weight * ATTENUATION * LIGHT_COLOR / PI;
 	}
 }
