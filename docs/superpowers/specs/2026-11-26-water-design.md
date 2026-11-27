@@ -141,15 +141,14 @@ are compared with them side by side.
 
 - **Build with water** (`build_sphere/box/cylinder/mesh` with the water id) sets the liquid bit on every voxel
   inside the shape (`sd < 0`) that is air (`d < 128`), and changes no density and no low material bits. It
-  never replaces terrain, and since no density changes, it clears no Hermite data. It reports volume added as
-  water.
+  never replaces terrain, and since no density changes, it clears no Hermite data.
 - **Build with a solid material** into water works as today on voxels it makes solid (clearing the bit). Air-side
   band voxels whose material it repaints but leaves below 128 **keep the bit**, so the water hugs the new solid
   with no air shell around it.
-- **Erase** (dig, tear, chemistry REMOVE) clears the bit on every voxel inside the shape (`sd < 0`). `removed`
-  reports it under the water id. Water has no hardness, so any power drains it. Terrain digs under water leave
-  air (goal 3). Drained water makes no debris (`removed` for water is not solid volume; the demo's debris must
-  skip it).
+- **Erase** (dig, tear, chemistry REMOVE) clears the bit on every voxel inside the shape (`sd < 0`) and sets
+  `changed`. Drained water is **not** added to `removed`, which counts solid volume (debris is built from it), so
+  draining makes no debris. Water has no hardness, so any power drains it. Terrain digs under water leave air
+  (goal 3).
 - **Smooth** never raises a water voxel to solid while keeping the bit: a voxel smoothing pushes to `d >= 128`
   loses the bit.
 - `terrain_edited` fires for water edits as for any other.
