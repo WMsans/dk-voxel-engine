@@ -193,20 +193,18 @@ func water_checks() -> void:
 	cam.look_at(Vector3(16, 30, 16.01))
 	check(down and not w.is_water_in_view(), "water in view looking down at it (%s), not looking up" % down)
 	cam.rotation = Vector3.ZERO
-	# the camera uniforms follow the active camera, pushed to both materials
+	# water_camera_in follows the active camera, pushed to the water material only (the terrain has no water code)
 	if DisplayServer.get_name() == "headless":
 		print("  skip  water camera uniforms (headless renderer stores no params; run without --headless)")
 	else:
 		await process_frame
 		var rs := RenderingServer
-		check(rs.material_get_param(wmat.get_rid(), "water_camera_in") == false and rs.material_get_param(tmat.get_rid(), "water_camera_in") == false,
-			"camera in air: water_camera_in false")
+		check(rs.material_get_param(wmat.get_rid(), "water_camera_in") == false, "camera in air: water_camera_in false")
 		cam.position = Vector3(16, 5, 16)
 		await process_frame
 		await process_frame
-		var lvl = rs.material_get_param(tmat.get_rid(), "water_camera_level")
-		check(rs.material_get_param(wmat.get_rid(), "water_camera_in") == true and lvl != null and absf(lvl - want_level) < 1e-3,
-			"camera in water: water_camera_in true, level %s" % [lvl])
+		check(rs.material_get_param(wmat.get_rid(), "water_camera_in") == true, "camera in water: water_camera_in true")
+		check(rs.material_get_param(tmat.get_rid(), "water_camera_in") == null, "nothing pushed to the terrain material")
 	# Task 9: VoxelUnderwater switches the WorldEnvironment's fog and the effect while the camera is in water
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
@@ -215,6 +213,9 @@ func water_checks() -> void:
 	env.fog_density = 0.0004
 	env.fog_aerial_perspective = 0.6
 	env.fog_sky_affect = 0.0
+	env.fog_light_energy = 0.7 # off the under-water values, so the restore check sees them come back
+	env.fog_sun_scatter = 0.3
+	env.fog_height_density = 0.05
 	we.environment = env
 	root.add_child(we)
 	var uw := VoxelUnderwater.new()
@@ -234,6 +235,9 @@ func water_checks() -> void:
 		check(uw.is_underwater == (i % 2 == 1), "underwater state at bob %d" % i)
 		check(uw.effect.enabled == uw.is_underwater and (env.fog_mode == Environment.FOG_MODE_DEPTH) == uw.is_underwater
 				and env.fog_sky_affect == (1.0 if uw.is_underwater else 0.0)
+				and is_equal_approx(env.fog_light_energy, 1.0 if uw.is_underwater else 0.7)
+				and is_equal_approx(env.fog_sun_scatter, 0.0 if uw.is_underwater else 0.3)
+				and is_equal_approx(env.fog_height_density, 0.0 if uw.is_underwater else 0.05)
 				and (not uw.is_underwater or is_equal_approx(uw.effect.water_level, level)), "effect, its level and water fog follow the state at bob %d" % i)
 		check(wmat.shader == (VoxelUnderwater.SHADER_UNDER if uw.is_underwater else VoxelUnderwater.SHADER), "unshaded water shader only while under water, bob %d" % i)
 	check(flips[0] == 6, "underwater_changed once per crossing (%d)" % flips[0])
@@ -278,11 +282,14 @@ func water_checks() -> void:
 	check(w.is_in_liquid(basin), "water survives a save round trip")
 	check(await await_ready(w, area), "reloaded water area ready")
 	check(w.get_stats().water_instances > 0, "reloaded water is drawn")
+	cam.look_at(Vector3(16, 0, 16.01))
+	check(w.is_water_in_view(), "reloaded water in view looking down at it")
 	# a set with no liquid: water id -1, water instances gone after the remesh
 	w.material_set = liquid_set(12, [])
 	check(w.get_water_id() == -1 and not w.is_in_liquid(basin), "no liquid in the set: water id -1, no water")
 	await await_idle(w)
 	check(await await_ready(w, area) and w.get_stats().water_instances == 0, "water instances gone (%d)" % w.get_stats().water_instances)
+	check(not w.is_water_in_view(), "no water in view once its instances are gone, looking down at the basin")
 	w.free()
 	view.free()
 	cam.free()

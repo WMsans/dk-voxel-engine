@@ -97,7 +97,8 @@ static void free_water(WorldState &st, WorldState::Chunk &c) {
 	rs->free_rid(c.winstance);
 	rs->free_rid(c.wmesh);
 	c.winstance = c.wmesh = RID();
-	st.stat_water--;
+	auto &w = st.water_chunks;
+	if (auto it = std::find(w.begin(), w.end(), std::make_pair(c.level, c.key)); it != w.end()) w.erase(it);
 	st.stat_water_tris -= c.wtris;
 	c.wtris = 0;
 }
@@ -114,7 +115,7 @@ static void upload_water(WorldState &st, VoxelWorld &world, WorldState::Chunk &c
 		c.wmesh = rs->mesh_create();
 		c.winstance = rs->instance_create2(c.wmesh, world.get_world_3d()->get_scenario());
 		rs->instance_geometry_set_cast_shadows_setting(c.winstance, RenderingServer::SHADOW_CASTING_SETTING_OFF);
-		st.stat_water++;
+		st.water_chunks.emplace_back(c.level, c.key);
 	} else {
 		rs->mesh_clear(c.wmesh);
 	}

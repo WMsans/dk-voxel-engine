@@ -10,7 +10,7 @@
 #include <godot_cpp/classes/rendering_server.hpp>
 #include <godot_cpp/classes/shader.hpp>
 #include <godot_cpp/classes/shader_material.hpp>
-#include <godot_cpp/classes/texture.hpp>
+#include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/classes/viewport.hpp>
 #include <godot_cpp/classes/world3d.hpp>
@@ -436,28 +436,15 @@ void VoxelWorld::_process(double delta) {
 
 void VoxelWorld::push_water_camera() {
 	dkv::WorldState::WaterCamera now;
-	if (const Camera3D *cam = is_inside_tree() ? get_viewport()->get_camera_3d() : nullptr) {
-		const Vector3 p = cam->get_global_position();
-		now.in = is_in_liquid(p);
-		if (now.in) now.level = get_liquid_level(p);
-	}
-	if (st->material.is_valid()) now.material = st->material->get_rid();
+	if (const Camera3D *cam = is_inside_tree() ? get_viewport()->get_camera_3d() : nullptr) now.in = is_in_liquid(cam->get_global_position());
 	if (st->water_material.is_valid()) now.water_material = st->water_material->get_rid();
-	if (const ShaderMaterial *wm = Object::cast_to<ShaderMaterial>(st->water_material.ptr())) now.normal_tex = wm->get_shader_parameter("water_normal_tex");
 	if (now == st->water_camera_pushed) return;
 	st->water_camera_pushed = now;
-	RenderingServer *rs = RenderingServer::get_singleton();
-	for (const RID &rid : {now.material, now.water_material}) {
-		if (!rid.is_valid()) continue;
-		rs->material_set_param(rid, "water_camera_in", now.in);
-		rs->material_set_param(rid, "water_camera_level", now.level);
-	}
-	// The RenderingServer takes a texture's RID, not the Texture object.
-	if (const Texture *t = Object::cast_to<Texture>((Object *)now.normal_tex); t && now.material.is_valid()) rs->material_set_param(now.material, "water_normal_tex", t->get_rid());
+	if (now.water_material.is_valid()) RenderingServer::get_singleton()->material_set_param(now.water_material, "water_camera_in", now.in);
 }
 
 bool VoxelWorld::is_water_in_view() {
-	const Camera3D *cam = st->stat_water > 0 && is_inside_tree() && is_visible_in_tree() ? get_viewport()->get_camera_3d() : nullptr;
+	const Camera3D *cam = !st->water_chunks.empty() && is_inside_tree() && is_visible_in_tree() ? get_viewport()->get_camera_3d() : nullptr;
 	if (!cam) return false;
 	const TypedArray<Plane> fr = cam->get_frustum(); // world space, normals out
 	Plane planes[6];
@@ -475,18 +462,22 @@ bool VoxelWorld::is_water_in_view() {
 		}
 		return true;
 	};
-	for (const dkv::WorldState::Chunk &c : st->chunks)
-		if (seen(c)) return true;
-	for (const dkv::WorldState::FarLevel &L : st->far)
-		for (const auto &[key, c] : L.chunks)
-			if (seen(c)) return true;
+	for (const auto &[k, key] : st->water_chunks) { // the chunks with a water instance, near (level 0) and far
+		const dkv::WorldState::Chunk *c = nullptr;
+		if (k == 0) c = find_chunk(key.x, key.y, key.z);
+		else if (k <= (int)st->far.size()) {
+			auto it = st->far[k - 1].chunks.find(key);
+			if (it != st->far[k - 1].chunks.end()) c = &it->second;
+		}
+		if (c && seen(*c)) return true;
+	}
 	return false;
 }
 
 // ponytail: one flag on the material, so two worlds sharing a water material (or a second viewport) can switch the
 // copy off for each other; publish per viewport if that ever happens.
 void VoxelWorld::publish_water_in_view() {
-	if (st->water_material.is_null()) return;
+	if (st->water_material.is_null() || Engine::get_singleton()->is_editor_hint()) return; // never write meta into the saved .tres
 	const bool in_view = is_water_in_view();
 	if (!st->water_material->has_meta("water_in_view") || bool(st->water_material->get_meta("water_in_view")) != in_view)
 		st->water_material->set_meta("water_in_view", in_view);
@@ -1106,7 +1097,7 @@ int VoxelWorld::get_pending_count() {
 Dictionary VoxelWorld::get_stats() {
 	Dictionary d;
 	d["triangles"] = st->stat_tris;
-	d["water_instances"] = st->stat_water;
+	d["water_instances"] = (int)st->water_chunks.size();
 	d["water_triangles"] = st->stat_water_tris;
 	d["meshes"] = st->stat_meshes;
 	d["bodies"] = st->stat_bodies;

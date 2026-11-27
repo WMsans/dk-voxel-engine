@@ -53,7 +53,7 @@ struct WorldState {
 		bool queued = false;
 		bool gen_queued = false; // endless: a generate job for this chunk is on the worker queue
 		uint8_t ready = 0; // endless: generated chunks in its 3x3x3 block; at 27 it can be meshed
-		bool visible = true; // the instance's visibility, as last pushed to the RenderingServer
+		bool visible = true; // the chunk's visibility, its terrain and water instances' alike (show() in voxel_far.cpp)
 		bool split = false; // far levels: its children are all meshed and drawn in its place
 		bool out_of_reach = false; // far levels: generated but not meshed, because no viewer reached it yet
 		uint32_t version = 1, queued_version = 0, applied_version = 0; // version bumps on every edit
@@ -62,6 +62,7 @@ struct WorldState {
 		// The water surface: its own mesh and instance, rebuilt on every upload that has water, freed otherwise.
 		// ponytail: water chunks are few, so no pooling; pool like terrain if bench_core shows upload stalls.
 		RID wmesh, winstance;
+		int8_t level = 0; // as Job::level: 0 = the near volume, k = far[k - 1]; water_chunks finds a chunk by it
 		AABB waabb; // the water mesh's bounds, chunk-relative like its vertices
 		int32_t wtris = 0;
 	};
@@ -131,13 +132,11 @@ struct WorldState {
 	Ref<Material> material;
 	Ref<Material> water_material; // the water surfaces' material
 	int water_id = -1; // the material set's liquid (apply_material_rules), -1 = none
-	// The camera uniforms as last pushed (push_water_camera), so an unchanged frame pushes nothing.
+	// water_camera_in as last pushed (push_water_camera), and to which material, so an unchanged frame pushes nothing.
 	struct WaterCamera {
 		bool in = false;
-		float level = 0.0f;
-		RID material, water_material;
-		Variant normal_tex;
-		bool operator==(const WaterCamera &o) const { return in == o.in && level == o.level && material == o.material && water_material == o.water_material && normal_tex == o.normal_tex; }
+		RID water_material;
+		bool operator==(const WaterCamera &o) const { return in == o.in && water_material == o.water_material; }
 	} water_camera_pushed;
 	Ref<ShaderMaterial> fragment_material; // `material` in object space, made on first use (get_fragment_material)
 	RID fragment_pushed; // the fragment material the arrays were last pushed to
@@ -197,7 +196,9 @@ struct WorldState {
 	bool need_stream = true; // endless: viewers moved, so load/unload; a finished job alone only needs the mesh pass
 	int64_t stat_tris = 0;
 	int stat_meshes = 0, stat_bodies = 0, stat_jobs = 0;
-	int stat_water = 0; // live water instances
+	// The chunks with a water instance, as (level, key): is_water_in_view() walks these, not every chunk. Kept by
+	// upload_water() and free_water(). ponytail: linear erase, water chunks are few; a set if that changes.
+	std::vector<std::pair<int8_t, ChunkKey>> water_chunks;
 	int64_t stat_water_tris = 0;
 	double stat_ms = 0;
 

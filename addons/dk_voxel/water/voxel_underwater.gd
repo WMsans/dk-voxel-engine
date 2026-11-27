@@ -15,7 +15,8 @@ signal underwater_changed(is_underwater: bool)
 
 ## Fog fields saved on entering the water and restored on leaving.
 const FOG_FIELDS: Array[StringName] = [&"fog_enabled", &"fog_mode", &"fog_light_color", &"fog_density",
-		&"fog_sky_affect", &"fog_depth_begin", &"fog_depth_end", &"fog_depth_curve", &"fog_aerial_perspective"]
+		&"fog_sky_affect", &"fog_depth_begin", &"fog_depth_end", &"fog_depth_curve", &"fog_aerial_perspective",
+		&"fog_light_energy", &"fog_sun_scatter", &"fog_height_density"]
 ## Godot's depth fog is pow(smoothstep(0, end, d), curve). With end = FOG_END / fog_density and this curve it is
 ## within 0.03 of 1 - e^(-(fog_density * d)^2) at every distance.
 const FOG_END := 1.927
@@ -86,6 +87,9 @@ func _switch(on: bool) -> void:
 			_env.fog_depth_end = FOG_END / fog_density
 			_env.fog_depth_curve = FOG_CURVE
 			_env.fog_aerial_perspective = 0.0
+			_env.fog_light_energy = 1.0
+			_env.fog_sun_scatter = 0.0
+			_env.fog_height_density = 0.0
 	elif _env:
 		for f in _saved:
 			_env.set(f, _saved[f])

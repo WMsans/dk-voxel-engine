@@ -269,6 +269,7 @@ bool stream_far(WorldState &st) {
 						if (!fresh) continue;
 						WorldState::Chunk &nc = it->second;
 						nc.key = key;
+						nc.level = (int8_t)k;
 						nc.offset = ctr - Vector3(0.5f, 0.5f, 0.5f) * s;
 						nc.gen_queued = true;
 						WorldState::Job j;
