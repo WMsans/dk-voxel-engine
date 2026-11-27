@@ -67,7 +67,10 @@ public:
 	bool mesh_chunk(int x, int y, int z, int lod, MeshData &out) const;
 
 	Vec3 chunk_origin(int cx, int cy, int cz) const; // metres: (c * CHUNK) * cell
-	RayHit raycast(Vec3 origin, Vec3 dir, float max_dist) const; // locks mtx for the whole march
+	// hit_liquid: also stops at the first sample whose nearest voxel is water (pos there, material water_id).
+	RayHit raycast(Vec3 origin, Vec3 dir, float max_dist, bool hit_liquid = false) const; // locks mtx for the whole march
+	bool in_liquid(Vec3 p) const; // nearest voxel is water
+	float liquid_level(Vec3 p) const; // NaN unless in_liquid; else the top water voxel's centre y above p's column
 	float density(Vec3 p) const; // trilinear, 0..255, locks mtx
 	Voxel get(int x, int y, int z) const; // missing chunk or outside bounds = air, locked against fill_chunk
 	// Copy one chunk's voxels out, index x + 16 * (y + 16 * z): one shared lock, false if the chunk is missing.
@@ -83,7 +86,8 @@ private:
 	// chunk map without it.
 	Voxel get_unlocked(int x, int y, int z) const;
 	float density_unlocked(Vec3 p) const;
-	RayHit raycast_unlocked(Vec3 origin, Vec3 dir, float max_dist) const;
+	RayHit raycast_unlocked(Vec3 origin, Vec3 dir, float max_dist, bool hit_liquid) const;
+	bool water_at_unlocked(Vec3 p) const;
 
 	// Callers must hold mtx. Null when the chunk is missing.
 	Chunk *chunk_at(int cx, int cy, int cz);

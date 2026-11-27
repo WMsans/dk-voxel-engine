@@ -545,17 +545,43 @@ float Volume::density_unlocked(Vec3 p) const {
 	return sum;
 }
 
-RayHit Volume::raycast(Vec3 o, Vec3 dir, float max_dist) const {
+RayHit Volume::raycast(Vec3 o, Vec3 dir, float max_dist, bool hit_liquid) const {
 	std::shared_lock lk(mtx);
-	return raycast_unlocked(o, dir, max_dist);
+	return raycast_unlocked(o, dir, max_dist, hit_liquid);
 }
 
-RayHit Volume::raycast_unlocked(Vec3 o, Vec3 dir, float max_dist) const {
+bool Volume::water_at_unlocked(Vec3 p) const {
+	return is_water(get_unlocked((int)std::lround(p.x / cell), (int)std::lround(p.y / cell), (int)std::lround(p.z / cell)));
+}
+
+bool Volume::in_liquid(Vec3 p) const {
+	std::shared_lock lk(mtx);
+	return water_at_unlocked(p);
+}
+
+float Volume::liquid_level(Vec3 p) const {
+	std::shared_lock lk(mtx);
+	if (!water_at_unlocked(p)) return std::nanf("");
+	const int x = (int)std::lround(p.x / cell), z = (int)std::lround(p.z / cell);
+	int j = (int)std::lround(p.y / cell);
+	while (is_water(get_unlocked(x, j + 1, z))) j++;
+	return (j + 0.5f) * cell;
+}
+
+RayHit Volume::raycast_unlocked(Vec3 o, Vec3 dir, float max_dist, bool hit_liquid) const {
 	RayHit r;
 	dir = dir.norm();
 	const float step = cell * 0.5f;
 	float prev = 0;
 	for (float t = 0; t <= max_dist; prev = t, t += step) {
+		if (hit_liquid && water_at_unlocked(o + dir * t)) {
+			r.hit = true;
+			r.pos = o + dir * t;
+			const Vec3 up = r.pos + Vec3(0, cell, 0);
+			r.normal = (!water_at_unlocked(up) && dir.y < 0) ? Vec3(0, 1, 0) : dir * -1.0f;
+			r.material = water_id;
+			return r;
+		}
 		if (density_unlocked(o + dir * t) < 127.5f) continue;
 		float a = prev, b = t;
 		for (int i = 0; i < 8; i++) {

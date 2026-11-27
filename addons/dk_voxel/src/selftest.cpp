@@ -852,6 +852,22 @@ int main() {
 		}
 	}
 
+	printf("water queries\n");
+	{
+		auto near = [](float a, float b, float e) { return std::fabs(a - b) < e; };
+		Volume v(3, 2, 3, 0.5f);
+		v.water_id = 9;
+		v.edit(BOX, BUILD, {12, 2, 12}, {12, 2, 12}, ID, 1, 0, 1, false); // stone floor to y = 4 m
+		v.edit(BOX, BUILD, {8, 5.25f, 12}, {3, 1.25f, 3}, ID, 9, 0, 1, false);
+		RayHit dry = v.raycast({8, 10, 12}, {0, -1, 0}, 20);
+		CHECK(dry.hit && near(dry.pos.y, 4.0f, 0.05f), "default ray stopped at water: %f", dry.pos.y);
+		RayHit wet = v.raycast({8, 10, 12}, {0, -1, 0}, 20, true);
+		CHECK(wet.hit && near(wet.pos.y, 6.25f, 0.3f) && wet.material == 9 && wet.normal.y > 0.99f, "hit_liquid ray: %f", wet.pos.y);
+		CHECK(v.in_liquid({8, 5, 12}) && !v.in_liquid({8, 7, 12}), "in_liquid");
+		CHECK(near(v.liquid_level({8, 4.6f, 12}), 6.25f, 1e-4f), "liquid_level %f", v.liquid_level({8, 4.6f, 12}));
+		CHECK(std::isnan(v.liquid_level({8, 7, 12})), "liquid_level above water is not NaN");
+	}
+
 	printf("chemistry registry\n");
 	{
 		CHECK(chem::FIELD_COUNT >= 1, "no fields");
