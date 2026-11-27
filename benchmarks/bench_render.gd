@@ -180,7 +180,8 @@ func play(main: Node, profile: String) -> void:
 				push_error("bench_render: the fire walk left its 6 m ring, %.2f-%.2f m from the grove centre" % [orbit_min, orbit_max])
 				quit(1)
 				return
-			# The fire burning out inside the measured frames is recorded, not asserted, as the ring above is.
+			# Only the end state is known, so the fire burning out inside the measured frames is recorded, not
+			# asserted.
 			row["burning_at_end"] = world.get_burning_points(AABB(ring - Vector3(30, 30, 30), Vector3(60, 60, 60))).size()
 		lib.record("%s play %s" % [profile, phase], row)
 

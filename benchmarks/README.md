@@ -49,10 +49,9 @@ Fire phase (`render_2026-11-26T17-02-14`):
 The grove fire covers the five trees and the grass at their feet in the procedural profile, and the planted
 tree in the level profile. The player moves around a 6 m ring inside the grove at the 7 m/s walk speed, facing
 along it, so the trees stay 5–17 m away and inside the 20 m `chemistry_distance` zone for the whole 10 s. The
-fire is alight from ignition through the measured frames and its burn-outs (wood removed, grass → scorched
-soil) land inside them; the row records that rather than asserting it, with the ring it actually traced
-(`orbit_min_m` / `orbit_max_m`: 5.73–6.14 m here) and the burning points left at the end (`burning_at_end`: 0
-here; the fire spread and burned out inside the 10 s). The script fails if the ring leaves 6 ± 0.5 m: the
+fire is lit at ignition and burns out inside the 10 s; the row records the ring it actually traced
+(`orbit_min_m` / `orbit_max_m`: 5.73–6.14 m here) and `burning_at_end`, the burning cells left at the end of
+the 10 s (0 here, i.e. it burned out inside them). The script fails if the ring leaves 6 ± 0.5 m: the
 glide pins the body to the ring, so the only expected drift is the body's collision response (0.14 m in the
 recorded run), and that band still catches a walk that drifts off it (the old tangent sign swept 5.12–8.83 m,
 which a 3 m band accepted). The walk before this one went straight out, left the chemistry zone about 7 s in,
