@@ -132,6 +132,7 @@ struct WorldState {
 	uint64_t chem_tex_gen = 0;
 	uint64_t chem_tex_hash = 0;
 	bool chem_tex_uploaded = false;
+	int chem_max_batch = 0; // test hook: most transitions any one frame has applied
 	Ref<VoxelGenerator> generator;
 	Ref<VoxelMaterialSet> material_set;
 	float cell_size = 0.5f;

@@ -18,7 +18,7 @@ Each run prints a table and writes `benchmarks/results/<core|render>_<time>.json
 - `bench_render.gd`: `demo/main.tscn` per profile, three fixed views under `full` (as shipped), `no_post`
   (no `CelEffect` pass) and `minimal` (also no SSAO, SSIL, glow, shadows, each only where the scene has
   it), then an orbit with streaming, then `play`: walking while digging at the tools' rate and bombing
-  every 1.5 s, lighting the grove with the fire tool's element and walking through it while it burns, and a
+  every 1.5 s, lighting the grove with the fire tool's element and circling inside it while it burns, and a
   fly-mode sprint, with `frames_over_16.7ms`. The demo's `DynamicResolution` stays active, so every row
   records the `render_scale` it ran at. VSync is off. A tiling window manager can override the window size;
   the size used is written to the results.
@@ -39,22 +39,31 @@ triangles); the level profile never leaves native resolution.
 
 The extension only ships a `template_debug` build, so numbers are for that build.
 
-Fire phase (`render_2026-11-26T15-55-48`, after the chemistry texture upload fix below):
+Fire phase (`render_2026-11-26T16-38-18`):
 
 | | p50 | p99 | render scale |
 |---|---|---|---|
-| level play fire | 12.3 | 14.3 | 1.0 |
-| procedural play fire | 12.3 | 20.8 | 0.7 |
+| level play fire | 12.2 | 14.1 | 1.0 |
+| procedural play fire | 11.2 | 21.1 | 0.7 |
 
 The grove fire covers the five trees and the grass at their feet in the procedural profile, and the planted
-tree in the level profile; the 10 s walk through it includes ignition, spread, the burnt-out edits and their
-remeshes. The procedural row is above the 16.7 target on this run, and so is every other procedural row on
-it (`walk+dig` 25.9, `fly` 22.8, orbit p95 22.7, against 15.9 / 15.3 / 15.9 in `render_2026-11-20T13-59-14`)
-with the same p50: a 1080p aerial wallpaper (~20 % of a core) and WindowServer (~13 %) were running, and
-their periodic stalls land in every row. In a back-to-back probe of just the fire walk on the same machine,
-the p99 was 17.4–18.2 ms with chemistry and 14.6–15.6 ms with `chemistry_enabled = false`, so the fire adds
-about 3 ms; the no-chemistry probe is the only procedural play measurement today that came in under 16.7. Its main-thread cost is
-small: a batched `apply_cells` every 0.25 s (~1 ms, 4 ms worst case) and one state-cube upload per changed
-snapshot. Re-creating the 3D texture on every upload was the largest of those: `ImageTexture3D.update()`
-instead of `create()` took an upload from 1.2 to 0.7 ms and the full-benchmark procedural fire p99 from
-24.6 to 20.8.
+tree in the level profile. The player starts on a 6 m ring inside the grove and walks while turning at
+7/6 rad/s, so he stays within 6 m of its centre for the whole 10 s; the earlier straight walk left the 20 m
+`chemistry_distance` zone about 7 s in, so the last third of that row had no chemistry in it (it read 20.8).
+The measured frames include ignition, spread, the burn-outs with their remeshes and collision rebuilds, and
+the state-cube uploads.
+
+The target is not met: **21.1 ms p99 with the grove burning, against 16.7**. Every procedural row on this
+run carries the same tail (walk+dig 27.3, fly 23.8, orbit p99 25.3) with the same p50 as the clean 11-20 run,
+so the machine is still adding stalls (a 1080p animated wallpaper and WindowServer); the bounded level
+profile is 14.1. A back-to-back probe of only the fire walk reads 20.3–20.5 ms p99 with chemistry and 15.8 ms
+with `chemistry_enabled = false`, so the fire adds about 4.6 ms.
+
+The 0.25 s transition batch is now applied a bounded 128 changes per frame (it used to be one `apply_cells`
+of up to 1573 changes, 4.3 ms), with the remainder carried to the next frame, one chunk version bump and one
+`terrain_edited` per batch. Pre/post probe p99 is 20.4–20.6 vs 20.3–20.5: the cap removes the single batch
+frame (the suite asserts no frame applies more than 128) but does not move p99, because the tail is the
+batch's remesh and collision rebuild, which still land once per batch, plus the ~0.7 ms cube upload. **The
+anti-goal is therefore unmet by chemistry**: a follow-up task needs to budget that residual (a chemistry
+batch's remesh/collision, or the upload), not the apply. The earlier `ImageTexture3D.update()` instead of
+`create()` took an upload from 1.2 to 0.7 ms and the full-benchmark procedural fire p99 from 24.6 to 20.8.

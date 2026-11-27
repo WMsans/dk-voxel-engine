@@ -129,6 +129,8 @@ func play(main: Node, profile: String) -> void:
 			var now := Lib.now_ms() - start
 			if not fire:
 				player.rotate_y((0.35 if profile == "level" else 0.08) * (Lib.now_ms() - last) / 1000.0) # level: circle inside the bounds
+			elif profile == "procedural": # 7 m/s on a 6 m circle: stay in the grove's chemistry zone for the whole walk
+				player.rotate_y(7.0 / 6.0 * (Lib.now_ms() - last) / 1000.0)
 			if not fly and not fire and now >= next_dig: # the tools' LMB path, at their 0.07 s cooldown
 				next_dig = now + 70.0
 				var hit := world.raycast(cam.global_position, -cam.global_basis.z, tools.reach)
@@ -153,9 +155,9 @@ func play(main: Node, profile: String) -> void:
 				"render_scale": root.scaling_3d_scale})
 
 
-## Puts the player at the grove's edge, facing it, then lights the procedural profile's five trees and the
-## grass at their feet (or the level's planted tree) with the fire tool's element. The 10 s walk follows at
-## once, so the fire is lit, spreads and burns out inside the measured frames.
+## Puts the player inside the grove, facing along its ring, then lights the procedural profile's five trees
+## and the grass at their feet (or the level's planted tree) with the fire tool's element. The 10 s walk
+## follows at once, so the fire is lit, spreads and burns out inside the measured frames.
 func light_grove(main: Node, profile: String) -> void:
 	var world: VoxelWorld = main.world
 	var player: FlyWalkController = main.player
@@ -163,24 +165,41 @@ func light_grove(main: Node, profile: String) -> void:
 	var spawn: Vector3 = main.spawn_position()
 	var centre: Vector3
 	var trees: Array[Vector3] = []
+	var dir: Vector3
 	if profile == "level":
 		centre = spawn + main.LEVEL_TREE
 		trees.append(centre)
+		var from := spawn
+		dir = centre - from
+		player.global_position = VoxelUtil.ground(world, from) + Vector3.UP * 2.0
 	else:
-		centre = spawn + Vector3(-14.0, 0, 10.0)
+		centre = spawn + main.GROVE
 		for i in 5:
 			var a := TAU * i / 5
-			trees.append(centre + Vector3(cos(a), 0, sin(a)) * 11.0)
-	var from := spawn if profile == "level" else centre + (spawn - centre).normalized() * 18.0
-	player.global_position = VoxelUtil.ground(world, from) + Vector3.UP * 2.0
+			trees.append(centre + Vector3(cos(a), 0, sin(a)) * main.GROVE_RADIUS)
+		# On the ring, walking forward circles the grove instead of leaving its 20 m chemistry zone: at 7 m/s
+		# and a 6 m radius the player stays within 6 m of the centre for the whole 10 s (see play()).
+		var from := centre + (spawn - centre).normalized() * 6.0
+		dir = (from - centre).normalized().cross(Vector3.UP)
+		player.global_position = VoxelUtil.ground(world, from) + Vector3.UP * 2.0
 	player.velocity = Vector3.ZERO
-	var dir := centre - from
 	player.rotation = Vector3(0, atan2(-dir.x, -dir.z), 0)
 	await create_timer(0.5).timeout
 	await lib.await_idle(world, 30000.0, 10) # the grove is meshed before it burns, so its remeshes are the fire's
 	for at in trees: # light it last, so the whole burn lands inside the measured frames
 		world.add_element_sphere(VoxelUtil.ground(world, at) + Vector3.UP * 0.6, 0.6,
 				{temperature = 600.0, fire_strength = 1.0}, 3.0)
+	# Guard against a moved grove: if this placement no longer lands in the demo's trees, the phase would
+	# measure an empty walk and call it a good frame time.
+	var lit := false
+	for i in 120:
+		await process_frame
+		if not world.get_burning_points(AABB(centre - Vector3(30, 30, 30), Vector3(60, 60, 60)), 1).is_empty():
+			lit = true
+			break
+	if not lit:
+		push_error("bench_render: the fire phase lit no cell near %s (profile %s)" % [centre, profile])
+		quit(1)
 
 
 ## [camera position, look-at] pairs, the demo's own beauty-shot views.
@@ -191,8 +210,9 @@ func views(main: Node, profile: String) -> Array:
 		return [[c + Vector3(-45, 35, 55), c], [spawn + Vector3(0, 4, 6), c + Vector3(0, 2, 0)],
 				[spawn + main.LEVEL_TREE + Vector3(6, 6, 22), spawn + main.LEVEL_TREE + Vector3(0, 7, 0)]]
 	var world: VoxelWorld = main.world
+	var spawn: Vector3 = main.spawn_position()
 	var tower := world.raycast(Vector3(14, 400, -6), Vector3.DOWN, 600.0).get("position", Vector3(14, 20, -6)) as Vector3
-	var grove := world.raycast(Vector3(-14, 400, 10), Vector3.DOWN, 600.0).get("position", Vector3(-14, 20, 10)) as Vector3
+	var grove := world.raycast(spawn + main.GROVE + Vector3.UP * 400, Vector3.DOWN, 600.0).get("position", spawn + main.GROVE + Vector3.UP * 20) as Vector3
 	return [[tower + Vector3(-20, 14, 30), tower + Vector3(-6, 3, 2)], [grove + Vector3(26, 12, 22), grove + Vector3(0, 8, 0)],
 			[Vector3(-70.0, 60.0, 85.0), Vector3(0, 20, 0)]]
 

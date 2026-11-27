@@ -81,9 +81,10 @@ class VoxelWorld : public Node3D {
 	Dictionary do_edit(dkv::Shape s, dkv::Mode m, const Transform3D &xf, Vector3 half, int mat, int power, float strength, bool sharp, const dkv::SdfGrid *grid = nullptr);
 	Dictionary do_grid(const dkv::SdfGrid &g, dkv::Mode m, int mat, int power); // an edit shaped by a volume-space grid
 
-	// Chemistry once a frame: pushes the viewers' zones, takes the last snapshot and applies its transitions in
-	// one batch every CHEM_APPLY_SECONDS. The snapshot's texels become the terrain shader's one 3D cube, uploaded
-	// only when the generation or the content changed.
+	// Chemistry once a frame: pushes the viewers' zones, takes the last snapshot and gathers its transitions
+	// every CHEM_APPLY_SECONDS, then drains that batch a bounded slice per frame so no frame pays it all. The
+	// snapshot's texels become the terrain shader's one 3D cube, uploaded only when the generation or the
+	// content changed.
 	void chem_process(double delta);
 	void update_chemistry_texture();
 	void apply_chem_changes();
@@ -154,6 +155,8 @@ public:
 	PackedVector3Array get_burning_points(const AABB &aabb, int max_points = 256);
 	// The one RGBA8 chemistry cube the terrain shader samples, for tests. Null until a tick has a viewer's zone.
 	Ref<Texture3D> get_chemistry_texture() const { return st->chem_texture; }
+	// Test hook: the most transitions any one frame has applied since the world was made.
+	int get_chem_max_batch() const { return st->chem_max_batch; }
 	// True when every chunk under `aabb` (global) is loaded and meshed at its wanted LOD, and, with
 	// `need_collision`, has a body unless it has no surface.
 	bool is_area_ready(const AABB &aabb, bool need_collision = true);

@@ -25,6 +25,8 @@ const TREES: Array[PackedScene] = [
 ]
 const TREE_SCALE := 1.6 # at 0.5 m cells the thinnest branches need it to survive voxelizing
 const LEVEL_TREE := Vector3(-7.0, 0, -6.0) # from the level's spawn
+const GROVE := Vector3(-14.0, 0, 10.0) # the procedural grove's centre, from the spawn
+const GROVE_RADIUS := 11.0 # the five trees sit on a ring this far from the centre
 
 @onready var world: VoxelWorld = $World
 @onready var player: FlyWalkController = $Player
@@ -107,7 +109,7 @@ func _spawn(token: int) -> void:
 		_build_hut(at + Vector3(23.0, 0, 2.0))
 		for i in 5: # a grove, one of each tree
 			var a := TAU * i / 5
-			_plant_tree(TREES[i], at + Vector3(-14.0, 0, 10.0) + Vector3(cos(a), 0, sin(a)) * 11.0, a * 2.3)
+			_plant_tree(TREES[i], at + GROVE + Vector3(cos(a), 0, sin(a)) * GROVE_RADIUS, a * 2.3)
 	elif profile == "level":
 		_plant_tree(TREES[0], at + LEVEL_TREE)
 	await VoxelUtil.wait_ready(world, AABB(player.position + Vector3(-8, -2, -8), Vector3(16, 12, 16)), true) # under the player

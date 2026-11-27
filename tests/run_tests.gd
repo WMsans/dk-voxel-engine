@@ -1055,6 +1055,45 @@ func _initialize() -> void:
 	cv1.free()
 	cb.free()
 
+	# Chemistry Task 10 fix: one gathered batch is drained over several frames, so a big melt does not spend
+	# its whole apply_cells cost in one frame. A 4 m box of a material that melts at 100 C crosses the
+	# threshold in one tick, so pre-fix the whole 512-change batch lands in one apply; the hook records the
+	# largest slice any frame applied, and the edit must still cover the whole carried batch.
+	var cm := VoxelWorld.new()
+	cm.bounds_size = Vector3i(4, 4, 4)
+	cm.cell_size = 0.5
+	var melt_defs: Array[VoxelMaterialDef] = []
+	for i in 3:
+		var md := VoxelMaterialDef.new()
+		if i == 1:
+			md.chem_melt_temperature = 100.0
+			md.chem_melted_material = 2
+		melt_defs.append(md)
+	var melt_set := VoxelMaterialSet.new()
+	melt_set.materials = melt_defs
+	cm.material_set = melt_set
+	root.add_child(cm)
+	cm.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3) # inert ground
+	cm.build_box(Transform3D(Basis(), Vector3(16, 4, 16)), Vector3(2, 2, 2), 1) # 512 meltable cells
+	var cmv := VoxelViewer.new()
+	cmv.position = Vector3(16, 8, 16)
+	root.add_child(cmv)
+	check(await await_ready(cm, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "chemistry: the melt box area is ready")
+	var melt_edits: Array = []
+	cm.terrain_edited.connect(func(aabb: AABB, result: Dictionary) -> void:
+		if result.get("chemistry", false):
+			melt_edits.append([aabb, result]))
+	cm.add_element_box(Transform3D(Basis(), Vector3(16, 4, 16)), Vector3(3, 3, 3), {temperature = 600.0}, 1.0)
+	var melted := await await_chem(10.0, func() -> bool: return not melt_edits.is_empty())
+	check(melted, "chemistry: the carried melt batch produced an edit (%d)" % melt_edits.size())
+	check(cm.get_chem_max_batch() > 0 and cm.get_chem_max_batch() <= 128,
+			"chemistry: no frame applies more than the 128-change budget (max %d of 512)" % cm.get_chem_max_batch())
+	if not melt_edits.is_empty():
+		check((melt_edits[0][0] as AABB).has_point(Vector3(16, 4, 16)), "chemistry: the edit covers the whole carried batch")
+	check(cm.raycast(Vector3(16, 8, 16), Vector3.DOWN, 20.0).get("material", -1) == 2, "chemistry: the whole melt box reached its molten material")
+	cm.free()
+	cmv.free()
+
 	# Chemistry pauses outside every viewer's chemistry_distance and resumes when one returns. The viewer moves
 	# 60 m, past the 20 m chemistry distance but inside the view distance, so the chunk stays loaded.
 	var c2 := VoxelWorld.new()

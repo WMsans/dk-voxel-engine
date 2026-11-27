@@ -269,6 +269,7 @@ void VoxelWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_chemistry", "position"), &VoxelWorld::get_chemistry);
 	ClassDB::bind_method(D_METHOD("get_burning_points", "aabb", "max_points"), &VoxelWorld::get_burning_points, DEFVAL(256));
 	ClassDB::bind_method(D_METHOD("get_chemistry_texture"), &VoxelWorld::get_chemistry_texture);
+	ClassDB::bind_method(D_METHOD("get_chem_max_batch"), &VoxelWorld::get_chem_max_batch);
 	ClassDB::bind_method(D_METHOD("is_area_ready", "aabb", "need_collision"), &VoxelWorld::is_area_ready, DEFVAL(true));
 	ClassDB::bind_method(D_METHOD("set_lod_error", "lod", "error"), &VoxelWorld::set_lod_error);
 	ClassDB::bind_method(D_METHOD("get_world_size"), &VoxelWorld::get_world_size);
@@ -771,6 +772,10 @@ float VoxelWorld::get_charge_speed() const { return st->chem->props.charge_speed
 
 // One batch of transitions every 0.25 s: a forest fire would otherwise remesh the same chunks ten times a second.
 static constexpr float CHEM_APPLY_SECONDS = 0.25f;
+// A batch is drained a slice per frame: the worst run saw 1573 changes (4.3 ms) in one gather, so applying it
+// whole was the largest remaining main-thread cost. 128 changes is ~0.35 ms a frame, and the worst batch
+// drains in 13 frames, inside the 0.25 s until the next gather.
+static constexpr size_t CHEM_APPLY_MAX = 128;
 
 void VoxelWorld::chem_process(double delta) {
 	std::vector<dkv::chem::Zone> zones;
@@ -779,15 +784,17 @@ void VoxelWorld::chem_process(double delta) {
 			zones.push_back({{v.pos.x, v.pos.y, v.pos.z}, v.chemistry_distance});
 	st->chem->set_zones(zones);
 	if (st->chem->take(st->generation)) { // a snapshot from another generation is dropped in take()
-		st->chem->pending.insert(st->chem->pending.end(), st->chem->latest.changes.begin(), st->chem->latest.changes.end());
+		st->chem->gathered.insert(st->chem->gathered.end(), st->chem->latest.changes.begin(), st->chem->latest.changes.end());
 		st->chem->latest.changes.clear();
 		update_chemistry_texture();
 	}
 	process_fragments();
 	st->chem->apply_t += (float)delta;
-	if (st->chem->apply_t < CHEM_APPLY_SECONDS) return;
-	st->chem->apply_t = 0.0f;
-	apply_chem_changes();
+	if (st->chem->apply_t >= CHEM_APPLY_SECONDS && st->chem->pending.empty()) { // one gathered batch at a time
+		st->chem->apply_t = 0.0f;
+		st->chem->pending.swap(st->chem->gathered);
+	}
+	apply_chem_changes(); // at most CHEM_APPLY_MAX transitions, so one frame never pays the whole batch
 }
 
 void VoxelWorld::update_chemistry_texture() {
@@ -832,17 +839,41 @@ void VoxelWorld::update_chemistry_texture() {
 
 void VoxelWorld::apply_chem_changes() {
 	if (!st->vol || st->chem->pending.empty()) return;
-	Vector3 mn(1e20f, 1e20f, 1e20f), mx(-1e20f, -1e20f, -1e20f); // the changed cells, in volume space
-	for (const dkv::chem::CellChange &c : st->chem->pending) {
-		mn = mn.min(Vector3((float)c.x, (float)c.y, (float)c.z));
-		mx = mx.max(Vector3((float)c.x + 1.0f, (float)c.y + 1.0f, (float)c.z + 1.0f));
+	dkv::ChemState &chem = *st->chem;
+	const size_t n = MIN(chem.pending.size(), CHEM_APPLY_MAX);
+	std::vector<dkv::chem::CellChange> batch(chem.pending.begin(), chem.pending.begin() + n);
+	chem.pending.erase(chem.pending.begin(), chem.pending.begin() + n);
+	st->chem_max_batch = MAX(st->chem_max_batch, (int)n); // test hook
+	for (const dkv::chem::CellChange &c : batch) {
+		const int p[3] = {c.x, c.y, c.z};
+		for (int i = 0; i < 3; i++) {
+			chem.drain_min[i] = chem.drain_have ? MIN(chem.drain_min[i], p[i]) : p[i];
+			chem.drain_max[i] = chem.drain_have ? MAX(chem.drain_max[i], p[i] + 1) : p[i] + 1;
+		}
+		chem.drain_have = true;
 	}
-	const dkv::EditResult r = st->vol->apply_cells(st->chem->pending);
-	st->chem->pending.clear();
-	if (!r.changed) return;
-	for (int z = r.cmin[2]; z <= r.cmax[2]; z++)
-		for (int y = r.cmin[1]; y <= r.cmax[1]; y++)
-			for (int x = r.cmin[0]; x <= r.cmax[0]; x++)
+	const dkv::EditResult r = st->vol->apply_cells(batch);
+	if (r.changed) {
+		for (int i = 0; i < 3; i++) {
+			chem.drain_cmin[i] = chem.drain_chunk_have ? MIN(chem.drain_cmin[i], r.cmin[i]) : r.cmin[i];
+			chem.drain_cmax[i] = chem.drain_chunk_have ? MAX(chem.drain_cmax[i], r.cmax[i]) : r.cmax[i];
+		}
+		chem.drain_chunk_have = true;
+		for (int i = 0; i < 256; i++) chem.drain_removed[i] += r.removed[i];
+		chem.drain_changed = true;
+	}
+	if (!chem.pending.empty()) return; // the rest next frame
+	// The whole gathered batch is in: one edit for its union, as the single apply_cells call used to give.
+	if (!chem.drain_changed) {
+		chem.drain_have = false; // a stale batch: nothing to announce
+		chem.drain_chunk_have = false;
+		return;
+	}
+	// One version bump per chunk for the whole batch: bumping on every slice would remesh the same chunk once
+	// per slice while the worker still catches up with the previous version.
+	for (int z = chem.drain_cmin[2]; z <= chem.drain_cmax[2]; z++)
+		for (int y = chem.drain_cmin[1]; y <= chem.drain_cmax[1]; y++)
+			for (int x = chem.drain_cmin[0]; x <= chem.drain_cmax[0]; x++)
 				if (dkv::WorldState::Chunk *ch = find_chunk(x, y, z)) ch->version++;
 	st->need_scan = true;
 	// shortcut: a chemistry edit does not reach the far levels; they regenerate from the generator when unloaded.
@@ -850,11 +881,12 @@ void VoxelWorld::apply_chem_changes() {
 	float total = 0;
 	const float vv = st->vol->cell * st->vol->cell * st->vol->cell;
 	for (int i = 0; i < 256; i++)
-		if (r.removed[i] > 0) {
-			removed[i] = r.removed[i] * vv; // material id -> m^3
-			total += r.removed[i] * vv;
+		if (chem.drain_removed[i] > 0) {
+			removed[i] = chem.drain_removed[i] * vv; // material id -> m^3
+			total += chem.drain_removed[i] * vv;
 		}
-	const Vector3 l0 = mn * st->vol->cell, l1 = mx * st->vol->cell;
+	const Vector3 l0(chem.drain_min[0] * st->vol->cell, chem.drain_min[1] * st->vol->cell, chem.drain_min[2] * st->vol->cell);
+	const Vector3 l1(chem.drain_max[0] * st->vol->cell, chem.drain_max[1] * st->vol->cell, chem.drain_max[2] * st->vol->cell);
 	Vector3 gmn(1e20f, 1e20f, 1e20f), gmx(-1e20f, -1e20f, -1e20f);
 	for (int i = 0; i < 8; i++) { // all 8 corners, as do_edit() does, so a rotated world is covered
 		const Vector3 p = gx().xform(Vector3(i & 1 ? l1.x : l0.x, i & 2 ? l1.y : l0.y, i & 4 ? l1.z : l0.z));
@@ -867,6 +899,10 @@ void VoxelWorld::apply_chem_changes() {
 	out["volume"] = total;
 	out["chemistry"] = true;
 	emit_signal("terrain_edited", AABB(gmn, gmx - gmn), out);
+	chem.drain_have = false;
+	chem.drain_chunk_have = false;
+	chem.drain_changed = false;
+	for (float &v : chem.drain_removed) v = 0.0f;
 }
 
 bool VoxelWorld::is_area_ready(const AABB &aabb, bool need_collision) {

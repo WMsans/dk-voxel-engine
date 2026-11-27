@@ -164,8 +164,9 @@ change materials, elements change each other, materials never change each other 
 Where it runs: only solid voxels inside a `VoxelViewer`'s `chemistry_distance` (default 20 m), on a worker
 thread at `chemistry_rate` (default 10 Hz). Per-cell state is a float deviation from rest for each field, so
 a world with nothing going on stores nothing and costs nothing. The main thread never waits on a tick: it
-posts elements, takes the previous tick's snapshot, applies the snapshot's transitions as one batched edit
-every 0.25 s and uploads the shader's state cube only when its content changed. Moving away pauses a fire in
+posts elements, takes the previous tick's snapshot, gathers the snapshot's transitions every 0.25 s and
+applies that batch a bounded slice per frame (one chunk version bump and one `terrain_edited` per batch), and
+uploads the shader's state cube only when its content changed. Moving away pauses a fire in
 place and coming back resumes it; an unloaded chunk drops its state, the burned terrain stays. Only the
 terrain edits persist.
 

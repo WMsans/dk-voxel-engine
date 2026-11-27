@@ -94,7 +94,16 @@ struct ChemState {
 	WorldProps props; // main-thread copy: get_chemistry's rest values, and what start() hands the new Sim
 	Snapshot latest; // main thread only: the last accepted snapshot (texture, burning points, bodies)
 	std::vector<chem::CellChange> pending; // transitions waiting for the next apply
-	float apply_t = 0.0f; // seconds since the last apply
+	std::vector<chem::CellChange> gathered; // transitions from snapshots, moved into `pending` every 0.25 s
+	float apply_t = 0.0f; // seconds since the last gather
+	// The batch being drained: the edit extent (cell coords) and removed volumes, emitted as one edit when
+	// the last slice has been applied.
+	int drain_min[3] = {0, 0, 0}, drain_max[3] = {0, 0, 0};
+	int drain_cmin[3] = {0, 0, 0}, drain_cmax[3] = {0, 0, 0}; // the chunks the applied slices touched
+	bool drain_have = false; // a slice has set the extent
+	bool drain_chunk_have = false; // an applied slice has set the chunk extent
+	bool drain_changed = false; // apply_cells changed the volume
+	float drain_removed[256] = {};
 
 private:
 	struct Op {
