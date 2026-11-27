@@ -307,8 +307,10 @@ water, digging drains it, and it saves, streams and mirrors into far levels like
 - `VoxelUnderwater` (`water/voxel_underwater.gd`) — a node for the view from under the surface: while the active
   camera is in water it switches the Environment's fog to water fog (restored exactly on leaving), enables a
   `VoxelUnderwaterEffect` (tint, screen wobble, caustics on the ground, after the transparent pass; put it last in
-  the Compositor) and swaps the water material to its unshaded variant (`voxel_water_under.gdshader`: from below the
-  surface has nothing lit, and the lit pass costs ~1.7 ms). `is_underwater` and `underwater_changed` report it.
+  the Compositor) and, when the water material uses `voxel_water.gdshader`, swaps it to the unshaded variant
+  (`voxel_water_under.gdshader`: from below the surface has nothing lit, and the lit pass costs ~1.7 ms). The swap
+  changes the material resource itself, shared wherever it is used; it is undone on leaving the water, leaving the
+  tree or disabling the node. `is_underwater` and `underwater_changed` report it.
 - **Chemistry.** Water voxels hold chemical state too. Water freezes into its `frozen_material` (a filled solid
   voxel), and a material whose `melted_material` is the water id melts into water standing where it was. Solid cells
   touching water are soaked, so fire dies at the shoreline; a burning fragment dropped in water goes out. The demo

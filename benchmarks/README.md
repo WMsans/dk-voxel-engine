@@ -95,15 +95,17 @@ frame p50 / p99 in ms, two runs each:
 | level underwater grazing | 13.8–13.9 / 14.8–15.0 | 11.0–11.2 / 12.3–12.4 | 1.0 |
 | procedural water / underwater views (not up) | 13.0–13.1 / 17.5–18.0 | 11.7–12.4 / 17.2–18.5 | 0.7 (both) |
 
-The level views meet the 16.7 ms p99 budget at render scale 1.0; the sun view is the tightest (16.41–16.68 over
-five runs). The procedural profile sits at its 0.7 floor with and without water, so the water costs it no
+The level views meet the 16.7 ms p99 budget at render scale 1.0; the sun view is the tightest (16.41–16.70 over
+six runs: also `T11-08-26`, before the `dry` rows and the dive settle, and `T11-51-20`, after fix round 1). The procedural profile sits at its 0.7 floor with and without water, so the water costs it no
 resolution step; its p99 is the profile's own tail (dry is as high). Its underwater-up view has a 26–33 ms p99
 tail with and without water (8.3 ms p50). Two changes paid for the budget: `CelEffect` writes the water's scene
 copy as it writes its result (`VoxelSceneColorEffect.provide_copy`), saving the copy's own full-screen pass
 (−0.42 ms on the sun view), and while the camera is under water `VoxelUnderwater` swaps the water to its unshaded
 variant, whose output from below is the same (−1.5 to −3.4 ms on the underwater views).
 
-Against `41f8450` (before water), level, interleaved A/B/A: `no_post` and `minimal` rows agree within ±0.1 ms p50;
-`dry` (the pond hidden) is 0.2–0.4 ms *faster* than the old `full`; `full` with the pond in view costs 0.4–0.6 ms
-p50 more, which is the pond's water.
+Against `41f8450` (before water), level, interleaved A/B/A: `no_post` and `minimal` rows agree within ±0.1 ms p50,
+which is the evidence of no regression. `full` with the pond in view costs 0.4–0.6 ms p50 more, the pond's water.
+The `dry` rows (water hidden) read 0.2–0.4 ms below the old `full` but are not like for like (the bowl stays dug).
+`play walk+dig` is +0.5–0.9 ms p50: the pond, 13 m from the spawn, is in view on part of the circling walk
+(`water_in_view_frames` counts those frames).
 

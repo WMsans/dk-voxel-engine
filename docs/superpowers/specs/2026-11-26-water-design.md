@@ -627,9 +627,11 @@ in the same `Compositor` array, and copies the colour buffer into an RGBA16F tex
      mean colour of the up and grazing views agrees to 0.2/255. Across 16.42 → 14.88 (−1.54), up 15.69 → 12.29,
      grazing up 16.02 → 13.79. The lit pass on a water pixel costs ~1.7 ms at this coverage (unshaded vs shaded:
      −1.79 across, −1.69 sun), of which shadow sampling 0.42.
-     Ceiling: a front face drawn while the camera is in water (another body's surface not behind this one's) is
-     unlit; every line of sight out of the water crosses its own surface, drawn later and opaque (ALPHA 1), so none
-     was seen.
+     Ceiling: a front face drawn while the camera is in water is unlit (the water body gets no sun or ambient). That
+     shows where no surface of this body covers it or it sorts in front: a dry pit dug inside the water, a nested or
+     raised body seen from below, and the plain-alpha fallback without a scene copy (it blends instead of covering).
+     None is in the demo's views. The swap follows a replaced `world.water_material` and is undone on leaving, on
+     leaving the tree and when the node is disabled (fix round 1).
 - **Levers measured and not taken** (saving p50, ms; view):
   - SSR skipped from below: −0.64 across, −0.65 grazing up, 0 up. Visible: the surface's underside loses the mirrored
     bed (total internal reflection), it goes flat navy (`t10/cmp/ab_across.png`, `ab_ugrazing.png`).
@@ -653,10 +655,12 @@ in the same `Compositor` array, and copies the colour buffer into an RGBA16F tex
   | underwater up | 12.30–12.37 / 13.46–13.54 | 9.30–9.34 / 10.48–10.52 |
   | underwater grazing | 13.81–13.86 / 14.81–14.96 | 11.00–11.16 / 12.32–12.42 |
 
-  All under 16.7 at p99. The sun view is the tightest: 16.41–16.68 over five full runs (spread 0.27 ms). In one of
+  All under 16.7 at p99. The sun view is the tightest: 16.41–16.70 over six runs (spread 0.29 ms; `T11-51-20`, fix round 1, read 16.70). In one of
   the earlier full-profile runs the across view dipped to scale 0.95 during its frames (`render_scale_min`); the
   probe at a pinned 1.0 reads 14.88 / 15.92 there. Procedural: every water and underwater view runs at the 0.70
   floor, `full` and `dry` alike, so no DynamicResolution step is lost to water (p50 13.0 vs 11.7–12.4).
-  Dry views against `41f8450`: `no_post` and `minimal` within ±0.1 ms p50; the pond is in all three fixed level views,
-  so their `full` rows cost 0.4–0.6 ms p50 more (the water), and their new `dry` rows (pond hidden) are 0.2–0.4 ms
-  below the old `full`. Run-to-run spread A1 vs A2: ≤ 0.1 ms p50 and ≤ 0.45 ms p99 on the views (play rows more, they move).
+  Dry views against `41f8450`: `no_post` and `minimal` within ±0.1 ms p50, the evidence of no regression; the pond is
+  in all three fixed level views, so their `full` rows cost 0.4–0.6 ms p50 more (the water). The new `dry` rows (water
+  hidden) read 0.2–0.4 ms below the old `full`, but they are not like for like: the pond's bowl stays dug. The level
+  `play walk+dig` row is +0.5–0.9 ms p50: the pond, 13 m from the spawn, is in view on part of that circling walk
+  (`water_in_view_frames` in the play rows counts the frames). Run-to-run spread A1 vs A2: ≤ 0.1 ms p50 and ≤ 0.45 ms p99 on the views (play rows more, they move).

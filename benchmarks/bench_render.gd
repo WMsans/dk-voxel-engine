@@ -151,6 +151,7 @@ func play(main: Node, profile: String) -> void:
 		var ring_a := atan2(player.global_position.z - ring.z, player.global_position.x - ring.x)
 		var orbit_min := 0.0
 		var orbit_max := 0.0
+		var water_frames := 0 # frames with the demo pond in view
 		var t_end := Lib.now_ms() + 10000.0
 		var next_dig := 0.0
 		var next_bomb := 500.0
@@ -176,6 +177,7 @@ func play(main: Node, profile: String) -> void:
 				next_bomb = now + 1500.0
 				tools.throw_bomb()
 			await process_frame
+			water_frames += int(world.is_water_in_view())
 			if glide:
 				var d := Vector2(player.global_position.x - ring.x, player.global_position.z - ring.z).length()
 				orbit_min = d if orbit_min == 0.0 else minf(orbit_min, d)
@@ -192,7 +194,7 @@ func play(main: Node, profile: String) -> void:
 		var row := {"frames": times.size(), "fps_avg": 1000.0 / Lib.mean(times),
 				"frame_p50_ms": Lib.percentile(times, 50), "frame_p99_ms": Lib.percentile(times, 99),
 				"frame_max_ms": Lib.percentile(times, 100), "frames_over_16.7ms": over, "triangles": s.triangles, "bodies": s.bodies,
-				"render_scale": root.scaling_3d_scale}
+				"render_scale": root.scaling_3d_scale, "water_in_view_frames": water_frames}
 		if glide:
 			row["orbit_min_m"] = snappedf(orbit_min, 0.01)
 			row["orbit_max_m"] = snappedf(orbit_max, 0.01)
@@ -312,10 +314,8 @@ func set_dry(main: Node, dry: bool) -> void:
 	for e: CompositorEffect in (main.get_node("WorldEnvironment") as WorldEnvironment).compositor.compositor_effects:
 		if e is VoxelSceneColorEffect:
 			e.enabled = not dry
-	var uw := main.get_node("Underwater") as VoxelUnderwater
-	uw.process_mode = Node.PROCESS_MODE_DISABLED if dry else Node.PROCESS_MODE_INHERIT
-	if dry:
-		uw._switch(false)
+	# A disabled VoxelUnderwater leaves the water (air fog, no effect, the water shader restored).
+	(main.get_node("Underwater") as VoxelUnderwater).process_mode = Node.PROCESS_MODE_DISABLED if dry else Node.PROCESS_MODE_INHERIT
 
 
 func measure(key: String, world: VoxelWorld) -> void:
