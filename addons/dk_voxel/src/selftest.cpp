@@ -589,6 +589,144 @@ int main() {
 		CHECK(!v.is_water(v.get(3, 4, 3)) && !v.is_water(v.get(12, 7, 12)) && !v.is_water(v.get(3, 9, 3)), "water spread above the generator's waterline");
 	}
 
+	printf("water surface\n");
+	{ // surface nets over solid-or-water: only the faces whose filled side is water are drawn
+		struct Wet {
+			std::vector<std::array<Vec3, 3>> tri; // world space, clockwise front
+			long tris = 0, bad_normals = 0;
+			float top_y_min = 1e9f, top_y_max = -1e9f; // over the triangles facing straight up
+			long tris_below(float y) const {
+				long n = 0;
+				for (auto &t : tri) n += std::max({t[0].y, t[1].y, t[2].y}) < y;
+				return n;
+			}
+			std::vector<std::pair<Vec3, Vec3>> open_edges() const { // directed edges with no reverse twin
+				typedef std::tuple<float, float, float> P; // exact: seams must be bit-identical
+				std::map<std::pair<P, P>, int> e;
+				for (auto &t : tri)
+					for (int c = 0; c < 3; c++) e[{P(t[c].x, t[c].y, t[c].z), P(t[(c + 1) % 3].x, t[(c + 1) % 3].y, t[(c + 1) % 3].z)}]++;
+				std::vector<std::pair<Vec3, Vec3>> out;
+				for (auto &k : e)
+					if (!e.count({k.first.second, k.first.first})) {
+						auto [ax, ay, az] = k.first.first;
+						auto [bx, by, bz] = k.first.second;
+						out.push_back({Vec3(ax, ay, az), Vec3(bx, by, bz)});
+					}
+				return out;
+			}
+		};
+		auto add_water = [](Wet &w, const MeshData &m, Vec3 origin) {
+			for (size_t i = 0; i < m.widx.size(); i += 3) {
+				std::array<Vec3, 3> p;
+				Vec3 n;
+				for (int c = 0; c < 3; c++) {
+					int id = m.widx[i + c];
+					p[c] = Vec3(m.wpos[id * 3], m.wpos[id * 3 + 1], m.wpos[id * 3 + 2]) + origin;
+					n = n + Vec3(m.wnrm[id * 3], m.wnrm[id * 3 + 1], m.wnrm[id * 3 + 2]);
+				}
+				Vec3 fn = (p[2] - p[0]).cross(p[1] - p[0]); // clockwise front
+				if (fn.len() < 1e-9f) continue;
+				if (fn.norm().dot(n.norm()) < 0) w.bad_normals++;
+				if (fn.norm().y > 0.999f)
+					for (auto &q : p) w.top_y_min = std::min(w.top_y_min, q.y), w.top_y_max = std::max(w.top_y_max, q.y);
+				w.tri.push_back(p);
+				w.tris++;
+			}
+		};
+		auto mesh_all_water = [&](const Volume &v) { // every chunk's water, gathered in world space
+			Wet w;
+			MeshData m;
+			for (int z = v.bmin[2]; z < v.bmax[2]; z++)
+				for (int y = v.bmin[1]; y < v.bmax[1]; y++)
+					for (int x = v.bmin[0]; x < v.bmax[0]; x++)
+						if (v.mesh_chunk(x, y, z, 0, m)) add_water(w, m, v.chunk_origin(x, y, z));
+			return w;
+		};
+		auto terrain = [](const Volume &v) { // every chunk's terrain arrays, for a byte-for-byte comparison
+			std::vector<std::vector<uint8_t>> t;
+			MeshData m;
+			for (int z = v.bmin[2]; z < v.bmax[2]; z++)
+				for (int y = v.bmin[1]; y < v.bmax[1]; y++)
+					for (int x = v.bmin[0]; x < v.bmax[0]; x++) {
+						v.mesh_chunk(x, y, z, 0, m);
+						std::vector<uint8_t> b((const uint8_t *)m.pos.data(), (const uint8_t *)(m.pos.data() + m.pos.size()));
+						b.insert(b.end(), (const uint8_t *)m.nrm.data(), (const uint8_t *)(m.nrm.data() + m.nrm.size()));
+						b.insert(b.end(), m.col.begin(), m.col.end());
+						b.insert(b.end(), (const uint8_t *)m.idx.data(), (const uint8_t *)(m.idx.data() + m.idx.size()));
+						t.push_back(b);
+					}
+			return t;
+		};
+		auto floor = [](Volume &v) { // stone (1) up to y = 4 m
+			v.water_id = 9;
+			v.edit(BOX, BUILD, {12, 2, 12}, {12, 2, 12}, ID, 1, 0, 1, false);
+		};
+
+		Volume v(3, 2, 3, 0.5f); // 24 x 16 x 24 m
+		floor(v);
+		const auto dry = terrain(v);
+		const long floor_only_tris = mesh_all(v, lod0).tris;
+		// a water box sitting on the floor, straddling the x chunk border at 8 m
+		v.edit(BOX, BUILD, {8, 5.25f, 12}, {3, 1.25f, 3}, ID, 9, 0, 1, false); // voxels y 9..12 (4.5..6.0 m)
+		Wet all = mesh_all_water(v);
+		long top_cracks = 0;
+		for (auto &e : all.open_edges()) top_cracks += e.first.y > 5 && e.second.y > 5;
+		printf("  box: %ld water tris, top %.4f..%.4f m, %ld below 4.3 m, %ld open edges above 5 m\n", all.tris, all.top_y_min, all.top_y_max, all.tris_below(4.3f), top_cracks);
+		CHECK(all.tris > 0, "no water surface");
+		CHECK(all.top_y_min == all.top_y_max && std::fabs(all.top_y_min - 6.25f) < 1e-6f, "top not flat at 6.25 m: %f..%f", all.top_y_min, all.top_y_max); // half a cell above the top water voxel
+		CHECK(all.tris_below(4.3f) == 0, "a water face against the floor: %ld", all.tris_below(4.3f));
+		CHECK(top_cracks == 0, "a crack in the top sheet across the chunk border: %ld open edges", top_cracks);
+		CHECK(all.bad_normals == 0, "%ld water normals point into the water", all.bad_normals);
+		CHECK(mesh_all(v, lod0).tris == floor_only_tris && terrain(v) == dry, "the terrain mesh changed");
+		v.water_id = -1;
+		CHECK(mesh_all_water(v).tris == 0, "water meshed with no liquid in the set");
+		CHECK(terrain(v) == dry, "the terrain mesh changed with no liquid in the set");
+
+		{ // shore: water filling a basin meets its sloped wall with no gap
+			Volume b(3, 2, 3, 0.5f);
+			floor(b);
+			const Vec3 c(18, 5, 18);
+			const float R = 4;
+			b.edit(SPHERE, ERASE, c, {R, 0, 0}, ID, 0, 0, 1, false); // a bowl from y = 1 m up to the floor top, across the x and z chunk borders at 16 m
+			const auto bowl = terrain(b);
+			b.edit(BOX, BUILD, {18, 1.5f, 18}, {5, 1.5f, 5}, ID, 9, 0, 1, false); // water up to voxel 5 (top 2.75 m)
+			CHECK(terrain(b) == bowl, "water on the bowl's density band changed the terrain mesh");
+			Wet w = mesh_all_water(b);
+			float gap = 0;
+			long boundary = 0;
+			for (auto &e : w.open_edges())
+				for (Vec3 p : {e.first, e.second}) gap = std::max(gap, std::fabs((p - c).len() - R)), boundary++;
+			printf("  basin: %ld water tris, %ld shore edge ends, shore gap %.4f m, top %.4f..%.4f m\n", w.tris, boundary, gap, w.top_y_min, w.top_y_max);
+			CHECK(w.tris > 0 && boundary > 0, "no water in the basin (%ld tris)", w.tris);
+			CHECK(gap < 0.05f, "water surface stops short of the shore by %f m", gap); // max distance from each top-sheet boundary vertex to the terrain surface
+			CHECK(w.bad_normals == 0, "%ld basin water normals point into the water", w.bad_normals);
+		}
+
+		{ // a chunk holding only water and air, in uniform blocks (no terrain): water fills the lower block layer
+			struct G : Generator {
+				void generate_block(const int o[3], float, Voxel out[512]) const override {
+					for (int i = 0; i < 512; i++) out[i] = o[1] < 8 ? Voxel{0, (uint8_t)(LIQUID_BIT | 3)} : Voxel{0, 0};
+				}
+			} g;
+			Volume u(1, 1, 1, 0.5f);
+			u.water_id = 9;
+			u.fill_chunk(0, 0, 0, &g);
+			MeshData out;
+			CHECK(u.mesh_chunk(0, 0, 0, 0, out) && !out.widx.empty() && out.idx.empty(), "water-only chunk skipped");
+			// at the bounded world's edge the water shows a side face: voxel 0 is outside the world, so it is air
+			Wet w;
+			add_water(w, out, u.chunk_origin(0, 0, 0));
+			bool edge_case_has_side_face = false, outside = false;
+			for (auto &t : w.tri) {
+				Vec3 fn = (t[2] - t[0]).cross(t[1] - t[0]).norm();
+				edge_case_has_side_face |= fn.x < -0.999f && t[0].x == 0.25f && t[1].x == 0.25f && t[2].x == 0.25f;
+				for (auto &p : t) outside |= p.x < 0 || p.y < 0 || p.z < 0;
+			}
+			CHECK(edge_case_has_side_face && !outside, "water at the world edge has a hole");
+			CHECK(w.top_y_min == w.top_y_max && w.top_y_min == 3.75f, "uniform water top %f..%f, want 3.75 m", w.top_y_min, w.top_y_max);
+		}
+	}
+
 	printf("chemistry registry\n");
 	{
 		CHECK(chem::FIELD_COUNT >= 1, "no fields");

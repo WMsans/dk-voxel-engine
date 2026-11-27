@@ -81,7 +81,9 @@ struct MeshData {
 	std::vector<uint8_t> col; // r = material A, g = material B, b = blend A->B, a = ambient occlusion
 	std::vector<int32_t> idx; // clockwise front faces (Godot convention)
 	size_t skirt_from = SIZE_MAX; // idx from here on are skirts (add_skirts): drawn, never collided with
-	void clear() { pos.clear(); nrm.clear(); col.clear(); idx.clear(); skirt_from = SIZE_MAX; }
+	std::vector<float> wpos, wnrm; // the water surface (voxel_water_mesher.cpp): chunk-relative, like pos
+	std::vector<int32_t> widx; // clockwise front faces pointing out of the water
+	void clear() { pos.clear(); nrm.clear(); col.clear(); idx.clear(); skirt_from = SIZE_MAX; wpos.clear(); wnrm.clear(); widx.clear(); }
 };
 
 // Folds every open edge of a chunk mesh (its border with the next chunk) `depth` into the surface, so a

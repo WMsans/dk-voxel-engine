@@ -63,7 +63,7 @@ public:
 	// within 2 cells of the cut take their inner material, like the wall the erase leaves behind.
 	SdfGrid capture(const SdfGrid &shape, int power) const;
 
-	// Thread-safe against edit(). Returns false (and leaves out empty) when the chunk has no surface.
+	// Thread-safe against edit(). Returns false (and leaves out empty) when the chunk has no surface, terrain or water.
 	bool mesh_chunk(int x, int y, int z, int lod, MeshData &out) const;
 
 	Vec3 chunk_origin(int cx, int cy, int cz) const; // metres: (c * CHUNK) * cell
@@ -96,6 +96,9 @@ private:
 	Voxel *writable(int x, int y, int z);
 	uint8_t *hermite_at(int x, int y, int z, bool create);
 	static int vidx(int x, int y, int z) { return (z & 7) << 6 | (y & 7) << 3 | (x & 7); }
+	// The water surface of one chunk, appended to out.wpos/wnrm/widx: surface nets over mesh_chunk's copied
+	// samples (D, M raw with the liquid bit, samples -2..17). voxel_water_mesher.cpp.
+	void mesh_water(const uint8_t *D, const uint8_t *M, MeshData &out) const;
 };
 
 // Meshes a grid on its own, closed on every side, with positions relative to `pivot`.

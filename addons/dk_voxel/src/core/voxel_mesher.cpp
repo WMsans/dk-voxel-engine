@@ -134,22 +134,26 @@ bool Volume::mesh_chunk(int ccx, int ccy, int ccz, int lod, MeshData &out) const
 	if (!scratch) scratch = std::make_unique<Scratch>();
 	Scratch &S = *scratch;
 	const int o[3] = {ccx * CHUNK, ccy * CHUNK, ccz * CHUNK};
-	bool has_h = false;
+	bool has_h = false, terrain = false, water = false; // a solid/air surface; water beside dry air
 	{
 		std::shared_lock lk(mtx);
 		int b0[3], b1[3];
 		for (int a = 0; a < 3; a++) { b0[a] = (o[a] - 2) >> 3; b1[a] = (o[a] + CHUNK + 1) >> 3; }
-		// Cheap reject: every block the chunk touches is uniform and on the same side of the surface.
-		bool in = false, outside = false, dense = false;
+		// Cheap reject: every block the chunk touches is uniform and on the same side of the surface, and no
+		// uniform water block meets a dry one.
+		bool in = false, outside = false, dense = false, wet = false, dry = false;
 		for (int z = b0[2]; z <= b1[2]; z++)
 			for (int y = b0[1]; y <= b1[1]; y++)
 				for (int x = b0[0]; x <= b1[0]; x++) {
 					Voxel u;
 					const Block *p = block_at(x, y, z, u);
 					if (p) { dense = true; has_h |= (bool)p->hermite; }
-					else (u.d >= 128 ? in : outside) = true;
+					else {
+						(u.d >= 128 ? in : outside) = true;
+						if (u.d < 128) (is_water(u) ? wet : dry) = true;
+					}
 				}
-		if (!dense && !(in && outside)) return false;
+		if (!dense && !(in && outside) && !(wet && dry)) return false;
 		// Samples -2..17, copied block by block.
 		for (int z = b0[2]; z <= b1[2]; z++)
 			for (int y = b0[1]; y <= b1[1]; y++)
@@ -165,12 +169,17 @@ bool Volume::mesh_chunk(int ccx, int ccy, int ccz, int lod, MeshData &out) const
 								Voxel v = p ? p->v[vidx(vx, vy, vz)] : u;
 								int li = LI(vx - o[0], vy - o[1], vz - o[2]);
 								S.D[li] = v.d;
-								S.M[li] = mat_of(v);
+								S.M[li] = v.m; // raw: the water pass reads the liquid bit, the terrain masks it
 							}
 				}
-		in = outside = false;
-		for (int i = 0; i < G * G * G; i++) (S.D[i] >= 128 ? in : outside) = true;
-		if (!(in && outside)) return false;
+		in = outside = wet = dry = false;
+		for (int i = 0; i < G * G * G; i++) {
+			(S.D[i] >= 128 ? in : outside) = true;
+			if (S.D[i] < 128) (is_water(Voxel{S.D[i], S.M[i]}) ? wet : dry) = true;
+		}
+		terrain = in && outside;
+		water = wet && dry;
+		if (!terrain && !water) return false;
 		if (bounded) { // the closed-world rule: the outer half-voxel of the world reads as air (see get())
 			for (int z = -2; z < CHUNK + 2; z++)
 				for (int y = -2; y < CHUNK + 2; y++)
@@ -201,6 +210,12 @@ bool Volume::mesh_chunk(int ccx, int ccy, int ccz, int lod, MeshData &out) const
 					}
 		}
 	}
+	// The water surface goes after the terrain arrays are complete, on every path out from here.
+	auto finish = [&] {
+		if (water) mesh_water(S.D, S.M, out);
+		return !out.idx.empty() || !out.widx.empty();
+	};
+	if (!terrain) return finish();
 	const uint8_t *D = S.D, *M = S.M;
 	auto grad = [&](int x, int y, int z) {
 		return Vec3((float)D[LI(x + 1, y, z)] - D[LI(x - 1, y, z)], (float)D[LI(x, y + 1, z)] - D[LI(x, y - 1, z)], (float)D[LI(x, y, z + 1)] - D[LI(x, y, z - 1)]);
@@ -254,7 +269,7 @@ bool Volume::mesh_chunk(int ccx, int ccy, int ccz, int lod, MeshData &out) const
 				MatAcc acc;
 				for (int c = 0; c < 8; c++) {
 					int li = LI(i + (c & 1), j + ((c >> 1) & 1), k + (c >> 2));
-					acc.add(M[li], (c & 1 ? fx : 1 - fx) * (c & 2 ? fy : 1 - fy) * (c & 4 ? fz : 1 - fz) * D[li]);
+					acc.add(M[li] & 0x7F, (c & 1 ? fx : 1 - fx) * (c & 2 ? fy : 1 - fy) * (c & 4 ? fz : 1 - fz) * D[li]);
 				}
 				acc.top2(cv.m, cv.w);
 				// Ambient occlusion from the solid fraction of the surrounding 4^3 samples.
@@ -266,7 +281,7 @@ bool Volume::mesh_chunk(int ccx, int ccy, int ccz, int lod, MeshData &out) const
 				S.cellv[ci] = S.rep[ci] = (int32_t)S.verts.size();
 				S.verts.push_back(cv);
 			}
-	if (S.verts.empty()) return false;
+	if (S.verts.empty()) return finish();
 
 	// 2. LOD: octree collapse. A node whose children all collapsed (or are empty) merges their QEFs; if the
 	//    merged minimiser stays under the error budget the node becomes one vertex. Nodes touching the +faces
@@ -388,7 +403,7 @@ bool Volume::mesh_chunk(int ccx, int ccy, int ccz, int lod, MeshData &out) const
 					}
 				}
 			}
-	return !out.idx.empty();
+	return finish();
 }
 
 void add_skirts(MeshData &m, float depth) {

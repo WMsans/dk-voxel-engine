@@ -60,6 +60,7 @@ sources = [obj.File(name) for name in (
 	"core/voxel_save.cpp",
 	"core/voxel_stream.cpp",
 	"core/voxel_volume.cpp",
+	"core/voxel_water_mesher.cpp",
 	"core/voxel_world.cpp",
 	"terrain/demo_terrain.cpp",
 	"terrain/level_terrain.cpp",
