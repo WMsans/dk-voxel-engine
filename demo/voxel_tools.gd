@@ -1,7 +1,8 @@
 class_name VoxelTools
 extends Node
 ## Dig/build/smooth/block/bomb tools aimed by `camera`. Put it under the body that carries the camera.
-##   LMB dig   RMB build   Q smooth   E sharp block   F bomb   wheel brush size   1-5 build material
+##   LMB dig   RMB build   Q smooth   E sharp block   F bomb   wheel brush size   1-6 build material
+##   7 fire  8 frost  9 splash  0 lightning, each one chemistry element at the aimed surface.
 ## Every removal (dig or bomb) is reported through `dug`; connect VoxelDebris.burst or game rules to it.
 
 signal dug(result: Dictionary, at: Vector3, force: float, radius: float)
@@ -9,7 +10,7 @@ signal dug(result: Dictionary, at: Vector3, force: float, radius: float)
 @export var world: VoxelWorld
 @export var camera: Camera3D
 @export var bomb_scene: PackedScene ## root must be a VoxelBomb
-@export var build_materials: Array[int] = [7, 2, 3, 4, 8] ## keys 1-5
+@export var build_materials: Array[int] = [7, 2, 3, 4, 8, 20] ## keys 1-6, the last Ice
 @export var dig_power := 1
 @export var reach := 14.0
 
@@ -34,7 +35,11 @@ func _unhandled_input(e: InputEvent) -> void:
 		match e.keycode:
 			KEY_F: throw_bomb()
 			KEY_E: place_block()
-			KEY_1, KEY_2, KEY_3, KEY_4, KEY_5:
+			KEY_7: fire()
+			KEY_8: frost()
+			KEY_9: splash()
+			KEY_0: lightning()
+			KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6:
 				var i: int = e.keycode - KEY_1
 				if i < build_materials.size():
 					build_mat = build_materials[i]
@@ -70,6 +75,26 @@ func place_block() -> void:
 	var p: Vector3 = (hit.position + hit.normal * 0.9).snappedf(0.5)
 	if p.distance_to(body.global_position) > 2.2:
 		world.build_box(Transform3D(Basis(Vector3.UP, snappedf(body.global_rotation.y, PI / 8.0)), p), Vector3.ONE, build_mat)
+
+
+## One chemistry element at the aimed surface: the fire arrow, frost, a splash of water, or a lightning strike.
+func fire() -> void:
+	_element({temperature = 600.0, fire_strength = 1.0}, 0.6, 3.0)
+
+func frost() -> void:
+	_element({temperature = -40.0}, 1.5, 3.0)
+
+func splash() -> void:
+	_element({wetness = 1.0}, 2.0, 1.0)
+
+func lightning() -> void:
+	_element({charge = 1.0}, 1.0, 0.2)
+
+
+func _element(values: Dictionary, radius: float, life: float) -> void:
+	var hit := _aim()
+	if not hit.is_empty():
+		world.add_element_sphere(hit.position, radius, values, life)
 
 
 func throw_bomb() -> void:

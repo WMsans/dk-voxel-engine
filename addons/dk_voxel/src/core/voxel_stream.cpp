@@ -44,6 +44,7 @@ void update_viewers(WorldState &st, VoxelWorld &world) {
 			v.view_distance = vv->get_view_distance();
 			v.vertical_view_distance = vv->get_vertical_view_distance();
 			v.collision_distance = vv->get_collision_distance();
+			v.chemistry_distance = vv->get_chemistry_distance();
 			found.push_back(v);
 		}
 	}

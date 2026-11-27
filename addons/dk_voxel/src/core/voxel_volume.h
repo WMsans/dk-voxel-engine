@@ -1,5 +1,6 @@
 // Chunk storage, edits, queries and per-chunk serialisation. Godot-free (see selftest.cpp).
 #pragma once
+#include "core/chemistry/chem.h"
 #include "sdf_grid.h"
 #include "voxel_generator.h"
 
@@ -52,6 +53,10 @@ public:
 	// SPHERE and CYLINDER (half.y = cylinder half height). strength scales SMOOTH. sharp writes Hermite data.
 	// MESH reads `grid` in volume coordinates and ignores the basis; center/half = the grid's box.
 	EditResult edit(Shape s, Mode m, Vec3 center, Vec3 half, const float basis[9], uint8_t material, int power, float strength, bool sharp, const SdfGrid *grid = nullptr);
+	// Applies chemistry transitions as one batch: a material swap, or removal (density to air). A cell whose
+	// material or solidity no longer matches `from` is skipped, so a dig or build the transition raced never
+	// gets undone. Hermite edges touching a changed voxel are cleared, as edit() does for a non-sharp write.
+	EditResult apply_cells(const std::vector<chem::CellChange> &changes);
 	// What an ERASE with `shape` at `power` would take, as a grid with materials. Changes nothing. Voxels
 	// within 2 cells of the cut take their inner material, like the wall the erase leaves behind.
 	SdfGrid capture(const SdfGrid &shape, int power) const;
@@ -63,6 +68,8 @@ public:
 	RayHit raycast(Vec3 origin, Vec3 dir, float max_dist) const; // locks mtx for the whole march
 	float density(Vec3 p) const; // trilinear, 0..255, locks mtx
 	Voxel get(int x, int y, int z) const; // missing chunk or outside bounds = air, locked against fill_chunk
+	// Copy one chunk's voxels out, index x + 16 * (y + 16 * z): one shared lock, false if the chunk is missing.
+	bool copy_chunk(int cx, int cy, int cz, Voxel out[CHUNK * CHUNK * CHUNK]) const;
 
 private:
 	struct Chunk; // defined in voxel_volume.cpp

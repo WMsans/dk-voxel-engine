@@ -11,8 +11,10 @@
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/classes/ref.hpp>
 #include <godot_cpp/classes/ref_counted.hpp>
+#include <godot_cpp/variant/color.hpp>
 
 #include <memory>
+#include <vector>
 
 using namespace godot;
 
@@ -31,15 +33,30 @@ public:
 	float volume = 0; // m^3
 	Dictionary materials; // material id -> m^3, the shape of an edit's `removed`
 	Ref<ArrayMesh> mesh;
+	// Chemical state of the whole piece, updated from each snapshot; absolute, like a body's.
+	float temperature = 0.0f, wetness = 0.0f, charge = 0.0f, fire_strength = 0.0f, burn = 0.0f;
+	bool burning = false;
 
 	Ref<ArrayMesh> get_mesh() const { return mesh; }
 	Vector3 get_center() const { return center; }
 	float get_volume() const { return volume; }
 	Dictionary get_materials() const { return materials; }
+	float get_temperature() const { return temperature; }
+	float get_wetness() const { return wetness; }
+	float get_charge() const { return charge; }
+	bool is_burning() const { return burning; }
+	Color get_chem_color() const;
 };
 
 class VoxelWorld : public Node3D {
 	GDCLASS(VoxelWorld, Node3D)
+
+	struct FragmentTrack {
+		ObjectID node;
+		Ref<VoxelFragment> fragment;
+		int body = 0;
+	};
+	std::vector<FragmentTrack> tracks;
 
 	std::unique_ptr<dkv::WorldState> st;
 
@@ -63,6 +80,18 @@ class VoxelWorld : public Node3D {
 
 	Dictionary do_edit(dkv::Shape s, dkv::Mode m, const Transform3D &xf, Vector3 half, int mat, int power, float strength, bool sharp, const dkv::SdfGrid *grid = nullptr);
 	Dictionary do_grid(const dkv::SdfGrid &g, dkv::Mode m, int mat, int power); // an edit shaped by a volume-space grid
+
+	// Chemistry once a frame: pushes the viewers' zones, takes the last snapshot and gathers its transitions
+	// every CHEM_APPLY_SECONDS, then drains that batch a bounded slice per frame so no frame pays it all. The
+	// snapshot's texels become the terrain shader's one 3D cube, uploaded only when the generation or the
+	// content changed.
+	void chem_process(double delta);
+	void update_chemistry_texture();
+	void apply_chem_changes();
+	void drain_chem_remesh();
+	// Follows each tracked fragment's body to its node and applies the snapshot to it; a freed node is dropped
+	// quietly. Emits fragment_burned_out once for a body the sim reports burned out.
+	void process_fragments();
 
 protected:
 	static void _bind_methods();
@@ -98,13 +127,40 @@ public:
 	Ref<VoxelFragment> tear_sphere(Vector3 center, float radius, int power);
 	// Builds the fragment back into the terrain, its centre of mass at xf.origin, turned by xf.basis.
 	Dictionary merge_fragment(const Ref<VoxelFragment> &fragment, const Transform3D &xf);
+	// Ties a fragment's chemistry to a body's node from now on: the body follows the node every frame and its
+	// state comes back on the fragment. Tracking the same fragment again replaces the old body.
+	void track_fragment(const Ref<VoxelFragment> &fragment, Node3D *node);
+	void untrack_fragment(const Ref<VoxelFragment> &fragment);
+	// True while the world follows the fragment's body (for a game's own bookkeeping and for tests).
+	bool is_fragment_tracked(const Ref<VoxelFragment> &fragment) const;
 	// The terrain material with its texture projection in object space, for meshes of fragments on moving
-	// bodies. Follows the material set. A material that is not a ShaderMaterial is returned as it is.
+	// bodies. A copy whose shader variant declares the instance uniform. Follows the material set; a material
+	// that is not a ShaderMaterial is returned as it is.
 	Ref<Material> get_fragment_material();
 
 	// Marches the voxel field itself, so it works before (and beyond where) collision exists.
 	Dictionary raycast(Vector3 origin, Vector3 dir, float max_dist);
 	float get_density(Vector3 p);
+
+	// Chemistry. An element pulls the fields of every solid cell its shape covers towards `values` (field name ->
+	// target: temperature, wetness, charge, fire_strength, burn), for `lifetime` seconds at `rate` per second. The
+	// id comes back at once; an unknown field name is reported and ignored. A lifetime <= 0 returns -1.
+	int add_element_sphere(Vector3 center, float radius, const Dictionary &values, float lifetime, float rate = 4.0);
+	int add_element_box(const Transform3D &xf, Vector3 half, const Dictionary &values, float lifetime, float rate = 4.0);
+	void move_element(int id, const Transform3D &xf);
+	void remove_element(int id);
+	// The fields at a point: {temperature (absolute), wetness, charge, fire_strength, burning}. Decoded from the
+	// last snapshot's cube; outside it the point is at rest. fire_strength is the strength while burning: a
+	// non-burning cell that merely holds an offer reads 0, because the cube does not carry a separate offer.
+	Dictionary get_chemistry(Vector3 pos);
+	// Burning cell centres inside `aabb` (global), for a game's flames and smoke.
+	PackedVector3Array get_burning_points(const AABB &aabb, int max_points = 256);
+	// The one RGBA8 chemistry cube the terrain shader samples, for tests. Null until a tick has a viewer's zone.
+	Ref<Texture3D> get_chemistry_texture() const { return st->chem_texture; }
+	// Test hook: the most transitions any one frame has applied since the world was made.
+	int get_chem_max_batch() const { return st->chem_max_batch; }
+	// Test hook: the most chemistry chunk remeshes any one frame has queued since the world was made.
+	int get_chem_max_remesh() const { return st->chem_max_remesh; }
 	// True when every chunk under `aabb` (global) is loaded and meshed at its wanted LOD, and, with
 	// `need_collision`, has a body unless it has no surface.
 	bool is_area_ready(const AABB &aabb, bool need_collision = true);
@@ -133,6 +189,15 @@ public:
 	Ref<VoxelMaterialSet> get_material_set() const { return st->material_set; }
 	void set_cell_size(float v) { st->cell_size = v; }
 	float get_cell_size() const { return st->cell_size; }
+	void set_chemistry_enabled(bool v) { st->chemistry_enabled = v; }
+	bool get_chemistry_enabled() const { return st->chemistry_enabled; }
+	// The world's resting temperature, the chemistry tick rate (Hz) and how many cells a charge front moves per tick.
+	void set_ambient_temperature(float v);
+	float get_ambient_temperature() const;
+	void set_chemistry_rate(float v);
+	float get_chemistry_rate() const;
+	void set_charge_speed(float v);
+	float get_charge_speed() const;
 	void set_bounds_size(const Vector3i &v) { st->bounds_size = v; }
 	Vector3i get_bounds_size() const { return st->bounds_size; }
 	void set_threads(int v) { st->threads = v; }

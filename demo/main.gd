@@ -15,6 +15,9 @@ const LEVEL_PATH := "res://demo/levels/mini_level.dkvl"
 const GOLD := 5
 const BARK := 17
 const LEAVES := 18
+const WOOD := 19
+const ICE := 20
+const SCORCHED := 21
 ## The trees of the anime-tree-rendering project (made in its blender/*.blend), voxelized when planted.
 const TREES: Array[PackedScene] = [
 	preload("res://demo/trees/tree_a.glb"), preload("res://demo/trees/tree_b.glb"), preload("res://demo/trees/tree_c.glb"),
@@ -22,6 +25,8 @@ const TREES: Array[PackedScene] = [
 ]
 const TREE_SCALE := 1.6 # at 0.5 m cells the thinnest branches need it to survive voxelizing
 const LEVEL_TREE := Vector3(-7.0, 0, -6.0) # from the level's spawn
+const GROVE := Vector3(-14.0, 0, 10.0) # the procedural grove's centre, from the spawn
+const GROVE_RADIUS := 11.0 # the five trees sit on a ring this far from the centre
 
 @onready var world: VoxelWorld = $World
 @onready var player: FlyWalkController = $Player
@@ -101,9 +106,10 @@ func _spawn(token: int) -> void:
 	player.velocity = Vector3.ZERO
 	if profile == "procedural":
 		_build_ruins(at + Vector3(14.0, 0, -6.0))
+		_build_hut(at + Vector3(23.0, 0, 2.0))
 		for i in 5: # a grove, one of each tree
 			var a := TAU * i / 5
-			_plant_tree(TREES[i], at + Vector3(-14.0, 0, 10.0) + Vector3(cos(a), 0, sin(a)) * 11.0, a * 2.3)
+			_plant_tree(TREES[i], at + GROVE + Vector3(cos(a), 0, sin(a)) * GROVE_RADIUS, a * 2.3)
 	elif profile == "level":
 		_plant_tree(TREES[0], at + LEVEL_TREE)
 	await VoxelUtil.wait_ready(world, AABB(player.position + Vector3(-8, -2, -8), Vector3(16, 12, 16)), true) # under the player
@@ -134,6 +140,20 @@ func _build_ruins(at: Vector3) -> void:
 	world.expose_inner_material = true
 
 
+## A 4 x 3 x 4 m wooden hut next to the ruins: walls, roof, doorway, a scorched fire pit and an ice puddle.
+func _build_hut(at: Vector3) -> void:
+	world.expose_inner_material = false
+	var base := Transform3D(Basis(Vector3.UP, -0.3), VoxelUtil.ground(world, at) + Vector3.UP * 1.5)
+	world.build_box(base, Vector3(2.0, 1.5, 2.0), WOOD)
+	world.dig_box(base, Vector3(1.7, 1.35, 1.7), 0) # walls 0.3 m, floor and roof 0.15 m
+	world.dig_box(base.translated_local(Vector3(0, -0.5, 2.0)), Vector3(0.6, 1.0, 0.5), 0) # doorway, 1.2 x 2 m
+	world.dig_box(base.translated_local(Vector3(1.0, -1.3, -1.0)), Vector3(0.5, 0.25, 0.5), 0) # fire pit in the floor
+	world.build_box(base.translated_local(Vector3(1.0, -1.45, -1.0)), Vector3(0.45, 0.15, 0.45), SCORCHED)
+	var pond := VoxelUtil.ground(world, at + Vector3(5.0, 0, 4.0))
+	world.build_box(Transform3D(Basis(Vector3.UP, 0.3), pond + Vector3.UP * 0.1), Vector3(1.5, 0.25, 1.0), ICE)
+	world.expose_inner_material = true
+
+
 func _unhandled_input(e: InputEvent) -> void:
 	if e is InputEventKey and e.pressed and not e.echo:
 		match e.keycode:
@@ -146,7 +166,7 @@ func _unhandled_input(e: InputEvent) -> void:
 func _process(_dt: float) -> void:
 	if hud.visible:
 		var mat: VoxelMaterialDef = world.material_set.materials[tools.build_mat]
-		var controls := "HOLDING: LMB throw  RMB fuse into surface  G drop" if grab.is_holding() else "LMB dig  RMB build  G tear off  Q smooth  E block  F bomb  wheel size  1-5 material"
+		var controls := "HOLDING: LMB throw  RMB fuse into surface  G drop" if grab.is_holding() else "LMB dig  RMB build  G tear off  Q smooth  E block  F bomb  wheel size  1-6 material  7 fire  8 frost  9 splash  0 lightning"
 		hud.info = "brush %.1f m   build: %s   gold: %.1f m³%s\n%s  V fly  R new world  P profile: %s" % [
 			tools.brush, mat.name, gold, "   [FLY]" if player.fly else "", controls, profile]
 	if shot_path != "" and player.active and world.get_stats().pending == 0 and Engine.get_process_frames() > 60:
@@ -172,8 +192,10 @@ func _beauty_shot() -> void:
 		for i in 4:
 			world.dig_sphere(crater + Vector3(i * 2.5, -1.0 - i * 2.2, 0), 5.0, 2)
 		var grove := VoxelUtil.ground(world, Vector3(-14.0, 0, 10.0))
+		var hut := VoxelUtil.ground(world, Vector3(23.0, 0, 2.0))
 		views = [
 			[tower + Vector3(-20, 14, 30), tower + Vector3(-6, 3, 2)],
+			[hut + Vector3(-9, 5, 11), hut + Vector3(0, 1.5, 0)],
 			[grove + Vector3(26, 12, 22), grove + Vector3(0, 8, 0)],
 			[Vector3(-70.0, 60.0, 85.0), Vector3(0, 20, 0)],
 			[crater + Vector3(-9, 5, 7), crater + Vector3(4, -5, 0)],

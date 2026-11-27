@@ -7,12 +7,14 @@ extends SceneTree
 ##   no_post  without the CelEffect pass
 ##   minimal  no_post, and also without SSAO, SSIL, glow and sun shadows (each only if the scene enables it)
 ## then flies an orbit around the spawn (streaming while rendering), then plays: walks while digging and
-## bombing, and sprints in fly mode (see play()). VSync is off and max_fps is 0.
+## bombing, lights the grove and circles a 6 m ring in it while it burns, and sprints in fly mode (see play()).
+## VSync is off and max_fps is 0.
 ## GPU and render-CPU times come from the RenderingServer's viewport measurements.
 ## Writes benchmarks/results/render_<time>.json.
 
 const Lib := preload("res://benchmarks/bench_lib.gd")
 const MAIN := preload("res://demo/main.tscn")
+const FIRE_RING := 6.0 # the procedural fire phase's walk radius around the grove: 7 m/s at 7/6 rad/s
 
 var lib: Lib
 var frames_per := 300
@@ -97,7 +99,8 @@ func run_profile(profile: String) -> void:
 
 ## Play: what a player does, under the full settings. Walks (real input actions, physics body) while digging
 ## at the tools' own rate and throwing a bomb every 1.5 s, so remeshing, collision rebuilds, debris and bombs
-## all land in the measured frames; then sprints in fly mode (streaming at ~28 m/s).
+## all land in the measured frames; then lights the grove with the fire tool's element and circles a 6 m ring
+## in it while it burns; then sprints in fly mode (streaming at ~28 m/s).
 func play(main: Node, profile: String) -> void:
 	var player: FlyWalkController = main.player
 	var cam: Camera3D = player.cam
@@ -109,12 +112,21 @@ func play(main: Node, profile: String) -> void:
 	cam.rotation = Vector3(-0.45, 0, 0) # looking at the ground a few metres ahead
 	await create_timer(0.5).timeout
 	await lib.await_idle(world, 30000.0, 10)
-	for phase in ["walk+dig", "fly"]:
+	for phase in ["walk+dig", "fire", "fly"]:
 		var fly: bool = phase == "fly"
+		var fire: bool = phase == "fire"
+		if fire:
+			await light_grove(main, profile)
 		player.fly = fly
-		cam.rotation.x = -0.1 if fly else -0.45
-		Input.action_press(&"ui_up")
+		cam.rotation.x = -0.12 if fire else (-0.1 if fly else -0.45)
+		var glide: bool = fire and profile == "procedural"
+		if not glide:
+			Input.action_press(&"ui_up")
 		var times := PackedFloat64Array()
+		var ring: Vector3 = main.spawn_position() + main.GROVE # the procedural fire walk's ring centre
+		var ring_a := atan2(player.global_position.z - ring.z, player.global_position.x - ring.x)
+		var orbit_min := 0.0
+		var orbit_max := 0.0
 		var t_end := Lib.now_ms() + 10000.0
 		var next_dig := 0.0
 		var next_bomb := 500.0
@@ -122,16 +134,28 @@ func play(main: Node, profile: String) -> void:
 		var last := start
 		while Lib.now_ms() < t_end:
 			var now := Lib.now_ms() - start
-			player.rotate_y((0.35 if profile == "level" else 0.08) * (Lib.now_ms() - last) / 1000.0) # level: circle inside the bounds
-			if not fly and now >= next_dig: # the tools' LMB path, at their 0.07 s cooldown
+			if not fire:
+				player.rotate_y((0.35 if profile == "level" else 0.08) * (Lib.now_ms() - last) / 1000.0) # level: circle inside the bounds
+			elif glide: # 7 m/s on the 6 m ring: stay in the grove's chemistry zone for the whole walk
+				# The ring crosses a 10 m terrain step, which a physics walk cannot follow (it falls off and is
+				# blocked outside), so the body is glided along the ring on the ground, as the orbit phase does.
+				var a: float = ring_a - 7.0 / 6.0 * now / 1000.0 # decreasing angle: the fixed tangent's direction
+				player.global_position = VoxelUtil.ground(world, ring + Vector3(cos(a), 0, sin(a)) * FIRE_RING) + Vector3.UP * 2.0
+				player.velocity = Vector3.ZERO
+				player.rotation.y = atan2(-sin(a), cos(a)) # facing along the ring
+			if not fly and not fire and now >= next_dig: # the tools' LMB path, at their 0.07 s cooldown
 				next_dig = now + 70.0
 				var hit := world.raycast(cam.global_position, -cam.global_basis.z, tools.reach)
 				if not hit.is_empty():
 					tools.dug.emit(world.dig_sphere(hit.position - hit.normal * tools.brush * 0.3, tools.brush, tools.dig_power), hit.position, 4.0, tools.brush)
-			if not fly and now >= next_bomb:
+			if not fly and not fire and now >= next_bomb:
 				next_bomb = now + 1500.0
 				tools.throw_bomb()
 			await process_frame
+			if glide:
+				var d := Vector2(player.global_position.x - ring.x, player.global_position.z - ring.z).length()
+				orbit_min = d if orbit_min == 0.0 else minf(orbit_min, d)
+				orbit_max = maxf(orbit_max, d)
 			var t := Lib.now_ms()
 			times.append(t - last)
 			last = t
@@ -141,10 +165,72 @@ func play(main: Node, profile: String) -> void:
 			if f > 1000.0 / 60.0:
 				over += 1
 		var s := world.get_stats()
-		lib.record("%s play %s" % [profile, phase], {"frames": times.size(), "fps_avg": 1000.0 / Lib.mean(times),
+		var row := {"frames": times.size(), "fps_avg": 1000.0 / Lib.mean(times),
 				"frame_p50_ms": Lib.percentile(times, 50), "frame_p99_ms": Lib.percentile(times, 99),
 				"frame_max_ms": Lib.percentile(times, 100), "frames_over_16.7ms": over, "triangles": s.triangles, "bodies": s.bodies,
-				"render_scale": root.scaling_3d_scale})
+				"render_scale": root.scaling_3d_scale}
+		if glide:
+			row["orbit_min_m"] = snappedf(orbit_min, 0.01)
+			row["orbit_max_m"] = snappedf(orbit_max, 0.01)
+			# The row claims a 6 m ring around the grove for the whole 10 s. The glide sets the position on the
+			# ring, so the only expected drift is the body being pushed by collisions (0.14 m in the recorded
+			# run); 0.5 m leaves room for that and still fails a walk that drifts off the ring (the old tangent
+			# sign swept 5.12-8.83 m, well inside a 3 m band).
+			if absf(orbit_max - FIRE_RING) > 0.5 or absf(orbit_min - FIRE_RING) > 0.5:
+				push_error("bench_render: the fire walk left its 6 m ring, %.2f-%.2f m from the grove centre" % [orbit_min, orbit_max])
+				quit(1)
+				return
+			# Only the end state is known, so the fire burning out inside the measured frames is recorded, not
+			# asserted.
+			row["burning_at_end"] = world.get_burning_points(AABB(ring - Vector3(30, 30, 30), Vector3(60, 60, 60))).size()
+		lib.record("%s play %s" % [profile, phase], row)
+
+
+## Puts the player inside the grove, facing along its ring, then lights the procedural profile's five trees
+## and the grass at their feet (or the level's planted tree) with the fire tool's element. Play's 10 s glide
+## follows at once, so the fire is lit, spreads and burns out inside the measured frames.
+func light_grove(main: Node, profile: String) -> void:
+	var world: VoxelWorld = main.world
+	var player: FlyWalkController = main.player
+	await lib.await_idle(world, 30000.0, 10) # the dig phase's remeshes do not belong to this phase's frames
+	var spawn: Vector3 = main.spawn_position()
+	var centre: Vector3
+	var trees: Array[Vector3] = []
+	var dir: Vector3
+	if profile == "level":
+		centre = spawn + main.LEVEL_TREE
+		trees.append(centre)
+		var from := spawn
+		dir = centre - from
+		player.global_position = VoxelUtil.ground(world, from) + Vector3.UP * 2.0
+	else:
+		centre = spawn + main.GROVE
+		for i in 5:
+			var a := TAU * i / 5
+			trees.append(centre + Vector3(cos(a), 0, sin(a)) * main.GROVE_RADIUS)
+		# On the ring, the fire phase circles the grove instead of leaving its 20 m chemistry zone: play() glides
+		# along the same 6 m ring, toward decreasing angle, i.e. along this tangent (UP x radial).
+		var from := centre + (spawn - centre).normalized() * FIRE_RING
+		dir = Vector3.UP.cross((from - centre).normalized())
+		player.global_position = VoxelUtil.ground(world, from) + Vector3.UP * 2.0
+	player.velocity = Vector3.ZERO
+	player.rotation = Vector3(0, atan2(-dir.x, -dir.z), 0)
+	await create_timer(0.5).timeout
+	await lib.await_idle(world, 30000.0, 10) # the grove is meshed before it burns, so its remeshes are the fire's
+	for at in trees: # light it last, so the whole burn lands inside the measured frames
+		world.add_element_sphere(VoxelUtil.ground(world, at) + Vector3.UP * 0.6, 0.6,
+				{temperature = 600.0, fire_strength = 1.0}, 3.0)
+	# Guard against a moved grove: if this placement no longer lands in the demo's trees, the phase would
+	# measure an empty walk and call it a good frame time.
+	var lit := false
+	for i in 120:
+		await process_frame
+		if not world.get_burning_points(AABB(centre - Vector3(30, 30, 30), Vector3(60, 60, 60)), 1).is_empty():
+			lit = true
+			break
+	if not lit:
+		push_error("bench_render: the fire phase lit no cell near %s (profile %s)" % [centre, profile])
+		quit(1)
 
 
 ## [camera position, look-at] pairs, the demo's own beauty-shot views.
@@ -155,8 +241,9 @@ func views(main: Node, profile: String) -> Array:
 		return [[c + Vector3(-45, 35, 55), c], [spawn + Vector3(0, 4, 6), c + Vector3(0, 2, 0)],
 				[spawn + main.LEVEL_TREE + Vector3(6, 6, 22), spawn + main.LEVEL_TREE + Vector3(0, 7, 0)]]
 	var world: VoxelWorld = main.world
+	var spawn: Vector3 = main.spawn_position()
 	var tower := world.raycast(Vector3(14, 400, -6), Vector3.DOWN, 600.0).get("position", Vector3(14, 20, -6)) as Vector3
-	var grove := world.raycast(Vector3(-14, 400, 10), Vector3.DOWN, 600.0).get("position", Vector3(-14, 20, 10)) as Vector3
+	var grove := world.raycast(spawn + main.GROVE + Vector3.UP * 400, Vector3.DOWN, 600.0).get("position", spawn + main.GROVE + Vector3.UP * 20) as Vector3
 	return [[tower + Vector3(-20, 14, 30), tower + Vector3(-6, 3, 2)], [grove + Vector3(26, 12, 22), grove + Vector3(0, 8, 0)],
 			[Vector3(-70.0, 60.0, 85.0), Vector3(0, 20, 0)]]
 

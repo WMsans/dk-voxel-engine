@@ -18,6 +18,18 @@ uniform float normal_strength = 1.0;
 uniform float rim = 0.35;
 // For a VoxelFragment on a moving body: project in the mesh's own space, so the texture stays on it.
 uniform bool object_space = false;
+// The chemistry snapshot: one RGBA8 cube around the nearest viewer. R = temperature -64..956 C, G = wetness,
+// B = fire (0 = not burning), A = charge. The origin/size are world space; outside the cube every cell is at rest.
+uniform sampler3D chem_tex : filter_linear;
+uniform vec3 chem_origin;
+uniform float chem_size;
+// A fragment on a moving body carries its whole-body state here (VoxelFragment.get_chem_color()) instead.
+// Only the fragment variant declares it: an instance uniform costs instance data on every instance of the
+// material, and the chunk material is shared by tens of thousands of far-view instances. get_fragment_material()
+// makes that variant by prepending #define VOXEL_FRAGMENT to the shader's code.
+#ifdef VOXEL_FRAGMENT
+instance uniform vec4 chem_instance;
+#endif
 
 varying vec3 vpos;
 varying vec3 vnrm;
@@ -115,4 +127,27 @@ void fragment() {
 #ifdef VOXEL_FRAGMENT_HOOK
 	VOXEL_FRAGMENT_HOOK
 #endif
+
+	// Chemistry look. The cube's texels are the pinned RGBA8 encoding; a fragment's chem_instance is a Color in
+	// that same encoding. Outside the cube (or with no cube) the texel is zero, which is rest for every look.
+	vec4 chem = vec4(0.0);
+	if (object_space) {
+#ifdef VOXEL_FRAGMENT
+		chem = chem_instance;
+#endif
+	} else if (chem_size > 0.0) {
+		vec3 uvw = (vpos - chem_origin) / chem_size;
+		if (all(greaterThanEqual(uvw, vec3(0.0))) && all(lessThan(uvw, vec3(1.0)))) chem = texture(chem_tex, uvw);
+	}
+	float wet = chem.g;
+	ALBEDO *= 1.0 - 0.35 * wet;
+	ROUGHNESS = clamp(ROUGHNESS * (1.0 - 0.6 * wet), 0.0, 1.0);
+	float temp = chem.r * 1020.0 - 64.0; // the R byte back to degrees C
+	float heat = smoothstep(300.0, 900.0, temp);
+	vec3 ember = mix(vec3(1.0, 0.12, 0.02), vec3(1.0, 0.5, 0.08), clamp((temp - 300.0) / 600.0, 0.0, 1.0));
+	float flicker = 0.8 + 0.2 * sin(TIME * 17.0 + dot(vpos, vec3(5.1, 7.3, 11.7)));
+	EMISSION += ember * heat * (0.5 + 1.5 * heat);
+	EMISSION += vec3(1.0, 0.32, 0.04) * chem.b * flicker * 1.6;
+	float charge_rim = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
+	EMISSION += vec3(0.65, 0.85, 1.0) * chem.a * (0.6 + 0.4 * flicker) * charge_rim * 2.0;
 }

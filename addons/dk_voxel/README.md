@@ -153,6 +153,128 @@ them first. The file header holds the format version, `cell_size` and the genera
 mismatch is rejected with an error (the chunk falls back to the generator). Seed and other generator
 settings are not checked: give each world or seed its own directory. `reset()` never deletes files.
 
+## Chemistry
+
+A chemistry layer beside physics: Jolt moves things, chemistry changes their state. Voxels heat up, get wet,
+carry charge, catch fire, burn out, melt and freeze, and when a state crosses a material's threshold the
+terrain changes through the normal edit path, so the result remeshes, collides, saves and fires
+`terrain_edited` (`"chemistry": true`) like any dig. It follows Breath of the Wild's three rules: elements
+change materials, elements change each other, materials never change each other directly.
+
+Where it runs: only solid voxels inside a `VoxelViewer`'s `chemistry_distance` (default 20 m), on a worker
+thread at `chemistry_rate` (default 10 Hz, clamped to 60). Per-cell state is a float deviation from rest for each field, so
+a world with nothing going on stores nothing and costs nothing. The main thread never waits on a tick: it
+posts elements, takes the previous tick's snapshot, gathers the snapshot's transitions every 0.25 s and
+applies that batch a bounded slice per frame (one `terrain_edited` per batch). Its chunk version bumps are
+queued too: at most 8 chunks a frame, and a burning chunk waits 0.5 s between chemistry remeshes, so the
+batch's remesh and collision rebuild do not land together. The shader's state cube uploads at 2 Hz (and at
+once on a new cube); `get_chemistry` still reads the latest 10 Hz snapshot. Moving away pauses a fire in
+place and coming back resumes it; an unloaded chunk drops its state, the burned terrain stays. Only the
+terrain edits persist.
+
+v1 fields and rules live in `addons/dk_voxel/src/core/chemistry/rules/`: **temperature** (conducts by
+`thermal_conductivity` and `heat_capacity`, relaxes to rest), **wetness** (dries, faster when hot; hot cells
+spend heat drying first), **burn** and **fire_strength** (a burning cell radiates heat to its neighbours and
+passes on its fire strength; fire climbs, and the strength budget is what stops a grass fire on its own),
+**charge** (a fast wavefront through conductive or wet cells, heating them by resistivity) and **phase**
+(melt and freeze thresholds). Materials that name no chemistry (every default) behave exactly as before.
+
+The chemistry properties are on each `VoxelMaterialDef`, in the Chemistry inspector group. Thresholds start
+off and switch on when set:
+
+- `heat_capacity` (default 1), `thermal_conductivity` (0), `electrical_resistivity` (-1 = insulator).
+- `rest_temperature` (unset = the world's `ambient_temperature`; put it below 0 and ice sits in a warm world).
+- `ignition_temperature` (unset = never burns), `burn_duration` (s), `burn_temperature`, `fire_spread`
+  (0..1, the share passed to the next cell: wood ≈ 1, grass a little less), `burnt_material` (-1 = removed).
+- `melt_temperature` + `melted_material`, `freeze_temperature` + `frozen_material` (a target of -1 removes).
+
+### Elements
+
+An element is a short-lived shape that pulls every solid cell it covers towards its values (field name ->
+target) at `rate` per second: the game's fire arrow, rain, frost or lightning. The id comes back at once.
+
+```gdscript
+var fire := world.add_element_sphere(hit, 0.6, {temperature = 600.0, fire_strength = 1.0}, 3.0)
+world.add_element_box(xf, Vector3(20, 1, 20), {wetness = 1.0}, 5.0)   # rain over an area
+world.add_element_sphere(hit, 1.5, {charge = 1.0}, 0.2)              # a lightning strike
+world.move_element(fire, new_xf)
+world.remove_element(fire)
+```
+
+`get_chemistry(pos)` returns the fields at a point (`temperature` absolute, `wetness`, `charge`,
+`fire_strength`, `burning`), for gameplay such as damage near fire or a charged-metal puzzle.
+`fire_strength` is the strength while burning; a non-burning cell that holds an offer reads 0.
+`get_burning_points(aabb, max_points = 256)` is a sparse sample of burning cell centres for flames and
+smoke, as `demo/voxel_flames.gd` uses it. `chemistry_enabled` turns the layer off; `ambient_temperature`,
+`chemistry_rate` and `charge_speed` tune the world, and `VoxelViewer.chemistry_distance` its reach.
+
+### Fragments
+
+A torn piece takes part as one chemical body, not per voxel. `track_fragment(fragment, node)` follows the
+body that carries it and writes the piece's state back on the fragment; the game frees the body when
+`fragment_burned_out` fires. Its properties are those of its dominant material by volume. While tracked it
+exchanges with the terrain as a sphere at its centre: hot or burning it lights the grass it lands on, and
+dropped into a fire it heats up. `merge_fragment` writes the fragment's state into the cells it builds, so
+a burning chunk fused into a wall keeps burning there; call `untrack_fragment` first. A torn burning piece
+gets a whole `burn_duration`, not the mean remaining burn time of the cells it came from: the snapshot
+carries fire strength, not each cell's remaining burn.
+
+```gdscript
+world.track_fragment(chunk, body)
+body.position = chunk.get_center()
+mesh.material_override = world.get_fragment_material()
+mesh.set_instance_shader_parameter(&"chem_instance", chunk.get_chem_color())
+# later: world.merge_fragment(chunk, body.global_transform) after world.untrack_fragment(chunk)
+```
+
+`demo/voxel_grab.gd` is the working loop; `demo/voxel_tools.gd` keys 7/8/9/0 are fire, frost, splash and
+lightning, and `demo/materials.tres` has the demo's chemistry values.
+
+### Adding a state
+
+A state and its rules are one C++ file in `src/core/chemistry/rules/`, named with a numeric prefix. The
+build globs that folder, scans each file for the two macros and generates `build/gen/chem_registry.gen.{h,cpp}`,
+so no shared registry is edited. Rules run in file-name order (rename a file to reorder them); fields are
+indexed in the same order, by appearance within a file.
+
+```cpp
+// src/core/chemistry/rules/60_wind.cpp
+#include "chem_registry.gen.h"
+#include "core/chemistry/chem.h"
+#include "core/chemistry/sim.h"
+
+using namespace dkv::chem;
+
+DKV_CHEM_FIELD(wind, 0.2f, 0.01f, nullptr, nullptr); // relax/s, epsilon, rest fn, conductance fn
+
+DKV_CHEM_RULE(wind) {
+	sim.each_active([&](Sim::Cell &c) {
+		if (c.v[F_wind] > 1.0f) c.v[F_wind] = 1.0f; // read deviations c.v[F_*], write through sim
+	});
+}
+```
+
+A rule sees only active cells inside a viewer's zone and writes through `sim` (`sim.activate`, `sim.set_absolute`,
+`sim.transition`); `chem.h` defines `MaterialProps` and `FieldDef`, `sim.h` the cell API. The field's name is
+what an element's `values` dictionary takes, so `world.add_element_sphere(p, 2.0, {wind = 1.0}, 5.0)` works
+with no API change. A state that needs per-material data also adds that property to `VoxelMaterialDef` (the
+single place a material is described), to `chem::MaterialProps` and to `apply_chem_props` (which copies one
+to the other); the demo's values are examples.
+
+### BotW evidence
+
+From the decompilation (`zeldaret/botw`, `src/KingSystem/Chemical/chmSystemConfig.h`) and the GDC 2017 talk:
+
+| BotW | Here |
+|---|---|
+| Three rules: elements change materials, elements change each other, materials never change each other directly. | Same. Materials act only through elements/heat; a material transition is the final edit. |
+| Material table: `heat_capacity`, `thermal_conductivity`, `electrical_resistivity`, `electrical_capacitance`, `fire_proof_level`, `ignition_point`, `burn_speed`, `wetting_amount`. | `heat_capacity`, `thermal_conductivity`, `electrical_resistivity`, `ignition_temperature`, `burn_duration`/`burn_temperature`, `fire_spread`, plus melt/freeze targets on `VoxelMaterialDef`. No capacitance, fire-proof level or per-material wetting rate. |
+| Response elements (`burn_res_element_name`, `water_res_element_name`, …): a burning material emits an element that affects neighbours. | A burning cell radiates heat into neighbours and passes on `fire_strength`; no element entity is spawned. |
+| Element table: `temperature`, `wetting_rate`, `electric_charge`, `wind_speed`, `fire_level`, `moisture`, `life_frames`; short-lived things in space. | `Element`: a sphere or box, a target per field, a rate and a lifetime. No wind. |
+| World rates: `evaporation_speed_rate`, `heat_transfer_speed_rate`, `burn_speed_rate`, ice melt ratios. | `ambient_temperature`, `chemistry_rate`, `charge_speed` and each field's relax rate; `fire_spread` per material. |
+| Far-object path (`updateChemicalFarObj`): chemistry does not run at full rate everywhere. | Only inside `chemistry_distance`; far levels and unloaded chunks never step. |
+| Actor shapes name a material by `res_type_id`. | Voxels already carry a material id; a fragment uses its dominant material. |
+
 ## Hand-made levels from Blender
 
 Built the way Donkey Kong Bananza builds its stages: artist meshes are voxelized offline into
@@ -189,10 +311,14 @@ replaces it).
 2. Pull the addon's source list into your `SConstruct`, after godot-cpp has set up `env`:
 
    ```python
-   dk_sources, dk_include = SConscript("addons/dk_voxel/SConscript", {"env": env})
+   dk_sources, dk_include, chem_sources = SConscript("addons/dk_voxel/SConscript", {"env": env})
    env.Append(CPPPATH=[dk_include])
-   env.SharedLibrary("bin/mygame", source=dk_sources + env.Glob("src/*.cpp"))
+   chem_nodes = [File("addons/dk_voxel/" + s) for s in chem_sources]
+   env.SharedLibrary("bin/mygame", source=dk_sources + chem_nodes + env.Glob("src/*.cpp"))
    ```
+
+   `chem_sources` are paths relative to `addons/dk_voxel/`, not SCons nodes, so map them onto the
+   addon's directory as above before passing them to `SharedLibrary`.
 
    `dk_sources` are the addon's library `.cpp` files (`selftest.cpp` is a host-side test and is not in
    the list): they compile with your `env` and flags, and their objects land in

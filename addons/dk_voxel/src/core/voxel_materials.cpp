@@ -1,5 +1,6 @@
 // Material packing: VoxelMaterialDef/VoxelMaterialSet bindings, and the sampler arrays the shader samples.
 #include "voxel_materials.h"
+#include "voxel_chemistry.h"
 
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/rendering_server.hpp>
@@ -67,6 +68,7 @@ Ref<VoxelMaterialDef> dkv::material_def(const Ref<VoxelMaterialSet> &set, int id
 }
 
 void dkv::apply_material_rules(WorldState &st) {
+	apply_chem_props(st); // no volume needed: the chemistry props table is the set's own
 	if (!st.vol) return;
 	st.vol->expose_inner = st.expose_inner_material;
 	memset(st.vol->hardness, 0, sizeof(st.vol->hardness));
@@ -91,6 +93,9 @@ void dkv::apply_material_set(WorldState &st) {
 		rs->material_set_param(rid, name, v);
 		if (frag.is_valid()) rs->material_set_param(frag, name, v);
 	};
+	// The chemistry cube is owned by the world's snapshot, not by this resource; push its current binding here so
+	// a material set (or a fragment material made after) still samples it.
+	push_chemistry_params(st);
 
 	// Colours and parameters describe every slot and are cheap: always push them.
 	PackedColorArray ca, cb;
@@ -137,6 +142,47 @@ void dkv::apply_material_set(WorldState &st) {
 		if (st.material_arrays[k].is_valid()) push(uniforms[k], st.material_arrays[k]->get_rid());
 }
 
+void dkv::push_chemistry_params(WorldState &st) {
+	ShaderMaterial *sm = Object::cast_to<ShaderMaterial>(st.material.ptr());
+	if (!sm) return;
+	RenderingServer *rs = RenderingServer::get_singleton();
+	const RID rid = sm->get_rid();
+	const RID frag = st.fragment_material.is_valid() ? st.fragment_material->get_rid() : RID();
+	auto push = [&](const char *name, const Variant &v) {
+		rs->material_set_param(rid, name, v);
+		if (frag.is_valid()) rs->material_set_param(frag, name, v);
+	};
+	push("chem_size", st.chem_size);
+	if (st.chem_texture.is_valid() && st.chem_size > 0.0f) {
+		push("chem_tex", st.chem_texture->get_rid());
+		push("chem_origin", st.chem_origin);
+	}
+}
+
+void dkv::apply_chem_props(WorldState &st) {
+	if (!st.chem) return;
+	chem::MaterialProps table[256];
+	for (int i = 0; i < 256; i++) {
+		Ref<VoxelMaterialDef> d = material_def(st.material_set, i);
+		chem::MaterialProps &p = table[i];
+		p.heat_capacity = d->get_heat_capacity();
+		p.thermal_conductivity = d->get_thermal_conductivity();
+		const float r = d->get_electrical_resistivity();
+		p.electrical_resistivity = r < 0.0f ? INFINITY : r; // -1 in the inspector = an insulator
+		p.rest_temperature = d->get_rest_temperature_enabled() ? d->get_rest_temperature() : NAN;
+		p.ignition_temperature = d->get_ignition_temperature_enabled() ? d->get_ignition_temperature() : NAN;
+		p.burn_duration = d->get_burn_duration();
+		p.burn_temperature = d->get_burn_temperature();
+		p.fire_spread = d->get_fire_spread();
+		p.burnt_material = (int16_t)d->get_burnt_material();
+		p.melt_temperature = d->get_melt_temperature_enabled() ? d->get_melt_temperature() : NAN;
+		p.melted_material = (int16_t)d->get_melted_material();
+		p.freeze_temperature = d->get_freeze_temperature_enabled() ? d->get_freeze_temperature() : NAN;
+		p.frozen_material = (int16_t)d->get_frozen_material();
+	}
+	st.chem->set_material_props(table);
+}
+
 void VoxelMaterialDef::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_name", "v"), &VoxelMaterialDef::set_name);
 	ClassDB::bind_method(D_METHOD("get_name"), &VoxelMaterialDef::get_name);
@@ -177,6 +223,29 @@ void VoxelMaterialDef::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_ao_map", "v"), &VoxelMaterialDef::set_ao_map);
 	ClassDB::bind_method(D_METHOD("get_ao_map"), &VoxelMaterialDef::get_ao_map);
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "ao_map", PROPERTY_HINT_RESOURCE_TYPE, "Texture2D"), "set_ao_map", "get_ao_map");
+#define CHEM_PROP(type, name) \
+	ClassDB::bind_method(D_METHOD("set_chem_" #name, "v"), &VoxelMaterialDef::set_##name); \
+	ClassDB::bind_method(D_METHOD("get_chem_" #name), &VoxelMaterialDef::get_##name); \
+	ADD_PROPERTY(PropertyInfo(type, "chem_" #name), "set_chem_" #name, "get_chem_" #name);
+	ADD_GROUP("Chemistry", "chem_");
+	CHEM_PROP(Variant::FLOAT, heat_capacity)
+	CHEM_PROP(Variant::FLOAT, thermal_conductivity)
+	CHEM_PROP(Variant::FLOAT, electrical_resistivity)
+	CHEM_PROP(Variant::BOOL, rest_temperature_enabled)
+	CHEM_PROP(Variant::FLOAT, rest_temperature)
+	CHEM_PROP(Variant::BOOL, ignition_temperature_enabled)
+	CHEM_PROP(Variant::FLOAT, ignition_temperature)
+	CHEM_PROP(Variant::FLOAT, burn_duration)
+	CHEM_PROP(Variant::FLOAT, burn_temperature)
+	CHEM_PROP(Variant::FLOAT, fire_spread)
+	CHEM_PROP(Variant::INT, burnt_material)
+	CHEM_PROP(Variant::BOOL, melt_temperature_enabled)
+	CHEM_PROP(Variant::FLOAT, melt_temperature)
+	CHEM_PROP(Variant::INT, melted_material)
+	CHEM_PROP(Variant::BOOL, freeze_temperature_enabled)
+	CHEM_PROP(Variant::FLOAT, freeze_temperature)
+	CHEM_PROP(Variant::INT, frozen_material)
+#undef CHEM_PROP
 }
 
 void VoxelMaterialSet::set_materials(const TypedArray<VoxelMaterialDef> &p_materials) {

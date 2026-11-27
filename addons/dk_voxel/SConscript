@@ -2,9 +2,13 @@
 #
 # From a game's SConstruct, after godot-cpp has set up `env`:
 #
-#     dk_sources, dk_include = SConscript("addons/dk_voxel/SConscript", {"env": env})
+#     dk_sources, dk_include, chem_sources = SConscript("addons/dk_voxel/SConscript", {"env": env})
 #     env.Append(CPPPATH=[dk_include])
-#     env.SharedLibrary("bin/mygame", source=dk_sources + env.Glob("src/*.cpp"))
+#     chem_nodes = [File("addons/dk_voxel/" + s) for s in chem_sources]
+#     env.SharedLibrary("bin/mygame", source=dk_sources + chem_nodes + env.Glob("src/*.cpp"))
+#
+# `chem_sources` are plain paths relative to `addons/dk_voxel/`, not SCons nodes, so the game must
+# prefix them with the addon's path before handing them to SCons.
 #
 # `dk_sources` are the addon's .cpp files as SCons nodes in the addon's `build/obj` VariantDir: they
 # compile with the game's `env` and flags, but their objects land next to the addon, not in the game's
@@ -15,6 +19,8 @@
 # The SConscript also appends `-O3` to the caller's `env`, so every source built with that `env` is
 # affected, the game's own sources included. godot-cpp appends its `-O2`/`-O0` to `CCFLAGS`, which SCons
 # puts after `CXXFLAGS` on the command line, so the effective level is godot-cpp's, not this one.
+import sys
+
 Import("env")
 
 # The mesher is the hot path, so this appends -O3 even in a template_debug build. godot-cpp's own -O2/-O0
@@ -28,6 +34,17 @@ if not env.get("is_msvc", False):
 	env.Append(CXXFLAGS=["-ffp-contract=off"])
 
 here = Dir(".")
+
+# The registry is generated from the rule files at read time, so adding a rule is adding a file under
+# src/core/chemistry/rules/ and nothing else.
+rule_files = sorted(Glob("src/core/chemistry/rules/*.cpp"))
+sys.dont_write_bytecode = True
+sys.path.append(here.Dir("tools").abspath)
+from gen_chem_registry import generate
+
+generate([f.abspath for f in rule_files], here.Dir("build/gen").abspath)
+env.Append(CPPPATH=[here.Dir("build/gen")])
+
 src = here.Dir("src")
 obj = here.Dir("build/obj")
 env.VariantDir(obj, src, duplicate=0)
@@ -35,6 +52,7 @@ sources = [obj.File(name) for name in (
 	"core/register_types.cpp",
 	"core/sdf_grid.cpp",
 	"core/voxel_chunks.cpp",
+	"core/voxel_chemistry.cpp",
 	"core/voxel_far.cpp",
 	"core/voxel_materials.cpp",
 	"core/voxel_mesher.cpp",
@@ -47,4 +65,6 @@ sources = [obj.File(name) for name in (
 	"terrain/level_terrain.cpp",
 	"terrain/terrain_resources.cpp",
 )]
-Return("sources", "src")
+chem_sources = ["src/core/chemistry/sim.cpp"] + ["src/core/chemistry/rules/" + f.name for f in rule_files] + ["build/gen/chem_registry.gen.cpp"]
+sources += [obj.File(name[len("src/"):]) if name.startswith("src/core/") else here.File(name) for name in chem_sources]
+Return("sources", "src", "chem_sources")

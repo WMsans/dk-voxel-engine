@@ -35,10 +35,64 @@ class VoxelMaterialDef : public Resource {
 	Ref<Texture2D> normal; // null = flat
 	Ref<Texture2D> roughness_map; // null = 1.0, so the scalar `roughness` alone applies
 	Ref<Texture2D> ao_map; // null = 1.0, so the baked voxel AO alone applies
+	float heat_capacity = 1.0f;
+	float thermal_conductivity = 0.0f;
+	float electrical_resistivity = -1.0f;
+	float rest_temperature = 0.0f;
+	bool rest_temperature_enabled = false;
+	float ignition_temperature = 0.0f;
+	bool ignition_temperature_enabled = false;
+	float burn_duration = 0.0f;
+	float burn_temperature = 0.0f;
+	float fire_spread = 0.0f;
+	int burnt_material = -1;
+	float melt_temperature = 0.0f;
+	bool melt_temperature_enabled = false;
+	int melted_material = -1;
+	float freeze_temperature = 0.0f;
+	bool freeze_temperature_enabled = false;
+	int frozen_material = -1;
 
 public:
 	void set_name(const String &p_name) { name = p_name; emit_changed(); }
 	String get_name() const { return name; }
+	// Chemistry. Every default is inert, so a material set that names no chemistry behaves exactly as it did
+	// before chemistry. A threshold starts disabled: setting its value turns it on, `chem_*_enabled` turns it
+	// off again (the core reads a disabled threshold as NaN). electrical_resistivity -1 = an insulator (INF).
+	void set_heat_capacity(float v) { heat_capacity = v; emit_changed(); }
+	float get_heat_capacity() const { return heat_capacity; }
+	void set_thermal_conductivity(float v) { thermal_conductivity = v; emit_changed(); }
+	float get_thermal_conductivity() const { return thermal_conductivity; }
+	void set_electrical_resistivity(float v) { electrical_resistivity = v; emit_changed(); }
+	float get_electrical_resistivity() const { return electrical_resistivity; }
+	void set_rest_temperature(float v) { rest_temperature = v; rest_temperature_enabled = true; emit_changed(); }
+	float get_rest_temperature() const { return rest_temperature; }
+	void set_rest_temperature_enabled(bool v) { rest_temperature_enabled = v; emit_changed(); }
+	bool get_rest_temperature_enabled() const { return rest_temperature_enabled; }
+	void set_ignition_temperature(float v) { ignition_temperature = v; ignition_temperature_enabled = true; emit_changed(); }
+	float get_ignition_temperature() const { return ignition_temperature; }
+	void set_ignition_temperature_enabled(bool v) { ignition_temperature_enabled = v; emit_changed(); }
+	bool get_ignition_temperature_enabled() const { return ignition_temperature_enabled; }
+	void set_burn_duration(float v) { burn_duration = v; emit_changed(); }
+	float get_burn_duration() const { return burn_duration; }
+	void set_burn_temperature(float v) { burn_temperature = v; emit_changed(); }
+	float get_burn_temperature() const { return burn_temperature; }
+	void set_fire_spread(float v) { fire_spread = v; emit_changed(); }
+	float get_fire_spread() const { return fire_spread; }
+	void set_burnt_material(int v) { burnt_material = CLAMP(v, -1, 255); emit_changed(); }
+	int get_burnt_material() const { return burnt_material; }
+	void set_melt_temperature(float v) { melt_temperature = v; melt_temperature_enabled = true; emit_changed(); }
+	float get_melt_temperature() const { return melt_temperature; }
+	void set_melt_temperature_enabled(bool v) { melt_temperature_enabled = v; emit_changed(); }
+	bool get_melt_temperature_enabled() const { return melt_temperature_enabled; }
+	void set_melted_material(int v) { melted_material = CLAMP(v, -1, 255); emit_changed(); }
+	int get_melted_material() const { return melted_material; }
+	void set_freeze_temperature(float v) { freeze_temperature = v; freeze_temperature_enabled = true; emit_changed(); }
+	float get_freeze_temperature() const { return freeze_temperature; }
+	void set_freeze_temperature_enabled(bool v) { freeze_temperature_enabled = v; emit_changed(); }
+	bool get_freeze_temperature_enabled() const { return freeze_temperature_enabled; }
+	void set_frozen_material(int v) { frozen_material = CLAMP(v, -1, 255); emit_changed(); }
+	int get_frozen_material() const { return frozen_material; }
 	void set_color_a(const Color &p_color) { color_a = p_color; emit_changed(); }
 	Color get_color_a() const { return color_a; }
 	void set_color_b(const Color &p_color) { color_b = p_color; emit_changed(); }
@@ -92,8 +146,14 @@ namespace dkv {
 Ref<VoxelMaterialDef> material_def(const Ref<VoxelMaterialSet> &set, int id);
 // Copies the set's hardness and inner-material tables, and the world's expose_inner flag, into the volume.
 void apply_material_rules(WorldState &st);
+// Copies the set's chemistry properties into the chemistry Sim's props (through ChemState: the Sim is the
+// chemistry thread's). Inert defaults for every entry, as if no set named chemistry at all.
+void apply_chem_props(WorldState &st);
 // Packs each of albedo, normal, roughness and AO into one Texture2DArray (layer = material id) and pushes every
 // uniform the terrain shader reads: albedo_tex, normal_tex, roughness_tex, ao_tex, color_a, color_b, params.
 void apply_material_set(WorldState &st);
+// Pushes the chemistry snapshot cube and its world-space corner/size to `material` and the fragment material.
+// Called by apply_material_set() too, so a material set after the cube exists still samples it.
+void push_chemistry_params(WorldState &st);
 
 } // namespace dkv

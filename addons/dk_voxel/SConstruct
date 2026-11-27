@@ -13,14 +13,15 @@ SConscript(os.path.join("thirdparty", "godot-cpp", "SConstruct"), {"env": env, "
 # The addon's sources, from the SConscript games share (it also appends the mesher's -O3). Only the
 # addon's own library adds entry.cpp, the GDExtension entry symbol a game replaces with its own; it goes through the same object variant dir so
 # its object does not land in src/.
-dk_sources, dk_include = SConscript("SConscript", {"env": env})
+dk_sources, dk_include, chem_sources = SConscript("SConscript", {"env": env})
 env.Append(CPPPATH=[dk_include])
 suffix = env["suffix"].replace(".dev", "").replace(".universal", "")
 Default(env.SharedLibrary("bin/libdk_voxel" + suffix + env["SHLIBSUFFIX"], source=dk_sources + [File("build/obj/entry.cpp")]))
 
 # Core self-test: host toolchain only (volume/mesher have no Godot dependency).
 t = Environment()
-t.Append(CPPPATH=["src"])
+t.Append(CPPPATH=["src", "build/gen"])
 t.Append(CXXFLAGS=["-O2", "-g", "-std=c++17", "-pthread", "-ffp-contract=off"], LINKFLAGS=["-pthread"])
 t.VariantDir("build/test", "src", duplicate=0)
-Alias("selftest", t.Program("build/selftest", source=["build/test/core/voxel_volume.cpp", "build/test/core/sdf_grid.cpp", "build/test/terrain/demo_terrain.cpp", "build/test/terrain/level_terrain.cpp", "build/test/core/voxel_mesher.cpp", "build/test/selftest.cpp"]))
+chem_test_sources = ["build/test/" + name[len("src/"):] if name.startswith("src/core/") else name for name in chem_sources]
+Alias("selftest", t.Program("build/selftest", source=["build/test/core/voxel_volume.cpp", "build/test/core/sdf_grid.cpp", "build/test/terrain/demo_terrain.cpp", "build/test/terrain/level_terrain.cpp", "build/test/core/voxel_mesher.cpp", "build/test/selftest.cpp"] + chem_test_sources))

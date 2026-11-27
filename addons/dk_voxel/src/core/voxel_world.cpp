@@ -2,9 +2,12 @@
 // thread uploads results to the RenderingServer and (near the viewer) to static trimesh bodies.
 #include "voxel_world.h"
 #include "noise.h"
+#include "voxel_chemistry.h"
 
+#include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/physics_server3d.hpp>
 #include <godot_cpp/classes/rendering_server.hpp>
+#include <godot_cpp/classes/shader.hpp>
 #include <godot_cpp/classes/shader_material.hpp>
 #include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/classes/world3d.hpp>
@@ -12,11 +15,68 @@
 #include <godot_cpp/godot.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <thread>
 
 using namespace godot;
+
+// Out of line: ChemState is complete only where voxel_chemistry.h is included.
+dkv::WorldState::~WorldState() = default;
+
+namespace {
+
+// The field an element writes for a `values` key, -1 when no field is named that.
+int field_by_name(const String &name) {
+	for (int f = 0; f < dkv::chem::FIELD_COUNT; f++)
+		if (name == String(dkv::chem::FIELDS[f]->name)) return f;
+	return -1;
+}
+
+// The material a fragment is mostly made of, by volume; 0 when it holds nothing.
+int dominant_material(const Dictionary &materials) {
+	int mat = 0;
+	float best = 0.0f;
+	for (int i = 0; i < 256; i++) {
+		const float v = materials.get(i, 0.0);
+		if (v > best) {
+			best = v;
+			mat = i;
+		}
+	}
+	return mat;
+}
+
+// An element with no shape yet from a `values` dictionary. An unknown name is reported and skipped; the element
+// still exists (it just writes nothing), so a game can add one and move it around.
+dkv::chem::Element element_values(const Dictionary &values, float lifetime, float rate) {
+	dkv::chem::Element e{};
+	for (int i = 0; i < 9; i++) e.basis[i] = i % 4 == 0 ? 1.0f : 0.0f;
+	e.mask = 0;
+	e.rate = rate;
+	e.life = lifetime;
+	const Array keys = values.keys();
+	for (int i = 0; i < keys.size(); i++) {
+		const String key = keys[i];
+		const int f = field_by_name(key);
+		if (f < 0) {
+			UtilityFunctions::push_error("VoxelWorld: add_element: unknown field \"" + key + "\"; ignored");
+			continue;
+		}
+		const Variant v = values[keys[i]];
+		if (v.get_type() != Variant::FLOAT && v.get_type() != Variant::INT) {
+			UtilityFunctions::push_error("VoxelWorld: add_element: field \"" + key + "\" needs a number; ignored");
+			continue;
+		}
+		e.target[f] = (float)(double)v;
+		e.mask |= 1ull << f;
+	}
+	return e;
+}
+
+} // namespace
 
 void VoxelWorld::ensure_volume() {
 	if (st->vol) return;
@@ -169,10 +229,21 @@ void VoxelFragment::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_center"), &VoxelFragment::get_center);
 	ClassDB::bind_method(D_METHOD("get_volume"), &VoxelFragment::get_volume);
 	ClassDB::bind_method(D_METHOD("get_materials"), &VoxelFragment::get_materials);
+	ClassDB::bind_method(D_METHOD("get_temperature"), &VoxelFragment::get_temperature);
+	ClassDB::bind_method(D_METHOD("get_wetness"), &VoxelFragment::get_wetness);
+	ClassDB::bind_method(D_METHOD("get_charge"), &VoxelFragment::get_charge);
+	ClassDB::bind_method(D_METHOD("is_burning"), &VoxelFragment::is_burning);
+	ClassDB::bind_method(D_METHOD("get_chem_color"), &VoxelFragment::get_chem_color);
+}
+
+Color VoxelFragment::get_chem_color() const {
+	return Color::from_rgba8(dkv::chem_tex::temperature(temperature), dkv::chem_tex::unit(wetness),
+			dkv::chem_tex::fire(burning ? 1.0f : 0.0f, fire_strength), dkv::chem_tex::unit(charge));
 }
 
 void VoxelWorld::_bind_methods() {
 	ADD_SIGNAL(MethodInfo("terrain_edited", PropertyInfo(Variant::AABB, "aabb"), PropertyInfo(Variant::DICTIONARY, "result")));
+	ADD_SIGNAL(MethodInfo("fragment_burned_out", PropertyInfo(Variant::OBJECT, "fragment", PROPERTY_HINT_RESOURCE_TYPE, "VoxelFragment")));
 	ClassDB::bind_method(D_METHOD("reset"), &VoxelWorld::reset);
 	ClassDB::bind_method(D_METHOD("save"), &VoxelWorld::save);
 	ClassDB::bind_method(D_METHOD("dig_sphere", "center", "radius", "power"), &VoxelWorld::dig_sphere, DEFVAL(0));
@@ -185,9 +256,21 @@ void VoxelWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("build_mesh", "mesh", "transform", "material"), &VoxelWorld::build_mesh);
 	ClassDB::bind_method(D_METHOD("tear_sphere", "center", "radius", "power"), &VoxelWorld::tear_sphere, DEFVAL(0));
 	ClassDB::bind_method(D_METHOD("merge_fragment", "fragment", "transform"), &VoxelWorld::merge_fragment);
+	ClassDB::bind_method(D_METHOD("track_fragment", "fragment", "node"), &VoxelWorld::track_fragment);
+	ClassDB::bind_method(D_METHOD("untrack_fragment", "fragment"), &VoxelWorld::untrack_fragment);
+	ClassDB::bind_method(D_METHOD("is_fragment_tracked", "fragment"), &VoxelWorld::is_fragment_tracked);
 	ClassDB::bind_method(D_METHOD("get_fragment_material"), &VoxelWorld::get_fragment_material);
 	ClassDB::bind_method(D_METHOD("raycast", "origin", "direction", "max_distance"), &VoxelWorld::raycast);
 	ClassDB::bind_method(D_METHOD("get_density", "position"), &VoxelWorld::get_density);
+	ClassDB::bind_method(D_METHOD("add_element_sphere", "center", "radius", "values", "lifetime", "rate"), &VoxelWorld::add_element_sphere, DEFVAL(4.0));
+	ClassDB::bind_method(D_METHOD("add_element_box", "transform", "half_extents", "values", "lifetime", "rate"), &VoxelWorld::add_element_box, DEFVAL(4.0));
+	ClassDB::bind_method(D_METHOD("move_element", "id", "transform"), &VoxelWorld::move_element);
+	ClassDB::bind_method(D_METHOD("remove_element", "id"), &VoxelWorld::remove_element);
+	ClassDB::bind_method(D_METHOD("get_chemistry", "position"), &VoxelWorld::get_chemistry);
+	ClassDB::bind_method(D_METHOD("get_burning_points", "aabb", "max_points"), &VoxelWorld::get_burning_points, DEFVAL(256));
+	ClassDB::bind_method(D_METHOD("get_chemistry_texture"), &VoxelWorld::get_chemistry_texture);
+	ClassDB::bind_method(D_METHOD("get_chem_max_batch"), &VoxelWorld::get_chem_max_batch);
+	ClassDB::bind_method(D_METHOD("get_chem_max_remesh"), &VoxelWorld::get_chem_max_remesh);
 	ClassDB::bind_method(D_METHOD("is_area_ready", "aabb", "need_collision"), &VoxelWorld::is_area_ready, DEFVAL(true));
 	ClassDB::bind_method(D_METHOD("set_lod_error", "lod", "error"), &VoxelWorld::set_lod_error);
 	ClassDB::bind_method(D_METHOD("get_world_size"), &VoxelWorld::get_world_size);
@@ -209,6 +292,10 @@ void VoxelWorld::_bind_methods() {
 	PROP(Variant::INT, far_levels)
 	PROP(Variant::STRING, save_directory)
 	PROP(Variant::BOOL, expose_inner_material)
+	PROP(Variant::BOOL, chemistry_enabled)
+	PROP(Variant::FLOAT, ambient_temperature)
+	PROP(Variant::FLOAT, chemistry_rate)
+	PROP(Variant::FLOAT, charge_speed)
 #undef PROP
 	ClassDB::bind_method(D_METHOD("set_material", "material"), &VoxelWorld::set_material);
 	ClassDB::bind_method(D_METHOD("get_material"), &VoxelWorld::get_material);
@@ -224,6 +311,7 @@ void VoxelWorld::_bind_methods() {
 void VoxelWorld::_ready() {
 	ensure_volume();
 	dkv::start_workers(*st);
+	if (st->vol) st->chem->start(*st->vol, st->generation);
 }
 
 void VoxelWorld::_notification(int what) {
@@ -246,14 +334,18 @@ void VoxelWorld::_notification(int what) {
 		dkv::free_far(*st); // restreamed on re-entry
 		dkv::free_mesh_pool(*st); // its instances live in that world's scenario
 		st->need_scan = st->need_stream = true;
+	} else if (what == NOTIFICATION_PREDELETE) {
+		st->chem->stop(); // the thread must be gone before the Volume it reads is dropped
 	}
 }
 
 VoxelWorld::VoxelWorld() {
 	st = std::make_unique<dkv::WorldState>();
+	st->chem = std::make_unique<dkv::ChemState>();
 	set_notify_transform(true);
 }
 VoxelWorld::~VoxelWorld() {
+	st->chem->stop(); // before the Volume: the thread reads it
 	dkv::save_world(*st); // flush what this world edited; never deletes files
 	dkv::stop_workers(*st);
 	for (dkv::WorldState::Chunk &c : st->chunks) free_chunk(*st, c);
@@ -264,6 +356,8 @@ VoxelWorld::~VoxelWorld() {
 Error VoxelWorld::save() { return dkv::save_world(*st); }
 
 void VoxelWorld::reset() {
+	st->chem->stop(); // joins the chemistry thread before the Volume goes (Review Focus 2)
+	tracks.clear(); // the fresh Sim has none of these bodies
 	st->generation++; // results still in flight belong to the world we are dropping
 	dkv::stop_workers(*st);
 	if (dkv::save_world(*st) == OK) {
@@ -285,11 +379,20 @@ void VoxelWorld::reset() {
 	st->streamed_viewers.clear();
 	ensure_volume();
 	dkv::start_workers(*st);
+	if (st->vol) st->chem->start(*st->vol, st->generation);
+	// A reset drops the old generation's snapshot: the old cube must not keep shading the new world.
+	st->chem_texture.unref();
+	st->chem_origin = Vector3();
+	st->chem_size = 0.0f;
+	st->chem_tex_uploaded = false;
+	st->chem_tex_t = 0.0f;
+	dkv::push_chemistry_params(*st);
 }
 
-void VoxelWorld::_process(double) {
+void VoxelWorld::_process(double delta) {
 	if (!st->vol || st->workers.empty()) return;
 	dkv::update_viewers(*st, *this);
+	chem_process(delta);
 	dkv::scan(*st, 1000); // targeted rescans in full, then 1 ms of the pass over every chunk
 	if (st->need_far) st->need_far = dkv::stream_far(*st);
 	std::vector<dkv::WorldState::Result> rs;
@@ -364,6 +467,45 @@ Ref<VoxelFragment> VoxelWorld::tear_sphere(Vector3 c, float radius, int power) {
 		if (per[i] > 0) f->materials[i] = per[i];
 	f->center = gx().xform(Vector3(f->pivot.x, f->pivot.y, f->pivot.z));
 
+	// The piece keeps the fire and heat it was torn from: mean absolute state of the snapshot's solid cells inside
+	// the ball, and burning when at least a quarter of them are.
+	const int mat = dominant_material(f->materials);
+	const dkv::ChemState::Snapshot &snap = st->chem->latest;
+	const int side = snap.tex_side;
+	float sum[3] = {}; // temperature, wetness, charge
+	float fire = 0.0f;
+	int n = 0, lit = 0;
+	if (side > 0) {
+		const int lo[3] = {(int)std::floor((l.x - radius) / cell), (int)std::floor((l.y - radius) / cell), (int)std::floor((l.z - radius) / cell)};
+		const int hi[3] = {(int)std::ceil((l.x + radius) / cell), (int)std::ceil((l.y + radius) / cell), (int)std::ceil((l.z + radius) / cell)};
+		for (int z = lo[2]; z <= hi[2]; z++)
+			for (int y = lo[1]; y <= hi[1]; y++)
+				for (int x = lo[0]; x <= hi[0]; x++) {
+					const Vector3 p((x + 0.5f) * cell, (y + 0.5f) * cell, (z + 0.5f) * cell);
+					if (p.distance_squared_to(l) > radius * radius) continue;
+					if (st->vol->get(x, y, z).d < 128) continue; // only solid cells carry chemical state
+					if (x < snap.tex_origin.x || y < snap.tex_origin.y || z < snap.tex_origin.z ||
+							x >= snap.tex_origin.x + side || y >= snap.tex_origin.y + side || z >= snap.tex_origin.z + side) continue;
+					const size_t i = (((size_t)(z - snap.tex_origin.z) * side) + (y - snap.tex_origin.y)) * side + (x - snap.tex_origin.x);
+					const uint8_t *t = &snap.tex[i * 4];
+					sum[0] += dkv::chem_tex::temperature_from(t[0]);
+					sum[1] += dkv::chem_tex::unit_from(t[1]);
+					sum[2] += dkv::chem_tex::unit_from(t[3]);
+					if (t[2] > 0) {
+						lit++;
+						fire += dkv::chem_tex::unit_from(t[2]);
+					}
+					n++;
+				}
+	}
+	const dkv::chem::MaterialProps &mp = st->chem->props.props[mat];
+	f->temperature = n ? sum[0] / n : (std::isnan(mp.rest_temperature) ? st->chem->props.ambient : mp.rest_temperature);
+	f->wetness = n ? sum[1] / n : 0.0f;
+	f->charge = n ? sum[2] / n : 0.0f;
+	f->burning = n > 0 && lit * 4 >= n; // 25 % or more of the torn solid cells burn
+	f->fire_strength = lit ? fire / lit : 0.0f;
+	f->burn = f->burning ? mp.burn_duration : 0.0f;
+
 	const int nv = (int)(m.pos.size() / 3);
 	PackedVector3Array pos, nrm;
 	PackedColorArray col;
@@ -397,6 +539,14 @@ Ref<Material> VoxelWorld::get_fragment_material() {
 		ShaderMaterial *sm = Object::cast_to<ShaderMaterial>(st->material.ptr());
 		if (!sm) return st->material;
 		st->fragment_material = sm->duplicate(); // has no textures yet: the world pushes those past the resource
+		// A variant that declares the per-fragment instance uniform. Declaring it in the chunk shader would
+		// reserve instance data on every chunk instance, and the far view has too many for the buffer.
+		Ref<Shader> base = sm->get_shader();
+		if (base.is_valid()) {
+			Ref<Shader> variant = base->duplicate();
+			variant->set_code("#define VOXEL_FRAGMENT\n" + base->get_code());
+			st->fragment_material->set_shader(variant);
+		}
 		st->fragment_material->set_shader_parameter("object_space", true);
 		dkv::apply_material_set(*st);
 	}
@@ -410,7 +560,108 @@ Dictionary VoxelWorld::merge_fragment(const Ref<VoxelFragment> &f, const Transfo
 	const Transform3D l = gx().affine_inverse() * xf;
 	const Basis b = l.basis.orthonormalized();
 	const float B[9] = {(float)b[0][0], (float)b[0][1], (float)b[0][2], (float)b[1][0], (float)b[1][1], (float)b[1][2], (float)b[2][0], (float)b[2][1], (float)b[2][2]};
-	return do_grid(dkv::moved_grid(f->grid, f->pivot, B, {(float)l.origin.x, (float)l.origin.y, (float)l.origin.z}), dkv::BUILD, 0, 0);
+	const dkv::SdfGrid g = dkv::moved_grid(f->grid, f->pivot, B, {(float)l.origin.x, (float)l.origin.y, (float)l.origin.z});
+	const Dictionary out = do_grid(g, dkv::BUILD, 0, 0);
+	// The piece's state goes into every solid cell of the merged box for one tick, so a burning fragment fused
+	// into wood keeps burning (and a frozen one cools what it lands on).
+	if (!g.sd.empty()) {
+		dkv::chem::Element e{};
+		e.shape = dkv::BOX;
+		for (int i = 0; i < 3; i++) {
+			e.center[i] = g.origin[i] + (g.n[i] - 1) * g.cell * 0.5f;
+			e.half[i] = (g.n[i] - 1) * g.cell * 0.5f;
+		}
+		for (int i = 0; i < 9; i++) e.basis[i] = i % 4 == 0 ? 1.0f : 0.0f;
+		e.mask = 1ull << dkv::chem::F_temperature | 1ull << dkv::chem::F_wetness | 1ull << dkv::chem::F_charge |
+				1ull << dkv::chem::F_fire_strength | 1ull << dkv::chem::F_burn;
+		e.target[dkv::chem::F_temperature] = f->temperature;
+		e.target[dkv::chem::F_wetness] = f->wetness;
+		e.target[dkv::chem::F_charge] = f->charge;
+		e.target[dkv::chem::F_fire_strength] = f->fire_strength;
+		e.target[dkv::chem::F_burn] = f->burn;
+		// One tick of life, so it must land whole: at any finite rate a 10 Hz tick would only move the cells part of
+		// the way, and a piece nearly out would go out on the next tick.
+		e.rate = 1e9f;
+		e.life = 1.0f / std::max(0.1f, st->chem->get_rate());
+		st->chem->add_element(e);
+	}
+	return out;
+}
+
+void VoxelWorld::track_fragment(const Ref<VoxelFragment> &f, Node3D *node) {
+	ERR_FAIL_COND_MSG(f.is_null() || node == nullptr, "VoxelWorld: track_fragment needs a fragment and a node");
+	ensure_volume();
+	ERR_FAIL_COND(!st->vol);
+	untrack_fragment(f); // one body per fragment
+	const Vector3 size = f->mesh.is_valid() ? f->mesh->get_aabb().size : Vector3();
+	const float radius = MAX(size.x, MAX(size.y, size.z)) * 0.5f;
+	const Vector3 l = gx().affine_inverse().xform(node->get_global_position());
+	float init[dkv::chem::FIELD_COUNT] = {};
+	init[dkv::chem::F_temperature] = f->temperature;
+	init[dkv::chem::F_wetness] = f->wetness;
+	init[dkv::chem::F_charge] = f->charge;
+	init[dkv::chem::F_fire_strength] = f->fire_strength;
+	init[dkv::chem::F_burn] = f->burn;
+	const int id = st->chem->add_body((uint8_t)dominant_material(f->materials), {(float)l.x, (float)l.y, (float)l.z}, radius, init);
+	tracks.push_back({ObjectID(node->get_instance_id()), f, id});
+}
+
+void VoxelWorld::untrack_fragment(const Ref<VoxelFragment> &f) {
+	for (size_t i = 0; i < tracks.size(); i++)
+		if (tracks[i].fragment == f) {
+			st->chem->remove_body(tracks[i].body);
+			tracks[i] = tracks.back();
+			tracks.pop_back();
+			return;
+		}
+}
+
+bool VoxelWorld::is_fragment_tracked(const Ref<VoxelFragment> &f) const {
+	for (const FragmentTrack &t : tracks)
+		if (t.fragment == f) return true;
+	return false;
+}
+
+void VoxelWorld::process_fragments() {
+	const dkv::ChemState::Snapshot &snap = st->chem->latest;
+	for (size_t i = 0; i < tracks.size();) {
+		FragmentTrack &t = tracks[i];
+		Node3D *node = Object::cast_to<Node3D>(ObjectDB::get_instance(t.node));
+		if (!node) { // Review Focus 3: a freed body is dropped quietly, no error and no signal
+			st->chem->remove_body(t.body);
+			tracks[i] = tracks.back();
+			tracks.pop_back();
+			continue;
+		}
+		const Vector3 l = gx().affine_inverse().xform(node->get_global_position());
+		st->chem->move_body(t.body, {(float)l.x, (float)l.y, (float)l.z});
+		for (const dkv::BodyOut &b : snap.bodies)
+			if (b.id == t.body) {
+				VoxelFragment *f = t.fragment.ptr();
+				if (f) {
+					f->temperature = b.v[dkv::chem::F_temperature];
+					f->wetness = b.v[dkv::chem::F_wetness];
+					f->charge = b.v[dkv::chem::F_charge];
+					f->fire_strength = b.v[dkv::chem::F_fire_strength];
+					f->burn = b.v[dkv::chem::F_burn];
+					f->burning = b.burning;
+				}
+				break;
+			}
+		++i;
+	}
+	// A burned-out handler may reset() the world, which restarts chemistry and drops the snapshot: walk a copy of
+	// the ids, never the vector inside it.
+	const std::vector<int> gone = snap.burned_out;
+	for (int id : gone)
+		for (size_t i = 0; i < tracks.size(); i++)
+			if (tracks[i].body == id) {
+				const Ref<VoxelFragment> f = tracks[i].fragment;
+				tracks[i] = tracks.back();
+				tracks.pop_back();
+				emit_signal("fragment_burned_out", f);
+				break;
+			}
 }
 
 // Marches the voxel field itself, so it works before (and beyond where) collision exists.
@@ -434,6 +685,283 @@ float VoxelWorld::get_density(Vector3 p) {
 	ensure_volume();
 	p = gx().xform_inv(p);
 	return st->vol ? st->vol->density({(float)p.x, (float)p.y, (float)p.z}) / 255.0f : 0.0f;
+}
+
+int VoxelWorld::add_element_sphere(Vector3 center, float radius, const Dictionary &values, float lifetime, float rate) {
+	ensure_volume();
+	ERR_FAIL_COND_V_MSG(lifetime <= 0.0f, -1, "VoxelWorld: add_element: lifetime must be > 0");
+	const Vector3 l = gx().affine_inverse().xform(center);
+	dkv::chem::Element e = element_values(values, lifetime, rate);
+	e.shape = dkv::SPHERE;
+	e.center = {(float)l.x, (float)l.y, (float)l.z};
+	e.half = {(float)radius, (float)radius, (float)radius};
+	return st->chem->add_element(e);
+}
+
+int VoxelWorld::add_element_box(const Transform3D &xf, Vector3 half, const Dictionary &values, float lifetime, float rate) {
+	ensure_volume();
+	ERR_FAIL_COND_V_MSG(lifetime <= 0.0f, -1, "VoxelWorld: add_element: lifetime must be > 0");
+	const Transform3D l = gx().affine_inverse() * xf;
+	const Basis b = l.basis.orthonormalized();
+	dkv::chem::Element e = element_values(values, lifetime, rate);
+	e.shape = dkv::BOX;
+	e.center = {(float)l.origin.x, (float)l.origin.y, (float)l.origin.z};
+	e.half = {(float)half.x, (float)half.y, (float)half.z};
+	for (int i = 0; i < 9; i++) e.basis[i] = (float)b[i / 3][i % 3]; // row-major, as shape_sdf reads it
+	return st->chem->add_element(e);
+}
+
+void VoxelWorld::move_element(int id, const Transform3D &xf) {
+	ensure_volume();
+	const Transform3D l = gx().affine_inverse() * xf;
+	const Basis b = l.basis.orthonormalized();
+	float B[9];
+	for (int i = 0; i < 9; i++) B[i] = (float)b[i / 3][i % 3];
+	st->chem->move_element(id, {(float)l.origin.x, (float)l.origin.y, (float)l.origin.z}, B);
+}
+
+void VoxelWorld::remove_element(int id) { st->chem->remove_element(id); }
+
+Dictionary VoxelWorld::get_chemistry(Vector3 pos) {
+	ensure_volume();
+	Dictionary d;
+	if (!st->vol) return d;
+	const Vector3 l = gx().affine_inverse().xform(pos);
+	const float cell = st->vol->cell;
+	const int cx = (int)std::floor(l.x / cell), cy = (int)std::floor(l.y / cell), cz = (int)std::floor(l.z / cell);
+	const dkv::ChemState::Snapshot &s = st->chem->latest;
+	const int side = s.tex_side;
+	if (side > 0 && cx >= s.tex_origin.x && cy >= s.tex_origin.y && cz >= s.tex_origin.z && cx < s.tex_origin.x + side &&
+			cy < s.tex_origin.y + side && cz < s.tex_origin.z + side) {
+		const size_t i = (((size_t)(cz - s.tex_origin.z) * side) + (cy - s.tex_origin.y)) * side + (cx - s.tex_origin.x);
+		const uint8_t *t = &s.tex[i * 4];
+		d["temperature"] = dkv::chem_tex::temperature_from(t[0]);
+		d["wetness"] = dkv::chem_tex::unit_from(t[1]);
+		d["fire_strength"] = dkv::chem_tex::unit_from(t[2]);
+		d["burning"] = t[2] > 0;
+		d["charge"] = dkv::chem_tex::unit_from(t[3]);
+		return d;
+	}
+	// Outside the cube no viewer reaches this point, so it is at rest: the material's own rest values.
+	const dkv::chem::MaterialProps &p = st->chem->props.props[st->vol->get(cx, cy, cz).m];
+	d["temperature"] = std::isnan(p.rest_temperature) ? st->chem->props.ambient : p.rest_temperature;
+	d["wetness"] = 0.0f;
+	d["fire_strength"] = 0.0f;
+	d["burning"] = false;
+	d["charge"] = 0.0f;
+	return d;
+}
+
+PackedVector3Array VoxelWorld::get_burning_points(const AABB &aabb, int max_points) {
+	PackedVector3Array out;
+	if (!st->chem || max_points <= 0) return out;
+	const Transform3D x = gx();
+	for (const Vector3 &p : st->chem->latest.burning) {
+		const Vector3 g = x.xform(p);
+		if (!aabb.has_point(g)) continue;
+		out.push_back(g);
+		if (out.size() >= max_points) break;
+	}
+	return out;
+}
+
+void VoxelWorld::set_ambient_temperature(float v) { st->chem->set_ambient(v); }
+float VoxelWorld::get_ambient_temperature() const { return st->chem->props.ambient; }
+void VoxelWorld::set_chemistry_rate(float v) { st->chem->set_rate(v); }
+float VoxelWorld::get_chemistry_rate() const { return st->chem->get_rate(); }
+void VoxelWorld::set_charge_speed(float v) { st->chem->set_charge_speed(v); }
+float VoxelWorld::get_charge_speed() const { return st->chem->props.charge_speed; }
+
+// One batch of transitions every 0.25 s: a forest fire would otherwise remesh the same chunks ten times a second.
+static constexpr float CHEM_APPLY_SECONDS = 0.25f;
+// A batch is drained a slice per frame: the worst run saw 1573 changes (4.3 ms) in one gather, so applying it
+// whole was the largest remaining main-thread cost. 128 changes is ~0.35 ms a frame, and the worst batch
+// drains in 13 frames, inside the 0.25 s until the next gather.
+static constexpr size_t CHEM_APPLY_MAX = 128;
+// A batch's chunks are version-bumped a few a frame: bumping every touched chunk at once queued all their
+// remeshes and collision rebuilds (~1 ms each) on one frame, which was the fire benchmark's p99 tail.
+static constexpr int CHEM_REMESH_MAX = 8;
+// A burning chunk is edited again every 0.25 s batch; remeshing it every batch churns the renderer and its
+// collision. A chunk waits 0.5 s (2 Hz) between chemistry remeshes; its queued change is never dropped, it is
+// just applied a little later, so the final shape still lands.
+static constexpr uint64_t CHEM_REMESH_MS = 500;
+// The cube is a visual: uploading every changed 10 Hz snapshot costs ~0.7 ms a frame it lands on. Uploading
+// at 2 Hz (and leaving the origin alone between uploads) keeps the shader's mapping and content in step.
+static constexpr float CHEM_TEX_SECONDS = 0.5f;
+
+void VoxelWorld::chem_process(double delta) {
+	std::vector<dkv::chem::Zone> zones;
+	if (st->chemistry_enabled)
+		for (const dkv::WorldState::Viewer &v : st->active_viewers)
+			zones.push_back({{v.pos.x, v.pos.y, v.pos.z}, v.chemistry_distance});
+	st->chem->set_zones(zones);
+	st->chem_tex_t += (float)delta;
+	if (st->chem->take(st->generation)) { // a snapshot from another generation is dropped in take()
+		st->chem->gathered.insert(st->chem->gathered.end(), st->chem->latest.changes.begin(), st->chem->latest.changes.end());
+		st->chem->latest.changes.clear();
+		// Upload immediately on a new cube or generation, and clear at once when nobody is watching; otherwise
+		// throttle, so a changed snapshot does not re-upload the whole cube every 100 ms.
+		if (!st->chem_tex_uploaded || st->chem_tex_gen != st->chem->latest.gen || st->chem->latest.tex_side <= 0 ||
+				st->chem_tex_t >= CHEM_TEX_SECONDS) {
+			st->chem_tex_t = 0.0f;
+			update_chemistry_texture();
+		}
+	}
+	process_fragments();
+	st->chem->apply_t += (float)delta;
+	if (st->chem->apply_t >= CHEM_APPLY_SECONDS && st->chem->pending.empty()) { // one gathered batch at a time
+		st->chem->apply_t = 0.0f;
+		st->chem->pending.swap(st->chem->gathered);
+	}
+	apply_chem_changes(); // at most CHEM_APPLY_MAX transitions, so one frame never pays the whole batch
+	drain_chem_remesh(); // at most CHEM_REMESH_MAX chunks, so a batch's remeshes and collision rebuilds spread
+}
+
+void VoxelWorld::update_chemistry_texture() {
+	const dkv::ChemState::Snapshot &s = st->chem->latest;
+	if (s.tex_side <= 0) { // nobody is watching, or the world reset: no cube, so the shader reads rest
+		st->chem_texture.unref();
+		st->chem_origin = Vector3();
+		st->chem_size = 0.0f;
+		st->chem_tex_uploaded = false;
+		dkv::push_chemistry_params(*st);
+		return;
+	}
+	const int side = s.tex_side;
+	// ponytail: one texture around the nearest viewer; one per viewer if split-screen arrives. Godot has no
+	// partial 3D upload, so a changed snapshot re-uploads the whole cube.
+	if (!st->chem_tex_uploaded || st->chem_tex_gen != s.gen || st->chem_tex_hash != s.tex_hash) {
+		const size_t slice_bytes = (size_t)side * side * 4;
+		if ((int)st->chem_slices.size() != side) { // a new cube size: make the staging images once
+			st->chem_slices.resize(side);
+			st->chem_bytes.resize(side);
+			for (int z = 0; z < side; z++) st->chem_slices[z] = Image::create(side, side, false, Image::FORMAT_RGBA8);
+		}
+		TypedArray<Ref<Image>> slices;
+		slices.resize(side);
+		for (int z = 0; z < side; z++) {
+			PackedByteArray &bytes = st->chem_bytes[z];
+			bytes.resize((int64_t)slice_bytes);
+			memcpy(bytes.ptrw(), &s.tex[(size_t)z * slice_bytes], slice_bytes);
+			st->chem_slices[z]->set_data(side, side, false, Image::FORMAT_RGBA8, bytes);
+			slices[z] = st->chem_slices[z];
+		}
+		if (st->chem_texture.is_null()) st->chem_texture.instantiate();
+		// Reuse the texture when only its content changed: create() allocates and re-uploads a new one, which
+		// was the biggest chemistry cost on the main thread at ten changed snapshots a second.
+		if (st->chem_texture->get_width() == side) st->chem_texture->update(slices);
+		else st->chem_texture->create(Image::FORMAT_RGBA8, side, side, side, false, slices);
+		st->chem_tex_uploaded = true;
+		st->chem_tex_gen = s.gen;
+		st->chem_tex_hash = s.tex_hash;
+	}
+	const float cell = st->vol ? st->vol->cell : st->cell_size;
+	const Transform3D xf = gx();
+	// The cube is axis-aligned in volume space; the shader maps world positions with one uniform scale.
+	st->chem_origin = xf.xform(Vector3((float)s.tex_origin.x * cell, (float)s.tex_origin.y * cell, (float)s.tex_origin.z * cell));
+	st->chem_size = side * cell * xf.basis.get_scale().x;
+	dkv::push_chemistry_params(*st);
+}
+
+void VoxelWorld::apply_chem_changes() {
+	if (!st->vol || st->chem->pending.empty()) return;
+	dkv::ChemState &chem = *st->chem;
+	const size_t n = MIN(chem.pending.size(), CHEM_APPLY_MAX);
+	std::vector<dkv::chem::CellChange> batch(chem.pending.begin(), chem.pending.begin() + n);
+	chem.pending.erase(chem.pending.begin(), chem.pending.begin() + n);
+	st->chem_max_batch = MAX(st->chem_max_batch, (int)n); // test hook
+	for (const dkv::chem::CellChange &c : batch) {
+		const int p[3] = {c.x, c.y, c.z};
+		for (int i = 0; i < 3; i++) {
+			chem.drain_min[i] = chem.drain_have ? MIN(chem.drain_min[i], p[i]) : p[i];
+			chem.drain_max[i] = chem.drain_have ? MAX(chem.drain_max[i], p[i] + 1) : p[i] + 1;
+		}
+		chem.drain_have = true;
+	}
+	const dkv::EditResult r = st->vol->apply_cells(batch);
+	if (r.changed) {
+		for (int i = 0; i < 3; i++) {
+			chem.drain_cmin[i] = chem.drain_chunk_have ? MIN(chem.drain_cmin[i], r.cmin[i]) : r.cmin[i];
+			chem.drain_cmax[i] = chem.drain_chunk_have ? MAX(chem.drain_cmax[i], r.cmax[i]) : r.cmax[i];
+		}
+		chem.drain_chunk_have = true;
+		for (int i = 0; i < 256; i++) chem.drain_removed[i] += r.removed[i];
+		chem.drain_changed = true;
+	}
+	if (!chem.pending.empty()) return; // the rest next frame
+	// The whole gathered batch is in: one edit for its union, as the single apply_cells call used to give.
+	if (!chem.drain_changed) {
+		chem.drain_have = false; // a stale batch: nothing to announce
+		chem.drain_chunk_have = false;
+		return;
+	}
+	// One queued bump per chunk for the whole batch: bumping on every slice would remesh the same chunk once
+	// per slice while the worker still catches up with the previous version. The bumps themselves wait for
+	// drain_chem_remesh(), a few chunks a frame.
+	for (int z = chem.drain_cmin[2]; z <= chem.drain_cmax[2]; z++)
+		for (int y = chem.drain_cmin[1]; y <= chem.drain_cmax[1]; y++)
+			for (int x = chem.drain_cmin[0]; x <= chem.drain_cmax[0]; x++)
+				if (find_chunk(x, y, z)) {
+					const dkv::ChunkKey k(x, y, z);
+					if (chem.remesh_set.insert(k).second) chem.remesh.push_back(k);
+				}
+	// shortcut: a chemistry edit does not reach the far levels; they regenerate from the generator when unloaded.
+	Dictionary removed;
+	float total = 0;
+	const float vv = st->vol->cell * st->vol->cell * st->vol->cell;
+	for (int i = 0; i < 256; i++)
+		if (chem.drain_removed[i] > 0) {
+			removed[i] = chem.drain_removed[i] * vv; // material id -> m^3
+			total += chem.drain_removed[i] * vv;
+		}
+	const Vector3 l0(chem.drain_min[0] * st->vol->cell, chem.drain_min[1] * st->vol->cell, chem.drain_min[2] * st->vol->cell);
+	const Vector3 l1(chem.drain_max[0] * st->vol->cell, chem.drain_max[1] * st->vol->cell, chem.drain_max[2] * st->vol->cell);
+	Vector3 gmn(1e20f, 1e20f, 1e20f), gmx(-1e20f, -1e20f, -1e20f);
+	for (int i = 0; i < 8; i++) { // all 8 corners, as do_edit() does, so a rotated world is covered
+		const Vector3 p = gx().xform(Vector3(i & 1 ? l1.x : l0.x, i & 2 ? l1.y : l0.y, i & 4 ? l1.z : l0.z));
+		gmn = gmn.min(p);
+		gmx = gmx.max(p);
+	}
+	Dictionary out;
+	out["changed"] = true;
+	out["removed"] = removed;
+	out["volume"] = total;
+	out["chemistry"] = true;
+	emit_signal("terrain_edited", AABB(gmn, gmx - gmn), out);
+	chem.drain_have = false;
+	chem.drain_chunk_have = false;
+	chem.drain_changed = false;
+	for (float &v : chem.drain_removed) v = 0.0f;
+}
+
+void VoxelWorld::drain_chem_remesh() {
+	if (!st->vol) return;
+	dkv::ChemState &chem = *st->chem;
+	const uint64_t now = Time::get_singleton()->get_ticks_msec();
+	int bumped = 0;
+	for (size_t i = 0; i < chem.remesh.size();) {
+		const dkv::ChunkKey k = chem.remesh[i];
+		dkv::WorldState::Chunk *ch = find_chunk(k.x, k.y, k.z);
+		if (!ch) { // unloaded meanwhile: nothing to remesh
+			chem.remesh_set.erase(k);
+			chem.remesh[i] = chem.remesh.back();
+			chem.remesh.pop_back();
+			continue;
+		}
+		const bool due = ch->chem_remesh_ms == 0 || now - ch->chem_remesh_ms >= CHEM_REMESH_MS;
+		if (bumped < CHEM_REMESH_MAX && due) {
+			ch->version++;
+			ch->chem_remesh_ms = now;
+			st->rescan.push_back(k); // targeted scan, not a full pass over every loaded chunk
+			chem.remesh_set.erase(k);
+			chem.remesh[i] = chem.remesh.back();
+			chem.remesh.pop_back();
+			bumped++;
+			continue;
+		}
+		i++;
+	}
+	st->chem_max_remesh = MAX(st->chem_max_remesh, bumped);
 }
 
 bool VoxelWorld::is_area_ready(const AABB &aabb, bool need_collision) {

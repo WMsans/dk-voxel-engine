@@ -48,6 +48,66 @@ func await_ready(w: VoxelWorld, aabb: AABB, need_collision := true, frames := 30
 	return false
 
 
+## A material set whose entry `id` is wood with the core selftest's values (ignites at 250 C, burns 3 s at
+## 700 C, spreads at 1, burns away) and every other id left inert.
+func wood_set(id: int) -> VoxelMaterialSet:
+	var defs: Array[VoxelMaterialDef] = []
+	for i in id + 1:
+		var d := VoxelMaterialDef.new()
+		if i == id:
+			d.chem_ignition_temperature = 250.0
+			d.chem_burn_duration = 3.0
+			d.chem_burn_temperature = 700.0
+			d.chem_fire_spread = 1.0
+			d.chem_thermal_conductivity = 0.5
+			# chem_burnt_material stays -1 = removed, so burnt wood leaves a hole.
+		defs.append(d)
+	var set := VoxelMaterialSet.new()
+	set.materials = defs
+	return set
+
+
+## Wood id 1 and grass id 2: the core selftest's burning materials, both thermal.
+func fire_set() -> VoxelMaterialSet:
+	var defs: Array[VoxelMaterialDef] = []
+	for i in 3:
+		var d := VoxelMaterialDef.new()
+		if i == 1:
+			d.chem_ignition_temperature = 250.0
+			d.chem_burn_duration = 3.0
+			d.chem_burn_temperature = 700.0
+			d.chem_fire_spread = 1.0
+			d.chem_thermal_conductivity = 0.5
+		elif i == 2:
+			d.chem_ignition_temperature = 200.0
+			d.chem_burn_duration = 1.5
+			d.chem_burn_temperature = 500.0
+			d.chem_fire_spread = 0.9
+			d.chem_thermal_conductivity = 0.5
+		defs.append(d)
+	var set := VoxelMaterialSet.new()
+	set.materials = defs
+	return set
+
+
+## Chemistry ticks on its own thread in real time, so a wait for it is in seconds, not frames: headless runs
+## _process far faster than the 60 fps the brief's frame budgets assume.
+func await_seconds(seconds: float) -> void:
+	var until := Time.get_ticks_msec() + int(seconds * 1000.0)
+	while Time.get_ticks_msec() < until:
+		await process_frame
+
+
+## Waits until `f` is true, for at most `seconds` of real time. Returns the last answer.
+func await_chem(seconds: float, f: Callable) -> bool:
+	var until := Time.get_ticks_msec() + int(seconds * 1000.0)
+	while Time.get_ticks_msec() < until:
+		if f.call():
+			return true
+		await process_frame
+	return f.call()
+
+
 ## Waits until the world has applied everything it queued, so stats describe a settled world.
 func await_idle(w: VoxelWorld, frames := 3000) -> bool:
 	var quiet := 0
@@ -60,6 +120,176 @@ func await_idle(w: VoxelWorld, frames := 3000) -> bool:
 		else:
 			quiet = 0
 	return false
+
+
+## Chemistry Task 9: the demo's materials.tres content, its four element tools, and the grab's fragment
+## tracking (a torn chunk burns out and is dropped; a fused one is untracked).
+func demo_checks() -> void:
+	# --- materials.tres ---
+	var demo: VoxelMaterialSet = load("res://demo/materials.tres")
+	var mats := demo.materials
+	check(mats.size() == 22 and mats.size() <= 32, "demo: 22 material ids, inside the shader's 32 slots (%d)" % mats.size())
+	if mats.size() < 22:
+		return
+	var wood: VoxelMaterialDef = mats[19]
+	var ice: VoxelMaterialDef = mats[20]
+	var scorched: VoxelMaterialDef = mats[21]
+	check(wood.name == "Wood" and ice.name == "Ice" and scorched.name == "Scorched soil", "demo: ids 19-21 are Wood, Ice, Scorched soil")
+	check(is_equal_approx(wood.chem_ignition_temperature, 250.0) and is_equal_approx(wood.chem_burn_duration, 3.0)
+			and is_equal_approx(wood.chem_burn_temperature, 700.0) and is_equal_approx(wood.chem_fire_spread, 1.0)
+			and wood.chem_burnt_material == -1 and is_equal_approx(wood.chem_thermal_conductivity, 0.5)
+			and is_equal_approx(wood.chem_electrical_resistivity, 50.0), "demo: wood ignites at 250 and burns away in 3 s at 700")
+	var bark: VoxelMaterialDef = mats[17]
+	check(is_equal_approx(bark.chem_ignition_temperature, 250.0) and is_equal_approx(bark.chem_burn_duration, 3.0)
+			and is_equal_approx(bark.chem_fire_spread, 1.0) and is_equal_approx(bark.chem_thermal_conductivity, 0.5), "demo: bark matches wood")
+	var leaf: VoxelMaterialDef = mats[18]
+	check(is_equal_approx(leaf.chem_ignition_temperature, 200.0) and is_equal_approx(leaf.chem_burn_duration, 1.0)
+			and is_equal_approx(leaf.chem_burn_temperature, 600.0) and leaf.chem_burnt_material == -1, "demo: leaves ignite at 200 and burn away in 1 s")
+	var grass: VoxelMaterialDef = mats[1]
+	check(is_equal_approx(grass.chem_ignition_temperature, 200.0) and is_equal_approx(grass.chem_burn_duration, 1.5)
+			and is_equal_approx(grass.chem_burn_temperature, 500.0) and is_equal_approx(grass.chem_fire_spread, 0.9)
+			and grass.chem_burnt_material == 21, "demo: grass burns to scorched soil")
+	var slop: VoxelMaterialDef = mats[16]
+	check(is_equal_approx(slop.chem_ignition_temperature, 200.0) and is_equal_approx(slop.chem_burn_duration, 1.5)
+			and is_equal_approx(slop.chem_fire_spread, 0.9) and slop.chem_burnt_material == 21, "demo: slop grass matches grass")
+	var gold: VoxelMaterialDef = mats[5]
+	check(is_equal_approx(gold.chem_electrical_resistivity, 0.1) and is_equal_approx(gold.chem_thermal_conductivity, 3.0), "demo: gold conducts heat and charge")
+	check(ice.chem_rest_temperature_enabled and is_equal_approx(ice.chem_rest_temperature, -10.0) and ice.chem_melt_temperature_enabled
+			and is_equal_approx(ice.chem_melt_temperature, 0.0) and ice.chem_melted_material == -1
+			and is_equal_approx(ice.chem_thermal_conductivity, 1.0), "demo: ice rests at -10 C and melts away at 0")
+	check(not scorched.chem_ignition_temperature_enabled and is_equal_approx(scorched.chem_thermal_conductivity, 0.0), "demo: scorched soil is inert")
+
+	# --- the four element tools, against the demo's own material set ---
+	var dw := VoxelWorld.new()
+	dw.bounds_size = Vector3i(4, 4, 4)
+	dw.cell_size = 0.5
+	dw.material_set = demo
+	var dwroot := Node3D.new()
+	root.add_child(dwroot)
+	dwroot.add_child(dw)
+	dw.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 1) # grass ground, top y = 2
+	dw.build_box(Transform3D(Basis(), Vector3(16, 4, 16)), Vector3(1.5, 1, 1.5), 19) # wood block, y 3..5
+	dw.build_box(Transform3D(Basis(), Vector3(8, 2.5, 8)), Vector3(1, 0.5, 1), 20) # ice block, y 2..3
+	dw.build_box(Transform3D(Basis(), Vector3(24, 2.5, 16)), Vector3(1, 0.5, 1), 5) # gold block, y 2..3
+	var dview := VoxelViewer.new()
+	dview.position = Vector3(16, 10, 16)
+	root.add_child(dview)
+	check(await await_ready(dw, AABB(Vector3(4, 0, 4), Vector3(24, 12, 24)), false), "demo: the tool-test ground is ready")
+
+	var dcarrier := CharacterBody3D.new()
+	dwroot.add_child(dcarrier)
+	var dcam := Camera3D.new()
+	dcarrier.add_child(dcam)
+	var dtools := VoxelTools.new()
+	dtools.world = dw
+	dtools.camera = dcam
+	dcarrier.add_child(dtools)
+	dcam.global_position = Vector3(16, 6, 24)
+	dcam.look_at(Vector3(16, 4, 16))
+	dtools.fire()
+	var lit := await await_chem(5.0, func() -> bool: return dw.get_chemistry(Vector3(16, 4, 16)).burning)
+	check(lit, "demo: the fire tool lights wood")
+
+	dcam.global_position = Vector3(8, 5, 14)
+	dcam.look_at(Vector3(8, 2.5, 8))
+	dtools.frost()
+	check(await await_chem(3.0, func() -> bool: return dw.get_chemistry(Vector3(8, 2.5, 8)).temperature < 0.0), "demo: the frost tool cools ice below freezing")
+	var ice_top: float = dw.raycast(Vector3(8, 8, 8), Vector3.DOWN, 8.0).get("position", Vector3.ZERO).y
+	dcam.global_position = Vector3(8.5, 6, 8.5)
+	dcam.look_at(Vector3(8, 3, 8))
+	dtools.fire()
+	check(await await_chem(6.0, func() -> bool:
+		return dw.raycast(Vector3(8, 8, 8), Vector3.DOWN, 8.0).get("position", Vector3.ZERO).y < ice_top - 0.4),
+		"demo: frost then fire melts the ice away")
+
+	dcam.global_position = Vector3(16, 4, 24)
+	dcam.look_at(Vector3(16, 2, 22))
+	dtools.splash()
+	check(await await_chem(3.0, func() -> bool: return dw.get_chemistry(Vector3(16, 2, 22)).wetness > 0.3), "demo: the splash tool soaks the ground")
+
+	dcam.global_position = Vector3(24, 5, 22)
+	dcam.look_at(Vector3(24, 2.5, 16))
+	dtools.lightning()
+	check(await await_chem(3.0, func() -> bool: return dw.get_chemistry(Vector3(24, 2.5, 16)).charge > 0.1), "demo: the lightning tool charges gold")
+
+	# --- grab: a torn burning fragment is tracked, dies with its body, and is untracked when merged ---
+	var gw := VoxelWorld.new()
+	gw.bounds_size = Vector3i(4, 4, 4)
+	gw.cell_size = 0.5
+	gw.material_set = fire_set()
+	var gwroot := Node3D.new()
+	root.add_child(gwroot)
+	gwroot.add_child(gw)
+	gw.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3) # stone ground
+	gw.build_box(Transform3D(Basis(), Vector3(16, 5, 16)), Vector3(3, 2, 0.5), 1) # wooden wall, 1 m thick
+	var gview := VoxelViewer.new()
+	gview.position = Vector3(16, 10, 16)
+	root.add_child(gview)
+	check(await await_ready(gw, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16)), false), "demo: the grab-test wall is ready")
+	gw.add_element_sphere(Vector3(15, 5, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 5.0)
+	check(await await_chem(10.0, func() -> bool: return gw.get_chemistry(Vector3(15, 5, 16)).burning), "demo: the grab-test wall caught fire")
+	var gcarrier := CharacterBody3D.new()
+	gwroot.add_child(gcarrier)
+	gcarrier.global_position = Vector3(15, 2, 22)
+	var gcam := Camera3D.new()
+	gcarrier.add_child(gcam)
+	gcam.global_position = Vector3(15, 5, 22)
+	var gtools := VoxelTools.new()
+	gtools.world = gw
+	gtools.camera = gcam
+	gcarrier.add_child(gtools)
+	var ggrab := VoxelGrab.new()
+	ggrab.world = gw
+	ggrab.tools = gtools
+	ggrab.camera = gcam
+	gcarrier.add_child(ggrab)
+	gcam.look_at(Vector3(15, 5, 16))
+	check(ggrab.grab() and ggrab.is_holding(), "demo: the grab tool tears off a chunk")
+	var burning_chunk := ggrab._held != null and ggrab._held.fragment.is_burning()
+	check(burning_chunk, "demo: the grabbed chunk is burning")
+	var gone: Array = []
+	gw.fragment_burned_out.connect(func(f: VoxelFragment) -> void: gone.append(f))
+	if burning_chunk:
+		var body: RigidBody3D = ggrab._held.body
+		check(await await_chem(5.0, func() -> bool: return not ggrab.is_holding()), "demo: a held chunk that burns out is dropped")
+		check(not is_instance_valid(body), "demo: the burned-out chunk's body is freed")
+		gone.clear()
+
+	# Fuse a burning chunk into the ground: the merged terrain keeps burning, the piece must be untracked, so no
+	# burned-out signal arrives for it later.
+	gw.build_box(Transform3D(Basis(), Vector3(16, 5, 18.5)), Vector3(3, 2, 0.5), 1)
+	gw.add_element_sphere(Vector3(15, 5, 18.5), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 5.0)
+	check(await await_chem(10.0, func() -> bool: return gw.get_chemistry(Vector3(15, 5, 18.5)).burning), "demo: the fuse-test wall caught fire")
+	gcam.global_position = Vector3(15, 5, 22.5)
+	gcam.look_at(Vector3(15, 5, 18.5))
+	ggrab.grab()
+	var fused_ok := ggrab.is_holding()
+	var f2: VoxelFragment = ggrab._held.fragment if fused_ok else null
+	check(fused_ok and f2 != null and f2.is_burning(), "demo: the chunk to fuse is burning")
+	gcam.look_at(Vector3(16, 2, 21))
+	check(ggrab.fuse(), "demo: the burning chunk fuses into the ground")
+	check(f2 != null and not gw.is_fragment_tracked(f2), "demo: a fused chunk is untracked")
+	gone.clear()
+	await await_seconds(5.0)
+	check(not ggrab.is_holding() and gone.is_empty(), "demo: a fused chunk never burns out late (%d)" % gone.size())
+
+	# The loose-chunk path settles the same way: merging stops the tracking before the body goes.
+	gw.build_box(Transform3D(Basis(), Vector3(16, 4, 24)), Vector3(1.5, 1.5, 1.5), 1) # a lump to drop
+	var settle_f: VoxelFragment = gw.tear_sphere(Vector3(16, 4, 24), 1.2, gtools.dig_power)
+	check(settle_f != null, "demo: the settle-test chunk is torn from the ground")
+	if settle_f != null:
+		var settle_c := ggrab._spawn(settle_f)
+		ggrab._loose.append(settle_c)
+		check(gw.is_fragment_tracked(settle_f), "demo: a dropped chunk is tracked")
+		ggrab._settle(settle_c)
+		check(not gw.is_fragment_tracked(settle_f), "demo: a settled chunk is untracked")
+
+	dw.free()
+	dwroot.free()
+	dview.free()
+	gw.free()
+	gwroot.free()
+	gview.free()
 
 
 func _initialize() -> void:
@@ -774,6 +1004,10 @@ func _initialize() -> void:
 	tw.material = tmat
 	var fmat: ShaderMaterial = tw.get_fragment_material()
 	check(fmat != tmat and fmat.get_shader_parameter(&"object_space") == true, "fragment material projects in object space")
+	# The instance uniform lives in a variant: on the chunk shader it would reserve instance data for every chunk.
+	var fshader: Shader = fmat.get_shader()
+	check(fshader != null and fshader != tmat.get_shader() and fshader.get_code().contains("#define VOXEL_FRAGMENT"),
+			"fragment material uses the shader variant that declares the instance uniform")
 	if DisplayServer.get_name() == "headless":
 		print("  skip  fragment material textures (headless renderer stores no params; run without --headless)")
 	else:
@@ -781,6 +1015,549 @@ func _initialize() -> void:
 		check(falbedo != null and falbedo == RenderingServer.material_get_param(tmat.get_rid(), &"albedo_tex"), "fragment material has the terrain's textures")
 	tw.free()
 	tcam.free()
+
+	# Chemistry: a fire element burns a wooden box away through the normal remesh and collision path, and
+	# the edit is announced with chemistry = true so game code can tell a burn-out from a dig.
+	var c1 := VoxelWorld.new()
+	c1.bounds_size = Vector3i(4, 4, 4)
+	c1.cell_size = 0.5
+	c1.material_set = wood_set(1)
+	root.add_child(c1)
+	c1.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3) # ground slab, top face y = 2
+	c1.build_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(1, 1, 1), 1) # wooden box, y 2..4
+	var cv1 := VoxelViewer.new()
+	cv1.position = Vector3(16, 8, 16)
+	root.add_child(cv1)
+	var cb := RigidBody3D.new()
+	var cbs := CollisionShape3D.new()
+	cbs.shape = SphereShape3D.new() # radius 0.5
+	cb.add_child(cbs)
+	cb.position = Vector3(16, 7, 16)
+	root.add_child(cb)
+	check(await await_ready(c1, AABB(Vector3(8, 0, 8), Vector3(16, 14, 16))), "chemistry: the box area is ready")
+	await settle(150)
+	check(absf(cb.position.y - 4.5) < 0.1, "chemistry: the ball rests on the wooden box (y = %.2f, want 4.5)" % cb.position.y)
+	var chem_edits: Array = []
+	c1.terrain_edited.connect(func(_aabb: AABB, result: Dictionary) -> void:
+		if result.get("chemistry", false):
+			chem_edits.append(result))
+	var e1: int = c1.add_element_sphere(Vector3(16, 3.8, 16), 0.6, {"temperature": 600.0, "fire_strength": 1.0}, 2.0)
+	check(e1 >= 0, "chemistry: fire element added (id %d)" % e1)
+	var burnt := await await_chem(15.0, func() -> bool: return c1.get_density(Vector3(16, 3, 16)) < 0.5)
+	check(burnt, "chemistry: the wooden box burned away (density %.2f)" % c1.get_density(Vector3(16, 3, 16)))
+	check(not chem_edits.is_empty(), "chemistry: terrain_edited fired with chemistry = true (%d edits)" % chem_edits.size())
+	if not chem_edits.is_empty():
+		check(chem_edits[0].get("changed", false) and chem_edits[0].get("chemistry", false), "chemistry: the edit carries changed and chemistry")
+	cb.sleeping = false
+	await settle(250)
+	check(cb.position.y < 2.8, "chemistry: the ball falls through where the box stood (y = %.2f, want 2.5)" % cb.position.y)
+	c1.free()
+	cv1.free()
+	cb.free()
+
+	# Chemistry Task 10 fix: one gathered batch is drained over several frames, so a big melt does not spend
+	# its whole apply_cells cost in one frame. A 4 m box of a material that melts at 100 C crosses the
+	# threshold in one tick, so pre-fix the whole 512-change batch lands in one apply; the hook records the
+	# largest slice any frame applied, and the edit must still cover the whole carried batch.
+	var cm := VoxelWorld.new()
+	cm.bounds_size = Vector3i(4, 4, 4)
+	cm.cell_size = 0.5
+	var melt_defs: Array[VoxelMaterialDef] = []
+	for i in 3:
+		var md := VoxelMaterialDef.new()
+		if i == 1:
+			md.chem_melt_temperature = 100.0
+			md.chem_melted_material = 2
+		melt_defs.append(md)
+	var melt_set := VoxelMaterialSet.new()
+	melt_set.materials = melt_defs
+	cm.material_set = melt_set
+	root.add_child(cm)
+	cm.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3) # inert ground
+	cm.build_box(Transform3D(Basis(), Vector3(16, 4, 16)), Vector3(2, 2, 2), 1) # 512 meltable cells
+	var cmv := VoxelViewer.new()
+	cmv.position = Vector3(16, 8, 16)
+	root.add_child(cmv)
+	check(await await_ready(cm, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "chemistry: the melt box area is ready")
+	var melt_edits: Array = []
+	cm.terrain_edited.connect(func(aabb: AABB, result: Dictionary) -> void:
+		if result.get("chemistry", false):
+			melt_edits.append([aabb, result]))
+	cm.add_element_box(Transform3D(Basis(), Vector3(16, 4, 16)), Vector3(3, 3, 3), {temperature = 600.0}, 1.0)
+	var melted := await await_chem(10.0, func() -> bool: return not melt_edits.is_empty())
+	check(melted, "chemistry: the carried melt batch produced an edit (%d)" % melt_edits.size())
+	check(cm.get_chem_max_batch() > 0 and cm.get_chem_max_batch() <= 128,
+			"chemistry: no frame applies more than the 128-change budget (max %d of 512)" % cm.get_chem_max_batch())
+	if not melt_edits.is_empty():
+		check((melt_edits[0][0] as AABB).has_point(Vector3(16, 4, 16)), "chemistry: the edit covers the whole carried batch")
+	check(cm.raycast(Vector3(16, 8, 16), Vector3.DOWN, 20.0).get("material", -1) == 2, "chemistry: the whole melt box reached its molten material")
+	cm.free()
+	cmv.free()
+
+	# Chemistry Task 10 fix: a batch's chunk remeshes are paced too. A thin slab across sixteen chunks melts in
+	# one gather; pre-fix every touched chunk was version-bumped (and its collision rebuilt) on one frame.
+	var cp := VoxelWorld.new()
+	cp.bounds_size = Vector3i(8, 8, 8)
+	cp.cell_size = 1.0
+	var pdefs: Array[VoxelMaterialDef] = []
+	for i in 2:
+		var pd := VoxelMaterialDef.new()
+		if i == 1:
+			pd.chem_melt_temperature = 100.0
+			pd.chem_melted_material = 2
+		pdefs.append(pd)
+	var pset := VoxelMaterialSet.new()
+	pset.materials = pdefs
+	cp.material_set = pset
+	root.add_child(cp)
+	cp.build_box(Transform3D(Basis(), Vector3(32, 32, 32)), Vector3(20, 0.6, 20), 1) # slab over 4x4 chunk columns
+	var cpv := VoxelViewer.new()
+	cpv.position = Vector3(32, 40, 32)
+	root.add_child(cpv)
+	check(await await_ready(cp, AABB(Vector3(10, 30, 10), Vector3(55, 6, 55))), "chemistry: the paced-remesh slab is ready")
+	cp.add_element_box(Transform3D(Basis(), Vector3(32, 32, 32)), Vector3(21, 2, 21), {temperature = 600.0}, 1.0)
+	var paced := await await_chem(10.0, func() -> bool: return cp.get_chem_max_remesh() > 0)
+	check(paced, "chemistry: the melt batch queued its chunk remeshes")
+	check(cp.get_chem_max_remesh() > 0 and cp.get_chem_max_remesh() <= 8,
+			"chemistry: at most 8 chunks remesh a frame (max %d)" % cp.get_chem_max_remesh())
+	cp.free()
+	cpv.free()
+
+	# Chemistry pauses outside every viewer's chemistry_distance and resumes when one returns. The viewer moves
+	# 60 m, past the 20 m chemistry distance but inside the view distance, so the chunk stays loaded.
+	var c2 := VoxelWorld.new()
+	c2.bounds_size = Vector3i(4, 4, 4)
+	c2.cell_size = 0.5
+	c2.material_set = wood_set(1)
+	root.add_child(c2)
+	c2.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	c2.build_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(1, 1, 1), 1)
+	var cv2 := VoxelViewer.new()
+	cv2.position = Vector3(16, 8, 16)
+	root.add_child(cv2)
+	c2.add_element_sphere(Vector3(16, 3.8, 16), 0.6, {"temperature": 600.0, "fire_strength": 1.0}, 3.0)
+	var lit := await await_chem(5.0, func() -> bool: return c2.get_chemistry(Vector3(16, 3.8, 16)).burning)
+	check(lit, "chemistry: the box caught fire")
+	cv2.position = Vector3(76, 8, 16) # 60 m away: beyond chemistry_distance, inside view_distance
+	await await_seconds(5.0)
+	check(c2.get_density(Vector3(16, 3, 16)) >= 0.5, "chemistry: the fire pauses beyond chemistry_distance (density %.2f)" % c2.get_density(Vector3(16, 3, 16)))
+	cv2.position = Vector3(16, 8, 16)
+	var resumed := await await_chem(15.0, func() -> bool: return c2.get_density(Vector3(16, 3, 16)) < 0.5)
+	check(resumed, "chemistry: the fire resumes when the viewer returns (density %.2f)" % c2.get_density(Vector3(16, 3, 16)))
+	c2.free()
+	cv2.free()
+
+	# Chemistry: a burn that cut into generated ground leaves a crater that survives an unload/reload. Only the
+	# edited chunk being saved (or stored) can keep it: the generator alone fills the hole back in.
+	var chem_save := "user://dkv_test_chem_save"
+	rm_dir(chem_save)
+	var c3 := VoxelWorld.new()
+	c3.cell_size = 0.5
+	var chem_gen3 := DemoTerrainGenerator.new()
+	chem_gen3.seed = 3
+	c3.generator = chem_gen3
+	c3.material_set = wood_set(9)
+	c3.save_directory = chem_save
+	root.add_child(c3)
+	var cv3 := VoxelViewer.new()
+	cv3.position = Vector3(0, 40, 0)
+	root.add_child(cv3)
+	check(await await_ready(c3, area), "chemistry: endless area is ready")
+	var g3 := c3.raycast(Vector3(0, 63, 0), Vector3.DOWN, 80.0)
+	var spot3: Vector3 = g3.position - Vector3(0, 0.25, 0)
+	cv3.position = g3.position + Vector3(0, 8, 0) # the ground is below the 20 m chemistry distance otherwise
+	# A pit dug and filled with wood: build only fills air, so the ground has to be dug first. Burning the block
+	# then leaves a crater that only the edited chunk can keep; the generator would fill it back in.
+	check(c3.dig_box(Transform3D(Basis(), g3.position), Vector3(2, 2, 2), 255, false).changed, "chemistry: dug a pit at the surface")
+	c3.build_box(Transform3D(Basis(), g3.position), Vector3(2, 2, 2), 9)
+	var wood3 := c3.raycast(g3.position + Vector3(0, 2.5, 0), Vector3.DOWN, 10.0)
+	check(wood3.get("material", -1) == 9, "chemistry: the block is wood (%s)" % wood3)
+	c3.add_element_sphere(g3.position, 1.0, {"temperature": 600.0, "fire_strength": 1.0}, 3.0)
+	var burnt3 := await await_chem(20.0, func() -> bool: return c3.get_density(spot3) < 0.5)
+	check(burnt3, "chemistry: the block burned a hole into the ground (density %.2f)" % c3.get_density(spot3))
+	cv3.position = Vector3(600, 40, 0)
+	for i in 900:
+		await process_frame
+		if c3.raycast(Vector3(0, 63, 0), Vector3.DOWN, 80.0).is_empty():
+			break
+	cv3.position = Vector3(0, 40, 0)
+	check(await await_ready(c3, area), "chemistry: the burned area reloads")
+	check(c3.get_density(spot3) < 0.2, "chemistry: the burned hole survives unload (density %.2f)" % c3.get_density(spot3))
+	c3.free()
+	cv3.free()
+	rm_dir(chem_save)
+
+	# Chemistry: chemistry_rate is clamped, so a game cannot busy-loop the tick, cube hash and upload at 100 Hz.
+	var cr := VoxelWorld.new()
+	root.add_child(cr)
+	cr.chemistry_rate = 100.0
+	check(is_equal_approx(cr.get_chemistry_rate(), 60.0), "chemistry: chemistry_rate clamps to 60 Hz (%.1f)" % cr.get_chemistry_rate())
+	cr.free()
+
+	# Chemistry anti-goal: wetting or warming a voxel never remeshes. The element changes state (proved by
+	# get_chemistry) but adds no pending jobs and moves no triangle.
+	var c15 := VoxelWorld.new()
+	c15.bounds_size = Vector3i(4, 4, 4)
+	c15.cell_size = 0.5
+	root.add_child(c15)
+	c15.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3) # inert stone slab, top y = 2
+	var cv15 := VoxelViewer.new()
+	cv15.position = Vector3(16, 8, 16)
+	root.add_child(cv15)
+	check(await await_ready(c15, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "chemistry: the wet/warm slab is ready")
+	await await_idle(c15)
+	var before15 := c15.get_stats()
+	var spot15 := Vector3(16, 1.8, 16)
+	c15.add_element_sphere(spot15, 3.0, {wetness = 1.0, temperature = 60.0}, 2.0)
+	var state15 := await await_chem(3.0, func() -> bool:
+		var q: Dictionary = c15.get_chemistry(spot15)
+		return q.wetness > 0.3 and q.temperature > 30.0)
+	check(state15, "chemistry: the slab got wet and warm")
+	await await_idle(c15)
+	var after15 := c15.get_stats()
+	check(c15.get_pending_count() == 0, "chemistry: wet/warm state queued no remesh or collision (%d)" % c15.get_pending_count())
+	check(after15.meshes == before15.meshes and after15.triangles == before15.triangles,
+			"chemistry: wet/warm state remeshed a chunk (%d -> %d meshes, %d -> %d tris)" % [before15.meshes, after15.meshes, before15.triangles, after15.triangles])
+	c15.free()
+	cv15.free()
+
+	# Chemistry Review Focus 4: a material set with no chemistry properties stays inert. The element heats one
+	# cell, nothing transitions, an untouched cell reads ambient, and the heat relaxes (0.05/s, the field's own
+	# rate) once the element expires. Half its peak needs ln(2)/0.05 = 13.9 s of sim time, more than 600 frames.
+	var c4 := VoxelWorld.new()
+	c4.bounds_size = Vector3i(4, 4, 4)
+	c4.cell_size = 0.5
+	root.add_child(c4) # no material set at all: every chemistry property is the inert default
+	c4.build_box(Transform3D(Basis(), Vector3(16, 2, 16)), Vector3(10, 2, 10), 3) # stone slab, top face y = 4
+	var cv4 := VoxelViewer.new()
+	cv4.position = Vector3(16, 10, 16)
+	root.add_child(cv4)
+	var inert_edits := 0
+	c4.terrain_edited.connect(func(_aabb: AABB, result: Dictionary) -> void:
+		if result.get("chemistry", false):
+			inert_edits += 1)
+	var hot := Vector3(16, 3.75, 16)
+	c4.add_element_sphere(hot, 0.6, {"temperature": 600.0}, 2.0)
+	var peak := -1e9
+	var t4 := 0.0
+	var end4 := Time.get_ticks_msec() + 10000 # the brief's 600 frames at 60 fps
+	while Time.get_ticks_msec() < end4:
+		await process_frame
+		t4 = c4.get_chemistry(hot).temperature
+		peak = maxf(peak, t4)
+	var ambient: float = c4.ambient_temperature
+	var untouched: float = c4.get_chemistry(hot + Vector3(4, 0, 0)).temperature
+	var cooled := (peak - t4) / maxf(1.0, peak - ambient)
+	print("  ..  inert: peak %.1f C, after 600 frames %.1f C (%.0f %% of the rise gone)" % [peak, t4, cooled * 100.0])
+	check(inert_edits == 0, "chemistry: an inert material set edits no terrain")
+	check(absf(untouched - ambient) < 1.0, "chemistry: an untouched cell reads ambient (%.1f C, want %.1f)" % [untouched, ambient])
+	check(cooled > 0.2, "chemistry: the heated cell relaxes back (%.1f -> %.1f C)" % [peak, t4])
+
+	# Chemistry Review Focus 5: bad element input. An unknown field name is reported and ignored; a lifetime
+	# of zero is rejected outright.
+	var e5: int = c4.add_element_sphere(hot, 1.0, {"nonsense": 1.0}, 1.0)
+	check(e5 >= 0, "chemistry: an unknown field name is ignored and the element is added (id %d)" % e5)
+	check(c4.add_element_sphere(hot, 1.0, {"temperature": 600.0}, 0.0) == -1, "chemistry: a zero lifetime is rejected")
+	c4.remove_element(e5)
+	c4.free()
+	cv4.free()
+
+	# Chemistry: a rotated element box warms the half its transform names, not the transposed one. The box is long
+	# in local X (half 3) and thin in local Z (half 0.5), turned 45 deg about Y, so the point 2 m along the rotated
+	# X is inside it and the point 2 m along the rotated Z is outside; a transpose swaps those two axes.
+	var c7 := VoxelWorld.new()
+	c7.bounds_size = Vector3i(6, 4, 6)
+	c7.cell_size = 0.5
+	root.add_child(c7)
+	c7.build_box(Transform3D(Basis(), Vector3(24, 2, 24)), Vector3(16, 2, 16), 3) # stone slab, top face y = 4
+	var cv7 := VoxelViewer.new()
+	cv7.position = Vector3(24, 10, 24)
+	root.add_child(cv7)
+	var mid7 := Vector3(24, 3.5, 24)
+	var rot7 := Basis(Vector3.UP, PI / 4.0)
+	c7.add_element_box(Transform3D(rot7, mid7), Vector3(3, 0.5, 0.5), {"temperature": 600.0}, 10.0)
+	var along_x7 := mid7 + rot7.x * 2.0
+	var along_z7 := mid7 + rot7.z * 2.0
+	var warmed7 := await await_chem(4.0, func() -> bool: return c7.get_chemistry(along_x7).temperature > 200.0)
+	check(warmed7, "chemistry: the rotated box warms along its long axis (%.0f C)" % c7.get_chemistry(along_x7).temperature)
+	check(c7.get_chemistry(along_z7).temperature < 100.0, "chemistry: and not along its thin axis (%.0f C)" % c7.get_chemistry(along_z7).temperature)
+	c7.free()
+	cv7.free()
+
+	# Chemistry Review Focus 2: reset() mid-fire joins the chemistry thread, starts a fresh Sim, and no
+	# transition or element from the old world lands in the new one.
+	var c6 := VoxelWorld.new()
+	c6.cell_size = 0.5
+	var chem_gen6 := DemoTerrainGenerator.new()
+	chem_gen6.seed = 3
+	c6.generator = chem_gen6
+	c6.material_set = wood_set(9)
+	root.add_child(c6)
+	var cv6 := VoxelViewer.new()
+	cv6.position = Vector3(0, 40, 0)
+	root.add_child(cv6)
+	check(await await_ready(c6, area), "chemistry: reset area is ready")
+	var g6 := c6.raycast(Vector3(0, 63, 0), Vector3.DOWN, 80.0)
+	var spot6: Vector3 = g6.position - Vector3(0, 0.25, 0)
+	cv6.position = g6.position + Vector3(0, 8, 0)
+	var before6 := c6.get_density(spot6)
+	c6.dig_box(Transform3D(Basis(), g6.position), Vector3(2, 2, 2), 255, false)
+	c6.build_box(Transform3D(Basis(), g6.position), Vector3(2, 2, 2), 9)
+	c6.add_element_sphere(g6.position, 1.0, {"temperature": 600.0, "fire_strength": 1.0}, 3.0)
+	var chem6 := 0
+	c6.terrain_edited.connect(func(_aabb: AABB, result: Dictionary) -> void:
+		if result.get("chemistry", false):
+			chem6 += 1)
+	for i in 5:
+		await process_frame
+	c6.reset()
+	var edits_at_reset := chem6
+	check(await await_ready(c6, area), "chemistry: reset area reloads")
+	# A leaked element op has the 3 s of its lifetime left, and pulls the cells at its centre toward 600 C within a
+	# tick, so poll past its life instead of waiting for an edit that could not arrive yet.
+	var leak6 := 0.0
+	var burning6 := false
+	var leak_end6 := Time.get_ticks_msec() + 2000
+	while Time.get_ticks_msec() < leak_end6:
+		await process_frame
+		var q6: Dictionary = c6.get_chemistry(spot6)
+		leak6 = maxf(leak6, absf(q6.temperature - c6.ambient_temperature))
+		burning6 = burning6 or q6.burning
+	check(leak6 < 1.0 and not burning6, "chemistry: no old-generation element lands after reset (max +%.1f C, burning %s)" % [leak6, burning6])
+	await await_seconds(5.0)
+	check(absf(c6.get_density(spot6) - before6) < 0.05, "chemistry: reset restores the generator's terrain (%.2f, want %.2f)" % [c6.get_density(spot6), before6])
+	check(chem6 == edits_at_reset, "chemistry: no chemistry edit lands after reset (%d -> %d)" % [edits_at_reset, chem6])
+	c6.free()
+	cv6.free()
+
+	# Chemistry: with two viewers the snapshot cube follows the one nearest the world origin, not the first one
+	# added. A 7 m cube (chemistry_distance 3) around the first viewer cannot see an element at the second.
+	var c8 := VoxelWorld.new()
+	c8.bounds_size = Vector3i(6, 4, 6)
+	c8.cell_size = 0.5
+	root.add_child(c8)
+	c8.build_box(Transform3D(Basis(), Vector3(24, 2, 24)), Vector3(20, 2, 16), 3)
+	var far8 := VoxelViewer.new() # added first, so it is the cube's centre if the first viewer wins
+	far8.position = Vector3(40, 5, 24)
+	far8.chemistry_distance = 3.0
+	root.add_child(far8)
+	var near8 := VoxelViewer.new()
+	near8.position = Vector3(10, 5, 24)
+	near8.chemistry_distance = 3.0
+	root.add_child(near8)
+	var hot8 := Vector3(10, 3.5, 24)
+	c8.add_element_sphere(hot8, 0.6, {"temperature": 600.0}, 10.0)
+	var warmed8 := await await_chem(4.0, func() -> bool: return c8.get_chemistry(hot8).temperature > 200.0)
+	check(warmed8, "chemistry: the snapshot cube follows the nearest viewer (%.0f C)" % c8.get_chemistry(hot8).temperature)
+	c8.free()
+	far8.free()
+	near8.free()
+
+	# Chemistry Task 8: the snapshot uploads as one RGBA8 3D texture, sized by the largest chemistry_distance
+	# across the viewers (not the nearest viewer's), so a far zone's cube is not clipped. The dummy headless
+	# renderer may not keep the image data; when it does, the heated cell's red channel is decoded too.
+	var c14 := VoxelWorld.new()
+	c14.bounds_size = Vector3i(4, 4, 4)
+	c14.cell_size = 0.5
+	root.add_child(c14)
+	c14.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3) # ground slab, top y = 2
+	var near14 := VoxelViewer.new()
+	near14.position = Vector3(16, 4, 16) # close enough to the ground cell to step it
+	near14.chemistry_distance = 3.0
+	root.add_child(near14)
+	var far14 := VoxelViewer.new() # the further viewer holds the larger chemistry distance
+	far14.position = Vector3(40, 4, 16)
+	far14.chemistry_distance = 8.0
+	root.add_child(far14)
+	check(await await_ready(c14, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "chemistry: the texture area is ready")
+	var hot14 := Vector3(16, 1.8, 16)
+	c14.add_element_sphere(hot14, 0.6, {"temperature": 900.0}, 3.0, 20.0)
+	var warmed14 := await await_chem(3.0, func() -> bool: return c14.get_chemistry(hot14).temperature > 350.0)
+	check(warmed14, "chemistry: the texture cell is heated (%.0f C)" % c14.get_chemistry(hot14).temperature)
+	var tex14: Texture3D = c14.get_chemistry_texture()
+	var side14: int = mini(128, int(ceil(2.0 * 8.0 / c14.cell_size)) + 2)
+	check(tex14 != null and tex14.get_width() == side14 and tex14.get_height() == side14 and tex14.get_depth() == side14,
+			"chemistry: one RGBA8 cube sized by the largest chemistry_distance (%s, want %d)" % [tex14, side14])
+	if tex14 != null and tex14.get_depth() == side14:
+		var slices14: Array = tex14.get_data()
+		var can_read14 := slices14.size() == side14 and slices14[0] != null
+		print("  ..  chemistry texels %s" % ["readable" if can_read14 else "unreadable (dummy renderer)"])
+		if can_read14:
+			var lo14 := Vector3i(floori(near14.position.x / c14.cell_size - side14 * 0.5),
+					floori(near14.position.y / c14.cell_size - side14 * 0.5),
+					floori(near14.position.z / c14.cell_size - side14 * 0.5))
+			var cell14 := Vector3i(floori(hot14.x / c14.cell_size), floori(hot14.y / c14.cell_size), floori(hot14.z / c14.cell_size))
+			var img14: Image = slices14[cell14.z - lo14.z]
+			var r14 := img14.get_pixel(cell14.x - lo14.x, cell14.y - lo14.y).r * 255.0
+			check(r14 > (300.0 + 64.0) / 4.0, "chemistry: the heated texel's red carries its heat (%.0f, want > %.0f)" % [r14, (300.0 + 64.0) / 4.0])
+	c14.free()
+	near14.free()
+	far14.free()
+
+	# Chemistry Task 7: a torn fragment keeps the fire it was torn from and burns out on its own clock.
+	var c9 := VoxelWorld.new()
+	c9.bounds_size = Vector3i(4, 4, 4)
+	c9.cell_size = 0.5
+	c9.material_set = fire_set()
+	root.add_child(c9)
+	c9.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3) # ground slab, top y = 2
+	c9.build_box(Transform3D(Basis(), Vector3(16, 5, 16)), Vector3(2, 2, 0.5), 1) # wooden wall
+	var cv9 := VoxelViewer.new()
+	cv9.position = Vector3(16, 10, 16)
+	root.add_child(cv9)
+	check(await await_ready(c9, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "chemistry: the fragment wall is ready")
+	c9.add_element_sphere(Vector3(16, 5, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 5.0)
+	var lit9 := await await_chem(10.0, func() -> bool: return c9.get_chemistry(Vector3(16, 5, 16)).burning)
+	check(lit9, "chemistry: the wooden wall caught fire")
+	var f9: VoxelFragment = c9.tear_sphere(Vector3(16, 5, 16), 1.2, 0)
+	check(f9 != null and f9.is_burning(), "chemistry: the torn fragment is burning")
+	if f9 != null:
+		check(f9.get_temperature() > 250.0 and f9.get_chem_color().b > 0.0, "chemistry: the fragment carries its heat and fire colour")
+		var b9 := Node3D.new()
+		b9.position = f9.get_center()
+		root.add_child(b9)
+		var gone9: Array = []
+		c9.fragment_burned_out.connect(func(f: VoxelFragment) -> void: gone9.append(f))
+		c9.track_fragment(f9, b9)
+		var burned9 := await await_chem(5.0, func() -> bool: return not gone9.is_empty())
+		check(burned9 and gone9[0] == f9, "chemistry: the fragment burned out within burn_duration + 2 s")
+		b9.free()
+	c9.free()
+	cv9.free()
+
+	# Chemistry Task 7: a burning fragment's body lights the grass under it within 120 frames (2 s at 60 fps).
+	var c10 := VoxelWorld.new()
+	c10.bounds_size = Vector3i(4, 4, 4)
+	c10.cell_size = 0.5
+	c10.material_set = fire_set()
+	root.add_child(c10)
+	c10.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	c10.build_box(Transform3D(Basis(), Vector3(16, 5, 16)), Vector3(2, 2, 0.5), 1)
+	c10.build_box(Transform3D(Basis(), Vector3(8, 3, 16)), Vector3(2, 1, 2), 2) # grass block, top y = 4
+	var cv10 := VoxelViewer.new()
+	cv10.position = Vector3(16, 10, 16)
+	root.add_child(cv10)
+	check(await await_ready(c10, AABB(Vector3(4, 0, 8), Vector3(20, 16, 16))), "chemistry: the grass and wall are ready")
+	c10.add_element_sphere(Vector3(16, 5, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 5.0)
+	var lit10 := await await_chem(10.0, func() -> bool: return c10.get_chemistry(Vector3(16, 5, 16)).burning)
+	check(lit10, "chemistry: the wall for the fragment caught fire")
+	var f10: VoxelFragment = c10.tear_sphere(Vector3(16, 5, 16), 1.2, 0)
+	check(f10 != null and f10.is_burning(), "chemistry: the fragment for the grass is burning")
+	if f10 != null:
+		var b10 := Node3D.new()
+		b10.position = f10.get_center()
+		root.add_child(b10)
+		c10.track_fragment(f10, b10)
+		b10.position = Vector3(8, 4.3, 16) # move the burning body onto the grass
+		var ignited10 := await await_chem(2.0, func() -> bool: return c10.get_chemistry(Vector3(8, 3.75, 16)).burning)
+		check(ignited10, "chemistry: the burning fragment ignites the grass under it")
+		b10.free()
+	c10.free()
+	cv10.free()
+
+	# Chemistry Task 7: merging a burning fragment writes its state into the cells it builds, so the wood it
+	# is fused into keeps burning.
+	var c12 := VoxelWorld.new()
+	c12.bounds_size = Vector3i(4, 4, 4)
+	c12.cell_size = 0.5
+	c12.material_set = fire_set()
+	root.add_child(c12)
+	c12.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	c12.build_box(Transform3D(Basis(), Vector3(16, 5, 16)), Vector3(2, 2, 0.5), 1)
+	c12.build_box(Transform3D(Basis(), Vector3(24, 3, 16)), Vector3(1, 1, 1), 1) # wood to fuse into
+	var cv12 := VoxelViewer.new()
+	cv12.position = Vector3(16, 10, 16)
+	root.add_child(cv12)
+	check(await await_ready(c12, AABB(Vector3(8, 0, 8), Vector3(32, 16, 16))), "chemistry: the merge target is ready")
+	c12.add_element_sphere(Vector3(16, 5, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 5.0)
+	var lit12 := await await_chem(10.0, func() -> bool: return c12.get_chemistry(Vector3(16, 5, 16)).burning)
+	check(lit12, "chemistry: the wall for the merge caught fire")
+	var f12: VoxelFragment = c12.tear_sphere(Vector3(16, 5, 16), 1.2, 0)
+	check(f12 != null and f12.is_burning(), "chemistry: the fragment for the merge is burning")
+	if f12 != null:
+		c12.merge_fragment(f12, Transform3D(Basis(), Vector3(24, 3, 16)))
+		var spot12 := Vector3(24, 3.25, 16)
+		var kept12 := await await_chem(3.0, func() -> bool: return c12.get_chemistry(spot12).burning)
+		check(kept12, "chemistry: a merged burning fragment keeps the wood burning")
+		# The write is the piece's whole remaining burn, not the share of it a rate-per-tick element hands over:
+		# wood burns for 3 s, so a 40 % write would leave the fused wood out after about 1.2 s.
+		var t12 := Time.get_ticks_msec()
+		var out12 := await await_chem(4.0, func() -> bool: return not c12.get_chemistry(spot12).burning)
+		var burned12 := (Time.get_ticks_msec() - t12) / 1000.0
+		check(out12 and burned12 > 2.0, "chemistry: the fused wood keeps the piece's whole burn (%.1f s of 3 s)" % burned12)
+	c12.free()
+	cv12.free()
+
+	# Chemistry Task 7 Review Focus 3: the game frees a fragment's body without calling untrack_fragment.
+	# The fragment is dropped quietly: no error, no burned-out signal.
+	var c11 := VoxelWorld.new()
+	c11.bounds_size = Vector3i(4, 2, 4)
+	c11.cell_size = 0.5
+	root.add_child(c11)
+	c11.build_box(Transform3D(Basis(), Vector3(16, 4, 16)), Vector3(15, 3, 15), 3)
+	var cv11 := VoxelViewer.new()
+	cv11.position = Vector3(16, 12, 16)
+	root.add_child(cv11)
+	check(await await_ready(c11, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "chemistry: the freed-body ground is ready")
+	var f11: VoxelFragment = c11.tear_sphere(Vector3(16, 6.5, 16), 1.0, 0)
+	check(f11 != null, "chemistry: the freed-body fragment was torn")
+	if f11 != null:
+		var b11 := Node3D.new()
+		b11.position = f11.get_center()
+		root.add_child(b11)
+		var signals11 := 0
+		c11.fragment_burned_out.connect(func(_f: VoxelFragment) -> void: signals11 += 1)
+		c11.track_fragment(f11, b11)
+		b11.queue_free()
+		for i in 30:
+			await process_frame
+		check(not is_instance_valid(b11) and signals11 == 0, "chemistry: a freed body is untracked quietly")
+	c11.free()
+	cv11.free()
+
+	# Chemistry Task 7 fix: a burned-out handler may reset() the world, which restarts chemistry and drops every
+	# track. Two pieces burn out in the same tick, so the report has to be walked as a copy: the reset must not
+	# free the ids under the loop, and the second piece must not emit again (its track is gone with the reset).
+	var c13 := VoxelWorld.new()
+	c13.bounds_size = Vector3i(4, 4, 4)
+	c13.cell_size = 0.5
+	c13.material_set = fire_set()
+	root.add_child(c13)
+	c13.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	c13.build_box(Transform3D(Basis(), Vector3(16, 5, 16)), Vector3(2, 2, 0.5), 1)
+	var cv13 := VoxelViewer.new()
+	cv13.position = Vector3(16, 10, 16)
+	root.add_child(cv13)
+	check(await await_ready(c13, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "chemistry: the reset-handler wall is ready")
+	c13.add_element_sphere(Vector3(16, 5, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 5.0)
+	var lit13 := await await_chem(10.0, func() -> bool:
+		return c13.get_chemistry(Vector3(15, 5, 16)).burning and c13.get_chemistry(Vector3(17, 5, 16)).burning)
+	check(lit13, "chemistry: the wall for the reset handler caught fire")
+	var f13a: VoxelFragment = c13.tear_sphere(Vector3(15, 5, 16), 1.0, 0)
+	var f13b: VoxelFragment = c13.tear_sphere(Vector3(17, 5, 16), 1.0, 0)
+	check(f13a != null and f13b != null and f13a.is_burning() and f13b.is_burning(), "chemistry: two burning pieces were torn from one wall")
+	if f13a != null and f13b != null:
+		var b13a := Node3D.new()
+		var b13b := Node3D.new()
+		b13a.position = f13a.get_center()
+		b13b.position = f13b.get_center()
+		root.add_child(b13a)
+		root.add_child(b13b)
+		var gone13: Array = []
+		c13.fragment_burned_out.connect(func(f: VoxelFragment) -> void:
+			gone13.append(f)
+			c13.reset())
+		c13.track_fragment(f13a, b13a)
+		c13.track_fragment(f13b, b13b)
+		var burned13 := await await_chem(6.0, func() -> bool: return not gone13.is_empty())
+		await await_seconds(0.5)
+		check(burned13 and gone13.size() == 1, "chemistry: a reset in the burned-out handler emits once and does not crash (%d)" % gone13.size())
+		b13a.free()
+		b13b.free()
+	c13.free()
+	cv13.free()
+
+	await demo_checks()
 
 	print("ALL GODOT TESTS PASSED" if failed == 0 else "FAILED (%d)" % failed)
 	quit(1 if failed else 0)

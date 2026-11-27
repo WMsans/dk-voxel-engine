@@ -1,0 +1,312 @@
+{
+  "system": {
+    "godot": "4.7.2-stable (official)",
+    "os": "macOS 26.4.1",
+    "cpu": "Apple M1",
+    "cores": 8,
+    "gpu": "Apple M1 (Apple7)",
+    "gpu_vendor": "Apple",
+    "renderer": "forward_plus",
+    "display": "macOS",
+    "debug_build": true,
+    "date": "2026-11-26T16:49:16"
+  },
+  "results": {
+    "level startup": {
+      "spawn_ms": 203.675,
+      "player_active": true
+    },
+    "level view0 full": {
+      "fps_avg": 115.408274080802,
+      "frame_p50_ms": 8.66200000000026,
+      "frame_p99_ms": 10.2120000000004,
+      "gpu_ms": 0.0,
+      "render_cpu_ms": 1.2678399993976,
+      "triangles": 78932,
+      "render_scale": 1.0,
+      "draw_calls": 403,
+      "primitives": 247040
+    },
+    "level view0 no_post": {
+      "fps_avg": 119.931111569514,
+      "frame_p50_ms": 8.37700000000041,
+      "frame_p99_ms": 10.3059999999996,
+      "gpu_ms": 0.0,
+      "render_cpu_ms": 1.40935000558694,
+      "triangles": 78932,
+      "render_scale": 1.0,
+      "draw_calls": 403,
+      "primitives": 247040
+    },
+    "level view0 minimal": {
+      "fps_avg": 119.964634425771,
+      "frame_p50_ms": 8.30400000000009,
+      "frame_p99_ms": 11.4740000000002,
+      "gpu_ms": 0.0,
+      "render_cpu_ms": 1.04367666661739,
+      "triangles": 78932,
+      "render_scale": 1.0,
+      "draw_calls": 157,
+      "primitives": 88160
+    },
+    "level view1 full": {
+      "fps_avg": 76.844970906494,
+      "frame_p50_ms": 13.0200000000004,
+      "frame_p99_ms": 13.9259999999995,
+      "gpu_ms": 0.0,
+      "render_cpu_ms": 1.68024666746457,
+      "triangles": 88156,
+      "render_scale": 1.0,
+      "draw_calls": 568,
+      "primitives": 384004
+    },
+    "level view1 no_post": {
+      "fps_avg": 98.5220057109923,
+      "frame_p50_ms": 10.1959999999999,
+      "frame_p99_ms": 11.3509999999987,
+      "gpu_ms": 0.0,
+      "render_cpu_ms": 1.28585666636626,
+      "triangles": 88156,
+      "render_scale": 1.0,
+      "draw_calls": 568,
+      "primitives": 384004
+    },
+    "level view1 minimal": {
+      "fps_avg": 120.041390271366,
+      "frame_p50_ms": 8.4320000000007,
+      "frame_p99_ms": 10.5290000000023,
+      "gpu_ms": 0.0,
+      "render_cpu_ms": 0.95382999976476,
+      "triangles": 88156,
+      "render_scale": 1.0,
+      "draw_calls": 130,
+      "primitives": 82440
+    },
+    "level view2 full": {
+      "fps_avg": 97.6851866926726,
+      "frame_p50_ms": 10.2540000000008,
+      "frame_p99_ms": 11.4200000000019,
+      "gpu_ms": 0.0,
+      "render_cpu_ms": 1.36241333107154,
+      "triangles": 88156,
+      "render_scale": 1.0,
+      "draw_calls": 389,
+      "primitives": 260704
+    },
+    "level view2 no_post": {
+      "fps_avg": 120.029863430021,
+      "frame_p50_ms": 8.27100000000064,
+      "frame_p99_ms": 10.3580000000002,
+      "gpu_ms": 0.0,
+      "render_cpu_ms": 1.31952999949455,
+      "triangles": 88156,
+      "render_scale": 1.0,
+      "draw_calls": 389,
+      "primitives": 260708
+    },
+    "level view2 minimal": {
+      "fps_avg": 120.037595774997,
+      "frame_p50_ms": 8.36800000000221,
+      "frame_p99_ms": 10.507999999998,
+      "gpu_ms": 0.0,
+      "render_cpu_ms": 0.97149999866883,
+      "triangles": 88156,
+      "render_scale": 1.0,
+      "draw_calls": 135,
+      "primitives": 84068
+    },
+    "level orbit": {
+      "frames": 600,
+      "fps_avg": 110.572418668458,
+      "frame_p50_ms": 9.11799999999494,
+      "frame_p95_ms": 10.1110000000044,
+      "frame_p99_ms": 10.461000000003,
+      "frame_max_ms": 14.051999999996,
+      "triangles": 88156,
+      "meshes": 149,
+      "render_scale": 1.0
+    },
+    "level play walk+dig": {
+      "frames": 838,
+      "fps_avg": 83.7001122859979,
+      "frame_p50_ms": 12.3139999999985,
+      "frame_p99_ms": 15.5190000000002,
+      "frame_max_ms": 18.2300000000032,
+      "frames_over_16.7ms": 1,
+      "triangles": 94364,
+      "bodies": 149,
+      "render_scale": 0.949999988079071
+    },
+    "level play fire": {
+      "frames": 821,
+      "fps_avg": 82.0676407292605,
+      "frame_p50_ms": 12.2780000000057,
+      "frame_p99_ms": 14.3020000000033,
+      "frame_max_ms": 15.135000000002,
+      "frames_over_16.7ms": 0,
+      "triangles": 87500,
+      "bodies": 120,
+      "render_scale": 1.0
+    },
+    "level play fly": {
+      "frames": 1193,
+      "fps_avg": 119.28343153136,
+      "frame_p50_ms": 8.46399999999994,
+      "frame_p99_ms": 10.4279999999999,
+      "frame_max_ms": 12.6599999999962,
+      "frames_over_16.7ms": 0,
+      "triangles": 42826,
+      "bodies": 0,
+      "render_scale": 1.0
+    },
+    "procedural startup": {
+      "spawn_ms": 544.229000000007,
+      "player_active": true
+    },
+    "procedural view0 full": {
+      "fps_avg": 65.8871195513,
+      "frame_p50_ms": 14.4159999999974,
+      "frame_p99_ms": 18.4380000000092,
+      "gpu_ms": 0.0,
+      "render_cpu_ms": 5.51535334746043,
+      "triangles": 3229994,
+      "render_scale": 0.699999988079071,
+      "draw_calls": 5841,
+      "primitives": 3985956
+    },
+    "procedural view0 no_post": {
+      "fps_avg": 72.2201385374844,
+      "frame_p50_ms": 12.8740000000107,
+      "frame_p99_ms": 17.7580000000016,
+      "gpu_ms": 0.0,
+      "render_cpu_ms": 5.13363000075022,
+      "triangles": 3229994,
+      "render_scale": 0.699999988079071,
+      "draw_calls": 5841,
+      "primitives": 3985956
+    },
+    "procedural view0 minimal": {
+      "fps_avg": 103.387669297309,
+      "frame_p50_ms": 8.8009999999922,
+      "frame_p99_ms": 14.724000000002,
+      "gpu_ms": 0.0,
+      "render_cpu_ms": 3.04232999285062,
+      "triangles": 3229994,
+      "render_scale": 0.75,
+      "draw_calls": 1704,
+      "primitives": 1188360
+    },
+    "procedural view1 full": {
+      "fps_avg": 76.144141875826,
+      "frame_p50_ms": 12.252999999997,
+      "frame_p99_ms": 17.0739999999932,
+      "gpu_ms": 0.0,
+      "render_cpu_ms": 4.52527667999268,
+      "triangles": 3268094,
+      "render_scale": 0.699999988079071,
+      "draw_calls": 3286,
+      "primitives": 2213444
+    },
+    "procedural view1 no_post": {
+      "fps_avg": 84.2080207578385,
+      "frame_p50_ms": 10.9130000000005,
+      "frame_p99_ms": 16.955999999991,
+      "gpu_ms": 0.0,
+      "render_cpu_ms": 4.19157666047414,
+      "triangles": 3268094,
+      "render_scale": 0.699999988079071,
+      "draw_calls": 3286,
+      "primitives": 2213444
+    },
+    "procedural view1 minimal": {
+      "fps_avg": 104.10312038693,
+      "frame_p50_ms": 8.62800000001153,
+      "frame_p99_ms": 15.2229999999981,
+      "gpu_ms": 0.0,
+      "render_cpu_ms": 3.24468666553497,
+      "triangles": 3268094,
+      "render_scale": 0.699999988079071,
+      "draw_calls": 1570,
+      "primitives": 1046472
+    },
+    "procedural view2 full": {
+      "fps_avg": 67.0753043262452,
+      "frame_p50_ms": 13.872000000003,
+      "frame_p99_ms": 18.7909999999974,
+      "gpu_ms": 0.0,
+      "render_cpu_ms": 5.71551666816076,
+      "triangles": 3159472,
+      "render_scale": 0.699999988079071,
+      "draw_calls": 4413,
+      "primitives": 2703136
+    },
+    "procedural view2 no_post": {
+      "fps_avg": 73.102924287545,
+      "frame_p50_ms": 12.484999999986,
+      "frame_p99_ms": 18.6419999999925,
+      "gpu_ms": 0.0,
+      "render_cpu_ms": 5.36030999501546,
+      "triangles": 3159472,
+      "render_scale": 0.699999988079071,
+      "draw_calls": 4413,
+      "primitives": 2703136
+    },
+    "procedural view2 minimal": {
+      "fps_avg": 101.582623411883,
+      "frame_p50_ms": 8.79899999999907,
+      "frame_p99_ms": 15.6429999999964,
+      "gpu_ms": 0.0,
+      "render_cpu_ms": 3.41754667003949,
+      "triangles": 3159472,
+      "render_scale": 0.699999988079071,
+      "draw_calls": 1625,
+      "primitives": 1047460
+    },
+    "procedural orbit": {
+      "frames": 600,
+      "fps_avg": 63.8219588597272,
+      "frame_p50_ms": 14.2079999999987,
+      "frame_p95_ms": 22.7820000000065,
+      "frame_p99_ms": 25.8780000000115,
+      "frame_max_ms": 44.1309999999939,
+      "triangles": 3486774,
+      "meshes": 5813,
+      "render_scale": 0.699999988079071
+    },
+    "procedural play walk+dig": {
+      "frames": 641,
+      "fps_avg": 64.0591174712298,
+      "frame_p50_ms": 13.8879999999917,
+      "frame_p99_ms": 25.4129999999859,
+      "frame_max_ms": 27.8560000000143,
+      "frames_over_16.7ms": 165,
+      "triangles": 3455204,
+      "bodies": 245,
+      "render_scale": 0.699999988079071
+    },
+    "procedural play fire": {
+      "frames": 711,
+      "fps_avg": 71.0798062270508,
+      "frame_p50_ms": 12.5059999999939,
+      "frame_p99_ms": 24.9839999999967,
+      "frame_max_ms": 26.0310000000172,
+      "frames_over_16.7ms": 147,
+      "triangles": 3325322,
+      "bodies": 236,
+      "render_scale": 0.699999988079071,
+      "orbit_min_m": 5.76,
+      "orbit_max_m": 6.1
+    },
+    "procedural play fly": {
+      "frames": 682,
+      "fps_avg": 68.1759679712902,
+      "frame_p50_ms": 13.1460000000079,
+      "frame_p99_ms": 26.377999999997,
+      "frame_max_ms": 27.6190000000061,
+      "frames_over_16.7ms": 176,
+      "triangles": 3474602,
+      "bodies": 173,
+      "render_scale": 0.699999988079071
+    }
+  }
+}

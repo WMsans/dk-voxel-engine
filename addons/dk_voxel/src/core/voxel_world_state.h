@@ -4,6 +4,7 @@
 #include "voxel_volume.h"
 
 #include <godot_cpp/classes/global_constants.hpp>
+#include <godot_cpp/classes/image_texture3d.hpp>
 #include <godot_cpp/classes/material.hpp>
 #include <godot_cpp/classes/ref.hpp>
 #include <godot_cpp/classes/shader_material.hpp>
@@ -34,6 +35,8 @@ class VoxelWorld;
 
 namespace dkv {
 
+struct ChemState;
+
 struct WorldState {
 	// A chunk the node tracks: its render/physics RIDs, the version its mesh was built from, and its LOD.
 	struct Chunk {
@@ -53,6 +56,7 @@ struct WorldState {
 		bool split = false; // far levels: its children are all meshed and drawn in its place
 		bool out_of_reach = false; // far levels: generated but not meshed, because no viewer reached it yet
 		uint32_t version = 1, queued_version = 0, applied_version = 0; // version bumps on every edit
+		uint64_t chem_remesh_ms = 0; // the last chemistry remesh of this chunk, so a burning chunk trails the 4 Hz batch
 		int32_t tris = 0;
 	};
 	// One viewer driving LOD, collision and (endless) streaming, in the world's local space.
@@ -62,6 +66,7 @@ struct WorldState {
 		float view_distance = 160.0f;
 		float vertical_view_distance = 96.0f;
 		float collision_distance = 40.0f;
+		float chemistry_distance = 20.0f; // only cells this close to a viewer are stepped
 	};
 	// An unloaded edited chunk, kept in memory until something generates it again.
 	struct StoredChunk {
@@ -91,6 +96,10 @@ struct WorldState {
 	};
 
 	std::unique_ptr<Volume> vol;
+	// The chemistry Sim, its thread and the snapshot the node reads. ChemState is incomplete here, so the
+	// destructor below is out of line, where voxel_chemistry.h is included.
+	std::unique_ptr<ChemState> chem;
+	bool chemistry_enabled = true;
 	std::vector<Chunk> chunks; // bounded: one per chunk in the bounds, indexed as in the Volume
 	std::unordered_map<ChunkKey, int32_t, ChunkKeyHash> chunk_lookup; // endless: key -> index in chunks
 	std::unordered_map<ChunkKey, StoredChunk, ChunkKeyHash> store; // endless: unloaded edits
@@ -116,6 +125,19 @@ struct WorldState {
 	Ref<Material> material;
 	Ref<ShaderMaterial> fragment_material; // `material` in object space, made on first use (get_fragment_material)
 	RID fragment_pushed; // the fragment material the arrays were last pushed to
+	// Task 8: the snapshot's one RGBA8 cube and the world-space corner/size the shader maps it with, plus the
+	// snapshot identity last uploaded (generation + content hash), so an unchanged snapshot is not re-uploaded.
+	Ref<ImageTexture3D> chem_texture;
+	Vector3 chem_origin;
+	float chem_size = 0.0f;
+	uint64_t chem_tex_gen = 0;
+	uint64_t chem_tex_hash = 0;
+	bool chem_tex_uploaded = false;
+	float chem_tex_t = 0.0f; // seconds since the last chemistry cube upload
+	std::vector<Ref<Image>> chem_slices; // reused upload staging, so a re-upload does not allocate `side` Images
+	std::vector<PackedByteArray> chem_bytes;
+	int chem_max_batch = 0; // test hook: most transitions any one frame has applied
+	int chem_max_remesh = 0; // test hook: most chunk version bumps any one frame has made
 	Ref<VoxelGenerator> generator;
 	Ref<VoxelMaterialSet> material_set;
 	float cell_size = 0.5f;
@@ -171,6 +193,7 @@ struct WorldState {
 	int ncz() const { return vol->bmax[2] - vol->bmin[2]; }
 	int chunk_index(int x, int y, int z) const { return ((int)((size_t)(z - vol->bmin[2]) * ncy() + (y - vol->bmin[1])) * ncx() + (x - vol->bmin[0])); }
 	Transform3D chunk_transform(const Transform3D &gx, const Chunk &c) const { return gx * Transform3D(Basis(), c.offset); }
+	~WorldState();
 };
 
 // voxel_chunks.cpp: chunk RID lifecycle.
