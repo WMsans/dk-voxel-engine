@@ -279,7 +279,8 @@ From the decompilation (`zeldaret/botw`, `src/KingSystem/Chemical/chmSystemConfi
 
 Placed water that stands where it is put: it does not flow, spread or refill. A material def with
 `liquid = true` is the set's water (at most one per set, and its id below 128); building with that id places
-water, digging drains it, and it saves, streams and mirrors into far levels like any edit.
+water, digging drains it, and it saves and streams like any edit. Far levels are generator-only, so placed water
+shows within `view_distance`; generated water shows in the far levels too.
 
 - **The liquid flag.** A water voxel is an air voxel with bit 7 of its material byte set: `{d < 128, m | 0x80}`.
   The low 7 bits keep the material the air voxel already had, so the terrain mesh, its material blend, its
@@ -315,6 +316,16 @@ water, digging drains it, and it saves, streams and mirrors into far levels like
   voxel), and a material whose `melted_material` is the water id melts into water standing where it was. Solid cells
   touching water are soaked, so fire dies at the shoreline; a burning fragment dropped in water goes out. The demo
   freezes its pond with frost and melts the ice back with fire (`--shot`'s `_frozen` and `_melted` views).
+- **Limits.**
+  - `VoxelSceneColorEffect.material` is set at export: replacing `world.water_material` at runtime needs the
+    effect's `material` set to the new one too (else the new material gets no `scene_color_tex`, and the copy
+    follows the old one's `water_in_view`).
+  - The scene copy and the underwater effect keep one texture each, rebuilt when the viewport size changes: one 3D
+    viewport only.
+  - Both assume an rgba16f colour buffer and no MSAA.
+  - `raycast(..., hit_liquid = true)` started inside water returns the origin.
+  - A submerged plateau more than 4 samples from the wall at the waterline can leave a hole in the surface (the
+    mesher's shelf reach). Placed ponds are fine; a lake generator needs a mesher fix first.
 
 ```gdscript
 world.build_sphere(pos, 3.0, WATER)                    # fills air only; never replaces terrain

@@ -354,6 +354,13 @@ follows their notes.
 
 ## Deviations and measurements
 
+- **Goal 1, far levels (final review).** Placed water does not mirror into far levels: they are filled from the
+  generator only, so no edit reaches them. Placed water shows within `view_distance`; generated water shows in the
+  far levels too.
+- **Camera uniforms (final review).** With the caustics in `VoxelUnderwaterEffect` (Task 9), `VoxelWorld` pushes only
+  `water_camera_in`, to the water material; the terrain push, `water_camera_level` and the terrain's
+  `water_normal_tex` are gone (Underwater view 3 is superseded).
+
 ### Render order (Task 6 probe, Godot 4.7.2, Metal, M1)
 
 Probe: a `CompositorEffect` whose compute fills the colour buffer with pure red, at each callback in turn, and
