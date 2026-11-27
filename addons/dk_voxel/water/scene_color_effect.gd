@@ -52,6 +52,8 @@ func _init_rd() -> void:
 func _notification(what: int) -> void:
 	if what != NOTIFICATION_PREDELETE or not _rd:
 		return
+	if material: # fall back to plain alpha rather than compose a freed texture
+		material.set_shader_parameter(&"scene_color_ready", false)
 	_tex.texture_rd_rid = RID() # nothing may point at the copy once it is freed
 	for rid in _pending + [_copy, _shader]: # freeing the shader frees its pipeline
 		if rid.is_valid():

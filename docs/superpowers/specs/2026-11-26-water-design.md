@@ -447,9 +447,20 @@ in the same `Compositor` array, and copies the colour buffer into an RGBA16F tex
 ### Task 7 review round 1
 
 - **Shore fade (deviation from Shading 1):** after `alpha = mix(alpha, 1, fresnel^4)` the shader multiplies
-  `alpha *= shore_fade`, `shore_fade = smoothstep(0, 0.15, t)` (t = water along the ray, metres). Without it alpha at
-  the waterline is the 0.25 floor raised by fresnel^4 (~0.57 at the grazing shore views), a hard ellipse around every
-  shore. Clarity, not foam. Task 8 multiplies its reflection and highlight by the same `shore_fade`.
+  `alpha *= shore_fade`. Without it alpha at the waterline is the 0.25 floor raised by fresnel^4 (~0.57 at the grazing
+  shore views), a hard ellipse around every shore. Clarity, not foam. Task 8 multiplies its reflection and highlight
+  by the same `shore_fade`.
+  - Top faces: `smoothstep(0, max(shore_fade_depth, 6 * fwidth(depth_v)), depth_v)`, `depth_v` = the water level
+    minus the bed's world y from the unrefracted depth sample; uniform `shore_fade_depth = 0.75` m. Side faces:
+    `smoothstep(0, 0.15, t)`.
+  - Round 1 faded on `t` (0.15 m along the ray) for every face. That fails at far and grazing banks: one pixel there
+    spans ~0.2 m of ray, so the fade fit in under a pixel (r1l_3 far bank: luminance 132 -> 105 in 1 px). Fading on the
+    vertical depth, with the fwidth floor keeping the ramp at least ~6 px wide, fixes it. Luminance profiles across
+    the banks (round 1 -> round 2): level far bank (col 1100) max 1-px step 26 -> 3, 10-90% width 3 -> 24 px; level far
+    bank centre (col 960) 36 -> 3, 0 -> 17 px; procedural far bank (col 1000) 76 -> 9, ramp ~1 -> ~27 px; procedural
+    right bank (row 600) 11 -> 2 over 70 px; procedural left bank (row 640) 14 -> 3, 5 -> 98 px. The remaining
+    sharp steps in those views are terrain: the cel outline on the near bowl lip, the mountain's cel shadow band, grass
+    flecks, the same in a dry part of the frame.
 - **`water_color` is `source_color`** (sRGB (0.13, 0.20, 0.27), linear ~(0.015, 0.033, 0.06)); as a plain vec3 it
   displayed as light grey.
 - **Fallback without a live copy:** `uniform bool scene_color_ready` (default false), set by

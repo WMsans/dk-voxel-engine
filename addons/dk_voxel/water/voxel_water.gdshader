@@ -16,6 +16,8 @@ render_mode blend_mix, cull_disabled, depth_draw_opaque;
 
 uniform vec3 water_color : source_color = vec3(0.13, 0.20, 0.27);
 uniform float refraction_intensity = 2.0;
+// Top faces fade in over this much water depth below the surface (metres), so shores have no line.
+uniform float shore_fade_depth = 0.75;
 uniform sampler2D scene_color_tex : filter_linear, repeat_disable;
 uniform bool scene_color_ready = false; // set by VoxelSceneColorEffect while scene_color_tex is live
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest, repeat_disable;
@@ -53,7 +55,8 @@ void fragment() {
 
 	// Water thickness behind the pixel along the view ray, metres.
 	float frag_dist = length(VERTEX);
-	float t = length(scene_view_pos(SCREEN_UV, INV_PROJECTION_MATRIX)) - frag_dist;
+	vec3 scene0 = scene_view_pos(SCREEN_UV, INV_PROJECTION_MATRIX);
+	float t = length(scene0) - frag_dist;
 
 	// Refraction: a drifting slope offsets the screen uv, less with distance and in thin water. Rejected where the
 	// sample there is in front of the water (a foreground object) or, seen through a top face, above the water
@@ -72,9 +75,14 @@ void fragment() {
 	// Clear in the shallows, toward water_color with depth, opaque at grazing angles.
 	float alpha = 0.25 + 0.75 * (1.0 - exp(-0.075 * max(t, 0.0)));
 	alpha = mix(alpha, 1.0, pow(fresnel, 4.0));
-	// Clarity at the waterline: everything the water adds fades out over the first 15 cm of water along the ray,
-	// so the surface meets the shore with no line (the fresnel term alone puts ~0.57 there at grazing views).
-	float shore_fade = smoothstep(0.0, 0.15, t);
+	// Clarity at the waterline: everything the water adds fades in with the water under it, so the surface meets the
+	// shore with no line (the fresnel term alone puts ~0.57 there at grazing views). Top faces fade on the bed's depth
+	// below the surface (unrefracted), over at least shore_fade_depth and at least ~6 pixels: at a far bank one pixel
+	// spans metres of view ray, so a fade on the ray thickness would fit in one pixel. Side faces fade on the ray.
+	float depth_v = wpos.y - (INV_VIEW_MATRIX * vec4(scene0, 1.0)).y;
+	float shore_fade = ng.y > 0.5
+			? smoothstep(0.0, max(shore_fade_depth, 6.0 * fwidth(depth_v)), depth_v)
+			: smoothstep(0.0, 0.15, t);
 	alpha *= shore_fade;
 
 	if (scene_color_ready) {
