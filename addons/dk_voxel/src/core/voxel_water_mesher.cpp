@@ -38,9 +38,9 @@ void Volume::mesh_water(const uint8_t *D, const uint8_t *M, MeshData &out) const
 	auto vert = [&](int i, int j, int k) -> int32_t {
 		int32_t &id = cellv[CI(i, j, k)];
 		if (id >= 0) return id;
-		Vec3 sum;
+		Vec3 sum, nr; // nr: the water-to-air directions of the water-air crossings
 		int n = 0;
-		bool shore = false;
+		bool shore = false, level = false; // level: a water-air crossing along y, i.e. the cell holds a waterline
 		for (int a = 0; a < 3; a++) {
 			const int u = (a + 1) % 3, v = (a + 2) % 3;
 			for (int e = 0; e < 4; e++) {
@@ -54,6 +54,10 @@ void Volume::mesh_water(const uint8_t *D, const uint8_t *M, MeshData &out) const
 				// terrain mesher puts it.
 				const bool solid = F[l0] == 1 || F[l1] == 1;
 				shore |= solid;
+				if (!solid) {
+					nr[a] += F[l0] == 2 ? 1.0f : -1.0f;
+					level |= a == 1;
+				}
 				Vec3 p((float)(c0[0] - i), (float)(c0[1] - j), (float)(c0[2] - k));
 				p[a] += solid ? (127.5f - D[l0]) / ((float)D[l1] - D[l0]) : 0.5f;
 				sum = sum + p;
@@ -61,31 +65,30 @@ void Volume::mesh_water(const uint8_t *D, const uint8_t *M, MeshData &out) const
 			}
 		}
 		Vec3 f = sum * (1.0f / n);
-		float dc[8], ic[8][3];
-		for (int c = 0; c < 8; c++) {
-			const int x = i + (c & 1), y = j + ((c >> 1) & 1), z = k + (c >> 2);
-			dc[c] = D[LI(x, y, z)];
-			ic[c][0] = (F[LI(x + 1, y, z)] != 0) - (F[LI(x - 1, y, z)] != 0);
-			ic[c][1] = (F[LI(x, y + 1, z)] != 0) - (F[LI(x, y - 1, z)] != 0);
-			ic[c][2] = (F[LI(x, y, z + 1)] != 0) - (F[LI(x, y, z - 1)] != 0);
-		}
-		// At a shore the mean lies off the terrain, inside the water: pull it onto the terrain's iso (two Newton
-		// steps on the trilinear density), so the waterline meets the shore with no gap.
-		for (int it = 0; shore && it < 2; it++) {
-			Vec3 g;
-			const float d = trilerp(dc, f, g);
+		// A waterline cell keeps the water height (its water-air y crossings all sit at the midpoint), so a flat
+		// top stays flat up to the rim and the shore.
+		if (level) f.y = 0.5f;
+		// At a shore the mean lies off the terrain, inside the water: pull it onto the terrain's iso (Newton steps
+		// on the density, trilinear over the samples; across only, in x and z, in a waterline cell), so the
+		// waterline meets the shore with no gap. Where the wall meets the waterline can be in the next cell, so
+		// the vertex may move up to one cell out. Done in the cell's own frame, so a border cell gives the same
+		// bits in both chunks.
+		for (int it = 0; shore && it < 4; it++) {
+			int b[3];
+			Vec3 t, g;
+			for (int a = 0; a < 3; a++) {
+				b[a] = std::min((int)std::floor(f[a]), 1); // f stays in [-1, 2]
+				t[a] = f[a] - b[a];
+			}
+			float dc[8];
+			for (int c = 0; c < 8; c++) dc[c] = D[LI(i + b[0] + (c & 1), j + b[1] + ((c >> 1) & 1), k + b[2] + (c >> 2))];
+			const float d = trilerp(dc, t, g);
+			if (level) g.y = 0;
 			if (g.dot(g) < 1e-6f) break;
 			f = f + g * ((127.5f - d) / g.dot(g));
-			for (int a = 0; a < 3; a++) f[a] = std::clamp(f[a], 0.0f, 1.0f);
+			for (int a = 0; a < 3; a++) f[a] = std::clamp(f[a], -1.0f, 2.0f);
 		}
-		// Normal: the central difference of the filled indicator, out of the water.
-		Vec3 nr;
-		for (int a = 0; a < 3; a++) {
-			float v[8];
-			for (int c = 0; c < 8; c++) v[c] = ic[c][a];
-			Vec3 unused;
-			nr[a] = -trilerp(v, f, unused);
-		}
+		// Normal: out of the water across its water-air crossings only, so terrain at a shore does not tilt it.
 		nr = nr.norm();
 		id = (int32_t)(out.wpos.size() / 3);
 		// Snapped as the terrain's vertices are (voxel_mesher.cpp emit), so a border vertex is bit-exact from either chunk.

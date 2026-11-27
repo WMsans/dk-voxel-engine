@@ -594,7 +594,7 @@ int main() {
 		struct Wet {
 			std::vector<std::array<Vec3, 3>> tri; // world space, clockwise front
 			long tris = 0, bad_normals = 0;
-			float top_y_min = 1e9f, top_y_max = -1e9f; // over the triangles facing straight up
+			float top_y_min = 1e9f, top_y_max = -1e9f, top_ny_min = 1; // over every vertex of the upward-facing triangles
 			long tris_below(float y) const {
 				long n = 0;
 				for (auto &t : tri) n += std::max({t[0].y, t[1].y, t[2].y}) < y;
@@ -618,17 +618,22 @@ int main() {
 		auto add_water = [](Wet &w, const MeshData &m, Vec3 origin) {
 			for (size_t i = 0; i < m.widx.size(); i += 3) {
 				std::array<Vec3, 3> p;
-				Vec3 n;
+				Vec3 n, vn[3];
 				for (int c = 0; c < 3; c++) {
 					int id = m.widx[i + c];
 					p[c] = Vec3(m.wpos[id * 3], m.wpos[id * 3 + 1], m.wpos[id * 3 + 2]) + origin;
-					n = n + Vec3(m.wnrm[id * 3], m.wnrm[id * 3 + 1], m.wnrm[id * 3 + 2]);
+					vn[c] = Vec3(m.wnrm[id * 3], m.wnrm[id * 3 + 1], m.wnrm[id * 3 + 2]);
+					n = n + vn[c];
 				}
 				Vec3 fn = (p[2] - p[0]).cross(p[1] - p[0]); // clockwise front
 				if (fn.len() < 1e-9f) continue;
 				if (fn.norm().dot(n.norm()) < 0) w.bad_normals++;
-				if (fn.norm().y > 0.999f)
-					for (auto &q : p) w.top_y_min = std::min(w.top_y_min, q.y), w.top_y_max = std::max(w.top_y_max, q.y);
+				if (fn.norm().y > 0.5f) // the top sheet, its rim and shore ring included
+					for (int c = 0; c < 3; c++) {
+						w.top_y_min = std::min(w.top_y_min, p[c].y);
+						w.top_y_max = std::max(w.top_y_max, p[c].y);
+						w.top_ny_min = std::min(w.top_ny_min, vn[c].y);
+					}
 				w.tri.push_back(p);
 				w.tris++;
 			}
@@ -696,10 +701,12 @@ int main() {
 			long boundary = 0;
 			for (auto &e : w.open_edges())
 				for (Vec3 p : {e.first, e.second}) gap = std::max(gap, std::fabs((p - c).len() - R)), boundary++;
-			printf("  basin: %ld water tris, %ld shore edge ends, shore gap %.4f m, top %.4f..%.4f m\n", w.tris, boundary, gap, w.top_y_min, w.top_y_max);
+			printf("  basin: %ld water tris, %ld shore edge ends, shore gap %.4f m, top %.4f..%.4f m, top n.y >= %.4f\n", w.tris, boundary, gap, w.top_y_min, w.top_y_max, w.top_ny_min);
 			CHECK(w.tris > 0 && boundary > 0, "no water in the basin (%ld tris)", w.tris);
 			CHECK(gap < 0.05f, "water surface stops short of the shore by %f m", gap); // max distance from each top-sheet boundary vertex to the terrain surface
 			CHECK(w.bad_normals == 0, "%ld basin water normals point into the water", w.bad_normals);
+			CHECK(w.top_y_min == w.top_y_max && w.top_y_min == 2.75f, "the basin's top sheet is not flat at 2.75 m to the shore: %f..%f", w.top_y_min, w.top_y_max);
+			CHECK(w.top_ny_min > 0.999f, "a shore normal leans off vertical: n.y %f", w.top_ny_min);
 		}
 
 		{ // a chunk holding only water and air, in uniform blocks (no terrain): water fills the lower block layer
