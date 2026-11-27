@@ -226,6 +226,7 @@ func water_checks() -> void:
 	uw.underwater_changed.connect(func(_on: bool) -> void: flips[0] += 1)
 	var fog := func() -> Array: return VoxelUnderwater.FOG_FIELDS.map(func(f: StringName) -> Variant: return env.get(f))
 	var env_before: Array = fog.call()
+	wmat.shader = VoxelUnderwater.SHADER
 	for i in 7: # bob across the surface, ending above it
 		cam.position.y = level + (0.6 if i % 2 == 0 else -0.6)
 		await process_frame
@@ -234,6 +235,7 @@ func water_checks() -> void:
 		check(uw.effect.enabled == uw.is_underwater and (env.fog_mode == Environment.FOG_MODE_DEPTH) == uw.is_underwater
 				and env.fog_sky_affect == (1.0 if uw.is_underwater else 0.0)
 				and (not uw.is_underwater or is_equal_approx(uw.effect.water_level, level)), "effect, its level and water fog follow the state at bob %d" % i)
+		check(wmat.shader == (VoxelUnderwater.SHADER_UNDER if uw.is_underwater else VoxelUnderwater.SHADER), "unshaded water shader only while under water, bob %d" % i)
 	check(flips[0] == 6, "underwater_changed once per crossing (%d)" % flips[0])
 	check(fog.call() == env_before, "fog restored exactly after leaving the water (all %d fields)" % env_before.size())
 	cam.position.y = level - 0.6
@@ -241,7 +243,9 @@ func water_checks() -> void:
 	await process_frame
 	check(uw.is_underwater and fog.call() != env_before, "under water again before removing the node")
 	root.remove_child(uw)
-	check(fog.call() == env_before and not uw.effect.enabled, "removing the node under water restores the fog and disables the effect")
+	check(fog.call() == env_before and not uw.effect.enabled and wmat.shader == VoxelUnderwater.SHADER,
+			"removing the node under water restores the fog and the water shader and disables the effect")
+	wmat.shader = null
 	uw.free()
 	we.free()
 	# save directory round trip: reset() writes the edited chunks and rebuilds from them
