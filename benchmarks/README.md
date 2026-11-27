@@ -39,41 +39,42 @@ triangles); the level profile never leaves native resolution.
 
 The extension only ships a `template_debug` build, so numbers are for that build.
 
-Fire phase (`render_2026-11-26T17-02-14`):
+Fire phase (`render_2026-11-26T17-44-34`):
 
 | | p50 | p99 | render scale |
 |---|---|---|---|
-| level play fire | 12.3 | 14.3 | 0.95 |
-| procedural play fire | 12.6 | 26.6 | 0.7 |
+| level play fire | 12.3 | 14.0 | 1.0 |
+| procedural play fire | 12.2 | 22.0 | 0.7 |
 
 The grove fire covers the five trees and the grass at their feet in the procedural profile, and the planted
 tree in the level profile. The player moves around a 6 m ring inside the grove at the 7 m/s walk speed, facing
 along it, so the trees stay 5–17 m away and inside the 20 m `chemistry_distance` zone for the whole 10 s. The
 fire is lit at ignition and burns out inside the 10 s; the row records the ring it actually traced
-(`orbit_min_m` / `orbit_max_m`: 5.73–6.14 m here) and `burning_at_end`, the burning cells left at the end of
+(`orbit_min_m` / `orbit_max_m`: 5.66–6.42 m here) and `burning_at_end`, the burning cells left at the end of
 the 10 s (0 here, i.e. it burned out inside them). The script fails if the ring leaves 6 ± 0.5 m: the
-glide pins the body to the ring, so the only expected drift is the body's collision response (0.14 m in the
-recorded run), and that band still catches a walk that drifts off it (the old tangent sign swept 5.12–8.83 m,
-which a 3 m band accepted). The walk before this one went straight out, left the chemistry zone about 7 s in,
-so its last third had no chemistry in it (it read 20.8).
+glide pins the body to the ring, so the only expected drift is the body's collision response (0.76 m in the
+recorded run, inside the band), and that band still catches a walk that drifts off it (the old tangent sign
+swept 5.12–8.83 m, which a 3 m band accepted).
 
-The ring is glided along the ground, not walked with physics: it crosses a 10 m step (the terrain around the
-grove is 10–30 m), where a walking body falls off, is blocked, and drifts 8.8–10 m out against the tree ring.
-The initial facing is `UP × radial` in `light_grove()`; the opposite cross product curves the walk *away*
-from the centre (a 6 m circle centred 12 m out, i.e. a 6–18 m sweep through the 11 m tree ring).
+**The procedural target is still not met: 22.0 ms p99 with the grove burning, against 16.7.** The same run's
+procedural orbit reads 23.1, walk+dig 23.6 and fly 21.3 (p50 12.2–13.6), so the machine tail again dominates
+and the fire phase is not the worst row; the bounded level fire is 14.0. A back-to-back probe of only the fire
+phase reads 18.2–20.3 ms p99 with chemistry and 16.7–17.4 with `chemistry_enabled = false` (p50 11.7–12.3
+both). Before this fix wave the same probe read 19.5–23.1 with chemistry and 15.1–16.3 without, so the
+chemistry-only tail is down by roughly 2–3 ms.
 
-The target is not met: **26.6 ms p99 with the grove burning, against 16.7**. Every procedural row on this
-run carries the same tail (walk+dig 25.8, fly 26.2, orbit p99 25.8) with p50 at 12.6–14.1, so the machine is
-still adding stalls (a 1080p animated wallpaper and WindowServer, ~35 % of a core); the bounded level
-profile is 14.3. A back-to-back probe of only the fire phase reads 22 ms p99 with chemistry and 17–18 ms with
-`chemistry_enabled = false` (p50 13–14 both), so the fire adds about 4–5 ms.
+What changed in the fix wave:
 
-The 0.25 s transition batch is now applied a bounded 128 changes per frame (it used to be one `apply_cells`
-of up to 1573 changes, 4.3 ms), with the remainder carried to the next frame, one chunk version bump and one
-`terrain_edited` per batch. Pre/post probe p99 is 20.4–20.6 vs 20.3–20.5: the cap removes the single batch
-frame (the suite asserts no frame applies more than 128) but does not move p99, because the tail is the
-batch's remesh and collision rebuild, which still land once per batch, plus the ~0.7 ms cube upload. **The
-anti-goal is therefore unmet by chemistry**: a follow-up task needs to budget that residual (a chemistry
-batch's remesh/collision, or the upload), not the apply. The earlier `ImageTexture3D.update()` instead of
-`create()` took an upload from 1.2 to 0.7 ms and, on the previous straight walk, the procedural fire p99 from
-24.6 to 20.8.
+- The 0.25 s transition batch is still applied a bounded 128 changes per frame, with one `terrain_edited` per
+  batch. Its chunk version bumps are now queued: at most 8 chunks a frame, and a chunk waits 0.5 s between
+  chemistry remeshes, so the batch's remesh and collision rebuild no longer land together. A queued change is
+  delayed, never dropped; the suite asserts the final shape and the 8-chunk cap.
+- The chemistry cube uploads at 2 Hz instead of on every changed 10 Hz snapshot, and reuses its staging
+  `Image`s/byte arrays. It still uploads at once on a new cube or generation and clears at once when no
+  viewer is watching. `get_chemistry` reads the latest snapshot, not the texture, so queries stay at 10 Hz.
+- The residual is the full-cube upload (Godot has no partial 3D update) plus the machine's frame tail. The
+  target is recorded as missed, not relabelled.
+
+The earlier `ImageTexture3D.update()` instead of `create()` took an upload from 1.2 to 0.7 ms; the apply cap
+removed the single 4.3 ms batch frame but did not move p99, which is why this wave budgets the remesh and
+upload instead.

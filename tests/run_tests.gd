@@ -1094,6 +1094,35 @@ func _initialize() -> void:
 	cm.free()
 	cmv.free()
 
+	# Chemistry Task 10 fix: a batch's chunk remeshes are paced too. A thin slab across sixteen chunks melts in
+	# one gather; pre-fix every touched chunk was version-bumped (and its collision rebuilt) on one frame.
+	var cp := VoxelWorld.new()
+	cp.bounds_size = Vector3i(8, 8, 8)
+	cp.cell_size = 1.0
+	var pdefs: Array[VoxelMaterialDef] = []
+	for i in 2:
+		var pd := VoxelMaterialDef.new()
+		if i == 1:
+			pd.chem_melt_temperature = 100.0
+			pd.chem_melted_material = 2
+		pdefs.append(pd)
+	var pset := VoxelMaterialSet.new()
+	pset.materials = pdefs
+	cp.material_set = pset
+	root.add_child(cp)
+	cp.build_box(Transform3D(Basis(), Vector3(32, 32, 32)), Vector3(20, 0.6, 20), 1) # slab over 4x4 chunk columns
+	var cpv := VoxelViewer.new()
+	cpv.position = Vector3(32, 40, 32)
+	root.add_child(cpv)
+	check(await await_ready(cp, AABB(Vector3(10, 30, 10), Vector3(55, 6, 55))), "chemistry: the paced-remesh slab is ready")
+	cp.add_element_box(Transform3D(Basis(), Vector3(32, 32, 32)), Vector3(21, 2, 21), {temperature = 600.0}, 1.0)
+	var paced := await await_chem(10.0, func() -> bool: return cp.get_chem_max_remesh() > 0)
+	check(paced, "chemistry: the melt batch queued its chunk remeshes")
+	check(cp.get_chem_max_remesh() > 0 and cp.get_chem_max_remesh() <= 8,
+			"chemistry: at most 8 chunks remesh a frame (max %d)" % cp.get_chem_max_remesh())
+	cp.free()
+	cpv.free()
+
 	# Chemistry pauses outside every viewer's chemistry_distance and resumes when one returns. The viewer moves
 	# 60 m, past the 20 m chemistry distance but inside the view distance, so the chunk stays loaded.
 	var c2 := VoxelWorld.new()
@@ -1157,6 +1186,40 @@ func _initialize() -> void:
 	c3.free()
 	cv3.free()
 	rm_dir(chem_save)
+
+	# Chemistry: chemistry_rate is clamped, so a game cannot busy-loop the tick, cube hash and upload at 100 Hz.
+	var cr := VoxelWorld.new()
+	root.add_child(cr)
+	cr.chemistry_rate = 100.0
+	check(is_equal_approx(cr.get_chemistry_rate(), 60.0), "chemistry: chemistry_rate clamps to 60 Hz (%.1f)" % cr.get_chemistry_rate())
+	cr.free()
+
+	# Chemistry anti-goal: wetting or warming a voxel never remeshes. The element changes state (proved by
+	# get_chemistry) but adds no pending jobs and moves no triangle.
+	var c15 := VoxelWorld.new()
+	c15.bounds_size = Vector3i(4, 4, 4)
+	c15.cell_size = 0.5
+	root.add_child(c15)
+	c15.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3) # inert stone slab, top y = 2
+	var cv15 := VoxelViewer.new()
+	cv15.position = Vector3(16, 8, 16)
+	root.add_child(cv15)
+	check(await await_ready(c15, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "chemistry: the wet/warm slab is ready")
+	await await_idle(c15)
+	var before15 := c15.get_stats()
+	var spot15 := Vector3(16, 1.8, 16)
+	c15.add_element_sphere(spot15, 3.0, {wetness = 1.0, temperature = 60.0}, 2.0)
+	var state15 := await await_chem(3.0, func() -> bool:
+		var q: Dictionary = c15.get_chemistry(spot15)
+		return q.wetness > 0.3 and q.temperature > 30.0)
+	check(state15, "chemistry: the slab got wet and warm")
+	await await_idle(c15)
+	var after15 := c15.get_stats()
+	check(c15.get_pending_count() == 0, "chemistry: wet/warm state queued no remesh or collision (%d)" % c15.get_pending_count())
+	check(after15.meshes == before15.meshes and after15.triangles == before15.triangles,
+			"chemistry: wet/warm state remeshed a chunk (%d -> %d meshes, %d -> %d tris)" % [before15.meshes, after15.meshes, before15.triangles, after15.triangles])
+	c15.free()
+	cv15.free()
 
 	# Chemistry Review Focus 4: a material set with no chemistry properties stays inert. The element heats one
 	# cell, nothing transitions, an untouched cell reads ambient, and the heat relaxes (0.05/s, the field's own

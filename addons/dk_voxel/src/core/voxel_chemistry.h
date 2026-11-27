@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 using namespace godot;
@@ -73,7 +74,7 @@ struct ChemState {
 	// state across. stop() is idempotent.
 	void start(const Volume &vol, uint64_t gen);
 	void stop();
-	void set_rate(float hz);
+	void set_rate(float hz); // clamped to 0.1..60 Hz: a higher rate busy-loops the tick, cube hash and upload
 	void set_zones(const std::vector<chem::Zone> &zones);
 	void set_material_props(const chem::MaterialProps table[256]); // copies into `props` and queues the update
 	void set_ambient(float v);
@@ -95,6 +96,11 @@ struct ChemState {
 	Snapshot latest; // main thread only: the last accepted snapshot (texture, burning points, bodies)
 	std::vector<chem::CellChange> pending; // transitions waiting for the next apply
 	std::vector<chem::CellChange> gathered; // transitions from snapshots, moved into `pending` every 0.25 s
+	// Chunks whose version waits for its bump: at most CHEM_REMESH_MAX are bumped a frame, so a batch's
+	// remesh and collision rebuild are spread rather than landing on one frame. A chunk already queued is
+	// not queued again; its remesh reads the volume when it finally runs, so it sees the newest change.
+	std::vector<ChunkKey> remesh;
+	std::unordered_set<ChunkKey, ChunkKeyHash> remesh_set;
 	float apply_t = 0.0f; // seconds since the last gather
 	// The batch being drained: the edit extent (cell coords) and removed volumes, emitted as one edit when
 	// the last slice has been applied.

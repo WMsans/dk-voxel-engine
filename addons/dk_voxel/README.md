@@ -162,11 +162,13 @@ terrain changes through the normal edit path, so the result remeshes, collides, 
 change materials, elements change each other, materials never change each other directly.
 
 Where it runs: only solid voxels inside a `VoxelViewer`'s `chemistry_distance` (default 20 m), on a worker
-thread at `chemistry_rate` (default 10 Hz). Per-cell state is a float deviation from rest for each field, so
+thread at `chemistry_rate` (default 10 Hz, clamped to 60). Per-cell state is a float deviation from rest for each field, so
 a world with nothing going on stores nothing and costs nothing. The main thread never waits on a tick: it
 posts elements, takes the previous tick's snapshot, gathers the snapshot's transitions every 0.25 s and
-applies that batch a bounded slice per frame (one chunk version bump and one `terrain_edited` per batch), and
-uploads the shader's state cube only when its content changed. Moving away pauses a fire in
+applies that batch a bounded slice per frame (one `terrain_edited` per batch). Its chunk version bumps are
+queued too: at most 8 chunks a frame, and a burning chunk waits 0.5 s between chemistry remeshes, so the
+batch's remesh and collision rebuild do not land together. The shader's state cube uploads at 2 Hz (and at
+once on a new cube); `get_chemistry` still reads the latest 10 Hz snapshot. Moving away pauses a fire in
 place and coming back resumes it; an unloaded chunk drops its state, the burned terrain stays. Only the
 terrain edits persist.
 
@@ -201,6 +203,7 @@ world.remove_element(fire)
 
 `get_chemistry(pos)` returns the fields at a point (`temperature` absolute, `wetness`, `charge`,
 `fire_strength`, `burning`), for gameplay such as damage near fire or a charged-metal puzzle.
+`fire_strength` is the strength while burning; a non-burning cell that holds an offer reads 0.
 `get_burning_points(aabb, max_points = 256)` is a sparse sample of burning cell centres for flames and
 smoke, as `demo/voxel_flames.gd` uses it. `chemistry_enabled` turns the layer off; `ambient_temperature`,
 `chemistry_rate` and `charge_speed` tune the world, and `VoxelViewer.chemistry_distance` its reach.
@@ -212,7 +215,9 @@ body that carries it and writes the piece's state back on the fragment; the game
 `fragment_burned_out` fires. Its properties are those of its dominant material by volume. While tracked it
 exchanges with the terrain as a sphere at its centre: hot or burning it lights the grass it lands on, and
 dropped into a fire it heats up. `merge_fragment` writes the fragment's state into the cells it builds, so
-a burning chunk fused into a wall keeps burning there; call `untrack_fragment` first.
+a burning chunk fused into a wall keeps burning there; call `untrack_fragment` first. A torn burning piece
+gets a whole `burn_duration`, not the mean remaining burn time of the cells it came from: the snapshot
+carries fire strength, not each cell's remaining burn.
 
 ```gdscript
 world.track_fragment(chunk, body)

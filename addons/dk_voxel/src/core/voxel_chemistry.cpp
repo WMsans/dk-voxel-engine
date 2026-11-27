@@ -35,6 +35,8 @@ void ChemState::start(const Volume &v, uint64_t g) {
 	latest = Snapshot(); // the old world's texture and burning points are gone
 	pending.clear();
 	gathered.clear();
+	remesh.clear();
+	remesh_set.clear();
 	apply_t = 0.0f;
 	for (int i = 0; i < 3; i++) drain_min[i] = drain_max[i] = drain_cmin[i] = drain_cmax[i] = 0;
 	drain_have = false;
@@ -57,7 +59,7 @@ void ChemState::stop() {
 
 void ChemState::set_rate(float hz) {
 	std::lock_guard lk(m);
-	rate = std::max(0.1f, hz);
+	rate = std::min(60.0f, std::max(0.1f, hz)); // above 60 Hz the thread busy-loops the cube hash and upload
 }
 
 void ChemState::set_zones(const std::vector<chem::Zone> &v) {

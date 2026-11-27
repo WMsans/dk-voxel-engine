@@ -56,6 +56,7 @@ struct WorldState {
 		bool split = false; // far levels: its children are all meshed and drawn in its place
 		bool out_of_reach = false; // far levels: generated but not meshed, because no viewer reached it yet
 		uint32_t version = 1, queued_version = 0, applied_version = 0; // version bumps on every edit
+		uint64_t chem_remesh_ms = 0; // the last chemistry remesh of this chunk, so a burning chunk trails the 4 Hz batch
 		int32_t tris = 0;
 	};
 	// One viewer driving LOD, collision and (endless) streaming, in the world's local space.
@@ -132,7 +133,11 @@ struct WorldState {
 	uint64_t chem_tex_gen = 0;
 	uint64_t chem_tex_hash = 0;
 	bool chem_tex_uploaded = false;
+	float chem_tex_t = 0.0f; // seconds since the last chemistry cube upload
+	std::vector<Ref<Image>> chem_slices; // reused upload staging, so a re-upload does not allocate `side` Images
+	std::vector<PackedByteArray> chem_bytes;
 	int chem_max_batch = 0; // test hook: most transitions any one frame has applied
+	int chem_max_remesh = 0; // test hook: most chunk version bumps any one frame has made
 	Ref<VoxelGenerator> generator;
 	Ref<VoxelMaterialSet> material_set;
 	float cell_size = 0.5f;

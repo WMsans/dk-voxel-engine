@@ -16,6 +16,8 @@ def generate(rule_files: list[str], out_dir: str) -> None:
             raise ValueError(f"{base}: rule files need a numeric NN_ prefix")
         with open(path, encoding="utf-8") as f:
             text = f.read()
+        # A commented-out macro must not register (and then fail the link): drop line comments first.
+        text = re.sub(r"//[^\n]*", "", text)
         for field in _FIELD.findall(text):
             if field in fields:
                 raise ValueError(f"duplicate field id: {field}")

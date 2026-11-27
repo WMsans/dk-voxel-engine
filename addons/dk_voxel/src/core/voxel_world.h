@@ -88,6 +88,7 @@ class VoxelWorld : public Node3D {
 	void chem_process(double delta);
 	void update_chemistry_texture();
 	void apply_chem_changes();
+	void drain_chem_remesh();
 	// Follows each tracked fragment's body to its node and applies the snapshot to it; a freed node is dropped
 	// quietly. Emits fragment_burned_out once for a body the sim reports burned out.
 	void process_fragments();
@@ -149,7 +150,8 @@ public:
 	void move_element(int id, const Transform3D &xf);
 	void remove_element(int id);
 	// The fields at a point: {temperature (absolute), wetness, charge, fire_strength, burning}. Decoded from the
-	// last snapshot's cube; outside it the point is at rest.
+	// last snapshot's cube; outside it the point is at rest. fire_strength is the strength while burning: a
+	// non-burning cell that merely holds an offer reads 0, because the cube does not carry a separate offer.
 	Dictionary get_chemistry(Vector3 pos);
 	// Burning cell centres inside `aabb` (global), for a game's flames and smoke.
 	PackedVector3Array get_burning_points(const AABB &aabb, int max_points = 256);
@@ -157,6 +159,8 @@ public:
 	Ref<Texture3D> get_chemistry_texture() const { return st->chem_texture; }
 	// Test hook: the most transitions any one frame has applied since the world was made.
 	int get_chem_max_batch() const { return st->chem_max_batch; }
+	// Test hook: the most chemistry chunk remeshes any one frame has queued since the world was made.
+	int get_chem_max_remesh() const { return st->chem_max_remesh; }
 	// True when every chunk under `aabb` (global) is loaded and meshed at its wanted LOD, and, with
 	// `need_collision`, has a body unless it has no surface.
 	bool is_area_ready(const AABB &aabb, bool need_collision = true);

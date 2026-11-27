@@ -270,6 +270,7 @@ void VoxelWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_burning_points", "aabb", "max_points"), &VoxelWorld::get_burning_points, DEFVAL(256));
 	ClassDB::bind_method(D_METHOD("get_chemistry_texture"), &VoxelWorld::get_chemistry_texture);
 	ClassDB::bind_method(D_METHOD("get_chem_max_batch"), &VoxelWorld::get_chem_max_batch);
+	ClassDB::bind_method(D_METHOD("get_chem_max_remesh"), &VoxelWorld::get_chem_max_remesh);
 	ClassDB::bind_method(D_METHOD("is_area_ready", "aabb", "need_collision"), &VoxelWorld::is_area_ready, DEFVAL(true));
 	ClassDB::bind_method(D_METHOD("set_lod_error", "lod", "error"), &VoxelWorld::set_lod_error);
 	ClassDB::bind_method(D_METHOD("get_world_size"), &VoxelWorld::get_world_size);
@@ -384,6 +385,7 @@ void VoxelWorld::reset() {
 	st->chem_origin = Vector3();
 	st->chem_size = 0.0f;
 	st->chem_tex_uploaded = false;
+	st->chem_tex_t = 0.0f;
 	dkv::push_chemistry_params(*st);
 }
 
@@ -776,6 +778,16 @@ static constexpr float CHEM_APPLY_SECONDS = 0.25f;
 // whole was the largest remaining main-thread cost. 128 changes is ~0.35 ms a frame, and the worst batch
 // drains in 13 frames, inside the 0.25 s until the next gather.
 static constexpr size_t CHEM_APPLY_MAX = 128;
+// A batch's chunks are version-bumped a few a frame: bumping every touched chunk at once queued all their
+// remeshes and collision rebuilds (~1 ms each) on one frame, which was the fire benchmark's p99 tail.
+static constexpr int CHEM_REMESH_MAX = 8;
+// A burning chunk is edited again every 0.25 s batch; remeshing it every batch churns the renderer and its
+// collision. A chunk waits 0.5 s (2 Hz) between chemistry remeshes; its queued change is never dropped, it is
+// just applied a little later, so the final shape still lands.
+static constexpr uint64_t CHEM_REMESH_MS = 500;
+// The cube is a visual: uploading every changed 10 Hz snapshot costs ~0.7 ms a frame it lands on. Uploading
+// at 2 Hz (and leaving the origin alone between uploads) keeps the shader's mapping and content in step.
+static constexpr float CHEM_TEX_SECONDS = 0.5f;
 
 void VoxelWorld::chem_process(double delta) {
 	std::vector<dkv::chem::Zone> zones;
@@ -783,10 +795,17 @@ void VoxelWorld::chem_process(double delta) {
 		for (const dkv::WorldState::Viewer &v : st->active_viewers)
 			zones.push_back({{v.pos.x, v.pos.y, v.pos.z}, v.chemistry_distance});
 	st->chem->set_zones(zones);
+	st->chem_tex_t += (float)delta;
 	if (st->chem->take(st->generation)) { // a snapshot from another generation is dropped in take()
 		st->chem->gathered.insert(st->chem->gathered.end(), st->chem->latest.changes.begin(), st->chem->latest.changes.end());
 		st->chem->latest.changes.clear();
-		update_chemistry_texture();
+		// Upload immediately on a new cube or generation, and clear at once when nobody is watching; otherwise
+		// throttle, so a changed snapshot does not re-upload the whole cube every 100 ms.
+		if (!st->chem_tex_uploaded || st->chem_tex_gen != st->chem->latest.gen || st->chem->latest.tex_side <= 0 ||
+				st->chem_tex_t >= CHEM_TEX_SECONDS) {
+			st->chem_tex_t = 0.0f;
+			update_chemistry_texture();
+		}
 	}
 	process_fragments();
 	st->chem->apply_t += (float)delta;
@@ -795,6 +814,7 @@ void VoxelWorld::chem_process(double delta) {
 		st->chem->pending.swap(st->chem->gathered);
 	}
 	apply_chem_changes(); // at most CHEM_APPLY_MAX transitions, so one frame never pays the whole batch
+	drain_chem_remesh(); // at most CHEM_REMESH_MAX chunks, so a batch's remeshes and collision rebuilds spread
 }
 
 void VoxelWorld::update_chemistry_texture() {
@@ -812,13 +832,19 @@ void VoxelWorld::update_chemistry_texture() {
 	// partial 3D upload, so a changed snapshot re-uploads the whole cube.
 	if (!st->chem_tex_uploaded || st->chem_tex_gen != s.gen || st->chem_tex_hash != s.tex_hash) {
 		const size_t slice_bytes = (size_t)side * side * 4;
+		if ((int)st->chem_slices.size() != side) { // a new cube size: make the staging images once
+			st->chem_slices.resize(side);
+			st->chem_bytes.resize(side);
+			for (int z = 0; z < side; z++) st->chem_slices[z] = Image::create(side, side, false, Image::FORMAT_RGBA8);
+		}
 		TypedArray<Ref<Image>> slices;
 		slices.resize(side);
 		for (int z = 0; z < side; z++) {
-			PackedByteArray bytes;
+			PackedByteArray &bytes = st->chem_bytes[z];
 			bytes.resize((int64_t)slice_bytes);
 			memcpy(bytes.ptrw(), &s.tex[(size_t)z * slice_bytes], slice_bytes);
-			slices[z] = Image::create_from_data(side, side, false, Image::FORMAT_RGBA8, bytes);
+			st->chem_slices[z]->set_data(side, side, false, Image::FORMAT_RGBA8, bytes);
+			slices[z] = st->chem_slices[z];
 		}
 		if (st->chem_texture.is_null()) st->chem_texture.instantiate();
 		// Reuse the texture when only its content changed: create() allocates and re-uploads a new one, which
@@ -869,13 +895,16 @@ void VoxelWorld::apply_chem_changes() {
 		chem.drain_chunk_have = false;
 		return;
 	}
-	// One version bump per chunk for the whole batch: bumping on every slice would remesh the same chunk once
-	// per slice while the worker still catches up with the previous version.
+	// One queued bump per chunk for the whole batch: bumping on every slice would remesh the same chunk once
+	// per slice while the worker still catches up with the previous version. The bumps themselves wait for
+	// drain_chem_remesh(), a few chunks a frame.
 	for (int z = chem.drain_cmin[2]; z <= chem.drain_cmax[2]; z++)
 		for (int y = chem.drain_cmin[1]; y <= chem.drain_cmax[1]; y++)
 			for (int x = chem.drain_cmin[0]; x <= chem.drain_cmax[0]; x++)
-				if (dkv::WorldState::Chunk *ch = find_chunk(x, y, z)) ch->version++;
-	st->need_scan = true;
+				if (find_chunk(x, y, z)) {
+					const dkv::ChunkKey k(x, y, z);
+					if (chem.remesh_set.insert(k).second) chem.remesh.push_back(k);
+				}
 	// shortcut: a chemistry edit does not reach the far levels; they regenerate from the generator when unloaded.
 	Dictionary removed;
 	float total = 0;
@@ -903,6 +932,36 @@ void VoxelWorld::apply_chem_changes() {
 	chem.drain_chunk_have = false;
 	chem.drain_changed = false;
 	for (float &v : chem.drain_removed) v = 0.0f;
+}
+
+void VoxelWorld::drain_chem_remesh() {
+	if (!st->vol) return;
+	dkv::ChemState &chem = *st->chem;
+	const uint64_t now = Time::get_singleton()->get_ticks_msec();
+	int bumped = 0;
+	for (size_t i = 0; i < chem.remesh.size();) {
+		const dkv::ChunkKey k = chem.remesh[i];
+		dkv::WorldState::Chunk *ch = find_chunk(k.x, k.y, k.z);
+		if (!ch) { // unloaded meanwhile: nothing to remesh
+			chem.remesh_set.erase(k);
+			chem.remesh[i] = chem.remesh.back();
+			chem.remesh.pop_back();
+			continue;
+		}
+		const bool due = ch->chem_remesh_ms == 0 || now - ch->chem_remesh_ms >= CHEM_REMESH_MS;
+		if (bumped < CHEM_REMESH_MAX && due) {
+			ch->version++;
+			ch->chem_remesh_ms = now;
+			st->rescan.push_back(k); // targeted scan, not a full pass over every loaded chunk
+			chem.remesh_set.erase(k);
+			chem.remesh[i] = chem.remesh.back();
+			chem.remesh.pop_back();
+			bumped++;
+			continue;
+		}
+		i++;
+	}
+	st->chem_max_remesh = MAX(st->chem_max_remesh, bumped);
 }
 
 bool VoxelWorld::is_area_ready(const AABB &aabb, bool need_collision) {

@@ -22,7 +22,6 @@ static const float RADIANT_REACH = 1.5f;  // cells
 // pins the per-tick rise, so it cannot drift unreviewed.
 static const float RADIANT_RATE = 8.0f;   // per second, times the burning cell's fire_strength
 static const float BURN_HEAT_RATE = 2.0f; // per second, pull toward burn_temperature
-static const float WET_OUT = 0.5f;        // wetter than this puts a burning cell out
 
 DKV_CHEM_FIELD(burn, 0, 0.001f, nullptr, nullptr);
 DKV_CHEM_FIELD(fire_strength, 0.5f, 0.001f, nullptr, nullptr);

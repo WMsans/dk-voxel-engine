@@ -12,10 +12,11 @@ DKV_CHEM_RULE(phase) {
 	sim.each_active([&](Sim::Cell &c) {
 		const MaterialProps &p = c.p;
 		const float t = sim.absolute(c, F_temperature);
-		if (!std::isnan(p.melt_temperature) && t >= p.melt_temperature) {
+		if (!std::isnan(p.melt_temperature) && t >= p.melt_temperature && p.melted_material != c.material) {
 			sim.transition(c, p.melted_material);
 			return;
 		}
-		if (!std::isnan(p.freeze_temperature) && t <= p.freeze_temperature) sim.transition(c, p.frozen_material);
+		if (!std::isnan(p.freeze_temperature) && t <= p.freeze_temperature && p.frozen_material != c.material)
+			sim.transition(c, p.frozen_material);
 	});
 }

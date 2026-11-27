@@ -335,6 +335,9 @@ void Sim::step_bodies(float dt) {
 		}
 		if (offer > 0) b.v[F_fire_strength] = std::max(b.v[F_fire_strength], offer);
 
+		// Parity with 30_fire: wetness above WET_OUT puts a burning body out. The ignition gate below already
+		// rejects anything wetter than WET_IGNITION, so a soaked body cannot re-light in the same step.
+		if (b.v[F_burn] > 0 && b.v[F_wetness] > WET_OUT) b.v[F_burn] = 0;
 		if (b.v[F_burn] <= 0 && ignites(p, b.v[F_fire_strength], b.v[F_wetness], b.v[F_temperature])) {
 			b.v[F_burn] = p.burn_duration;
 			b.v[F_fire_strength] *= p.fire_spread;

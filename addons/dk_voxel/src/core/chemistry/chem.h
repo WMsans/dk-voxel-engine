@@ -54,6 +54,7 @@ struct World {
 // came from would. Kept here because 30_fire.cpp and the body stage in sim.cpp must not drift apart.
 constexpr float MIN_OFFER = 0.1f;    // an offer below this never ignites
 constexpr float WET_IGNITION = 0.3f; // wetter than this never ignites
+constexpr float WET_OUT = 0.5f;      // wetter than this puts a burning cell or body out
 
 inline bool ignites(const MaterialProps &p, float offer, float wetness, float temperature) {
 	return !std::isnan(p.ignition_temperature) && offer >= MIN_OFFER && wetness < WET_IGNITION &&

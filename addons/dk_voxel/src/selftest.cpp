@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -790,6 +791,35 @@ int main() {
 			EditResult q = v.apply_cells({{16, 16, 16, 1, chem::REMOVE}});
 			CHECK(!q.changed && v.get(16, 16, 16).m == 5, "a change for another material landed: changed %d m %d", q.changed, v.get(16, 16, 16).m);
 		}
+
+		{ // a material-only transition keeps the surface's Hermite data: grass -> soil has no density change,
+			// so its edges stay exact instead of falling back to the blocky density field.
+			Volume v(4, 4, 4, 0.5f);
+			v.edit(BOX, BUILD, {16.1f, 16.2f, 16.3f}, {6, 4, 5}, ID, 1, 0, 1, true); // sharp box, material 1
+			int sx = -1, sy = 0, sz = 0;
+			for (int z = 1; z < 63 && sx < 0; z++)
+				for (int y = 1; y < 63 && sx < 0; y++)
+					for (int x = 1; x < 63; x++)
+						if (v.get(x, y, z).d >= 128 && v.get(x - 1, y, z).d < 128) {
+							sx = x; sy = y; sz = z;
+							break;
+						}
+			CHECK(sx >= 0, "the sharp box has no surface voxel");
+			const int cx = floordiv(sx, CHUNK), cy = floordiv(sy, CHUNK), cz = floordiv(sz, CHUNK);
+			MeshData before, after;
+			CHECK(v.mesh_chunk(cx, cy, cz, 0, before), "the sharp box did not mesh");
+			EditResult r = v.apply_cells({{sx, sy, sz, 1, 2}});
+			CHECK(r.changed && v.get(sx, sy, sz).m == 2, "the material swap did not land: changed %d m %d", r.changed, v.get(sx, sy, sz).m);
+			CHECK(v.mesh_chunk(cx, cy, cz, 0, after), "the swapped box did not mesh");
+			// A material edge can split vertices without moving the surface, so compare the set of positions.
+			auto keys = [](const MeshData &m) {
+				std::set<std::tuple<int, int, int>> k;
+				for (size_t i = 0; i + 2 < m.pos.size(); i += 3)
+					k.insert({(int)std::lround(m.pos[i] * 10000.0f), (int)std::lround(m.pos[i + 1] * 10000.0f), (int)std::lround(m.pos[i + 2] * 10000.0f)});
+				return k;
+			};
+			CHECK(keys(before) == keys(after), "a material-only transition cleared Hermite: %zu -> %zu vertices", before.pos.size(), after.pos.size());
+		}
 	}
 
 	printf("chemistry bodies\n");
@@ -928,6 +958,23 @@ int main() {
 			}
 			printf("  dropped body lit at tick %d\n", lit);
 			CHECK(lit >= 0, "a wood body at rest on burning wood never ignited");
+		}
+
+		{ // wetness above the cell rule's threshold puts a burning body out too
+			Volume v(2, 2, 2, 0.5f);
+			chem::Sim s(0.5f);
+			props(s);
+			float init[chem::FIELD_COUNT] = {};
+			init[chem::F_burn] = 2;
+			init[chem::F_fire_strength] = 1;
+			init[chem::F_wetness] = 0.9f;
+			init[chem::F_temperature] = 800;
+			const int id = s.add_body(1, {8, 9, 8}, 1.0f, init); // over air: no exchange dilutes the wetness
+			s.tick(v, {{{8, 9, 8}, 40}}, 0.1f, out);
+			const chem::Sim::Body *b = s.body(id);
+			printf("  wet body: burn %.2f\n", b ? b->v[chem::F_burn] : -1);
+			CHECK(b && b->v[chem::F_burn] == 0, "a wet body kept burning: %.2f", b ? b->v[chem::F_burn] : -1);
+			CHECK(s.take_burned_out().empty(), "a wet body burned out");
 		}
 
 		{ // one ignition gate: a body and a cell with the same state either both light or both don't
@@ -1160,6 +1207,34 @@ int main() {
 				out.clear();
 			}
 			CHECK(!any && cold.active_count() == 0, "idle ice transitioned or stayed active");
+		}
+
+		{ // a target equal to the current material must not re-arm a transition every tick
+			Volume v(2, 2, 2, 0.5f);
+			v.edit(BOX, BUILD, {8, 8, 8}, {2, 2, 2}, ID, 6, 0, 1, false);
+			chem::Sim s(0.5f);
+			s.props[6].melt_temperature = 0;
+			s.props[6].melted_material = 6; // already its own material: nothing to change
+			chem::Element warm;
+			warm.shape = SPHERE;
+			warm.center = {8, 8, 8};
+			warm.half = {2, 2, 2};
+			basis(warm);
+			warm.mask = 1ull << chem::F_temperature;
+			warm.target[chem::F_temperature] = 600;
+			warm.rate = 4;
+			warm.life = 1.0f;
+			s.add_element(warm);
+			std::vector<chem::Zone> z{{{8, 8, 8}, 40}};
+			int emitted = 0;
+			for (int i = 0; i < 10; i++) {
+				s.tick(v, z, 0.1f, out);
+				emitted += (int)out.size();
+				v.apply_cells(out);
+				out.clear();
+			}
+			printf("  self-target melt: %d transition(s)\n", emitted);
+			CHECK(emitted == 0, "a self-target phase re-armed %d transitions", emitted);
 		}
 
 		{ // water freezes below its threshold into the named material

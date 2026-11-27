@@ -420,7 +420,8 @@ EditResult Volume::apply_cells(const std::vector<chem::CellChange> &changes) {
 		if (v.d < 128 || v.m != c.from) continue; // stale: a dig or a build got here first
 		Voxel *dst = writable(c.x, c.y, c.z); // marks the chunk modified
 		if (!dst) continue; // endless: the chunk is not loaded
-		if (c.to == chem::REMOVE) {
+		const bool removed = c.to == chem::REMOVE;
+		if (removed) {
 			res.removed[v.m] += v.d / 255.0f;
 			dst->d = 0;
 		} else {
@@ -431,12 +432,15 @@ EditResult Volume::apply_cells(const std::vector<chem::CellChange> &changes) {
 			cl[i] = std::min(cl[i], p[i]);
 			ch[i] = std::max(ch[i], p[i]);
 		}
-		for (int a = 0; a < 3; a++) // the six edges of this voxel: the ones it starts, and the ones before it
-			for (int back = 0; back < 2; back++) {
-				int e[3] = {c.x, c.y, c.z};
-				e[a] -= back;
-				if (uint8_t *hd = hermite_at(e[0], e[1], e[2], false)) hd[a * 3] = 0;
-			}
+		// A material-only change keeps the density field, so the surface's Hermite edges stay exact, as edit()'s
+		// paint path does. Only removal moves the surface and must clear them.
+		if (removed)
+			for (int a = 0; a < 3; a++) // the six edges of this voxel: the ones it starts, and the ones before it
+				for (int back = 0; back < 2; back++) {
+					int e[3] = {c.x, c.y, c.z};
+					e[a] -= back;
+					if (uint8_t *hd = hermite_at(e[0], e[1], e[2], false)) hd[a * 3] = 0;
+				}
 		res.changed = true;
 	}
 	if (!res.changed) return res;
