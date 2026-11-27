@@ -16,6 +16,7 @@ void ChemState::copy_props(const WorldProps &wp) {
 	for (int i = 0; i < 256; i++) sim->props[i] = wp.props[i];
 	sim->world.ambient = wp.ambient;
 	sim->world.charge_speed = wp.charge_speed;
+	sim->water_id = wp.water_id;
 }
 
 void ChemState::start(const Volume &v, uint64_t g) {

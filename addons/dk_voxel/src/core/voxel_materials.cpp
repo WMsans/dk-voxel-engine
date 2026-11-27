@@ -68,8 +68,31 @@ Ref<VoxelMaterialDef> dkv::material_def(const Ref<VoxelMaterialSet> &set, int id
 }
 
 void dkv::apply_material_rules(WorldState &st) {
+	int wid = -1;
+	const TypedArray<VoxelMaterialDef> mats = st.material_set.is_valid() ? st.material_set->get_materials() : TypedArray<VoxelMaterialDef>();
+	for (int i = 0; i < (int)mats.size(); i++) {
+		const Ref<VoxelMaterialDef> d = mats[i];
+		if (d.is_null() || !d->get_liquid()) continue;
+		if (wid < 0 && i < 128) wid = i; // ids >= 128 would collide with the liquid bit
+		else UtilityFunctions::push_error("VoxelWorld: material " + String::num_int64(i) + " is liquid but is not water: a set has one liquid, below id 128");
+	}
+	st.water_id = wid;
 	apply_chem_props(st); // no volume needed: the chemistry props table is the set's own
 	if (!st.vol) return;
+	if (wid != st.vol->water_id) { // water surfaces appear or go: remesh everything loaded, far levels included
+		st.vol->water_id = wid;
+		for (WorldState::Chunk &c : st.chunks) c.version++;
+		std::vector<WorldState::Job> jobs;
+		for (int k = 1; k <= (int)st.far.size(); k++) {
+			st.far[k - 1].vol->water_id = wid;
+			for (auto &[key, c] : st.far[k - 1].chunks) {
+				c.version++;
+				queue_far_mesh(st, k, key, jobs);
+			}
+		}
+		push_jobs(st, jobs);
+		st.need_scan = true;
+	}
 	st.vol->expose_inner = st.expose_inner_material;
 	memset(st.vol->hardness, 0, sizeof(st.vol->hardness));
 	for (int i = 0; i < 256; i++) st.vol->inner[i] = (uint8_t)i;
@@ -180,6 +203,7 @@ void dkv::apply_chem_props(WorldState &st) {
 		p.freeze_temperature = d->get_freeze_temperature_enabled() ? d->get_freeze_temperature() : NAN;
 		p.frozen_material = (int16_t)d->get_frozen_material();
 	}
+	st.chem->props.water_id = st.water_id; // set_material_props hands it over with the table
 	st.chem->set_material_props(table);
 }
 
@@ -205,6 +229,9 @@ void VoxelMaterialDef::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_emission", "v"), &VoxelMaterialDef::set_emission);
 	ClassDB::bind_method(D_METHOD("get_emission"), &VoxelMaterialDef::get_emission);
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "emission"), "set_emission", "get_emission");
+	ClassDB::bind_method(D_METHOD("set_liquid", "v"), &VoxelMaterialDef::set_liquid);
+	ClassDB::bind_method(D_METHOD("get_liquid"), &VoxelMaterialDef::get_liquid);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "liquid"), "set_liquid", "get_liquid");
 	ClassDB::bind_method(D_METHOD("set_hardness", "v"), &VoxelMaterialDef::set_hardness);
 	ClassDB::bind_method(D_METHOD("get_hardness"), &VoxelMaterialDef::get_hardness);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "hardness"), "set_hardness", "get_hardness");

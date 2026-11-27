@@ -91,6 +91,56 @@ static void release_mesh(WorldState &st, WorldState::Chunk &c) {
 	c.vcap = c.icap = 0;
 }
 
+static void free_water(WorldState &st, WorldState::Chunk &c) {
+	if (!c.wmesh.is_valid()) return;
+	RenderingServer *rs = RenderingServer::get_singleton();
+	rs->free_rid(c.winstance);
+	rs->free_rid(c.wmesh);
+	c.winstance = c.wmesh = RID();
+	st.stat_water--;
+	st.stat_water_tris -= c.wtris;
+	c.wtris = 0;
+}
+
+// The water surface: its own mesh + instance with water_material, never shadowed, never collided with. Drawn
+// where the terrain is, and shown or hidden with it (c.visible).
+static void upload_water(WorldState &st, VoxelWorld &world, WorldState::Chunk &c, const MeshData &m, const Transform3D &xf) {
+	if (m.widx.empty()) {
+		free_water(st, c);
+		return;
+	}
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (!c.wmesh.is_valid()) {
+		c.wmesh = rs->mesh_create();
+		c.winstance = rs->instance_create2(c.wmesh, world.get_world_3d()->get_scenario());
+		rs->instance_geometry_set_cast_shadows_setting(c.winstance, RenderingServer::SHADOW_CASTING_SETTING_OFF);
+		st.stat_water++;
+	} else {
+		rs->mesh_clear(c.wmesh);
+	}
+	const int nv = (int)m.wpos.size() / 3;
+	PackedVector3Array v, n;
+	PackedInt32Array idx;
+	v.resize(nv);
+	n.resize(nv);
+	idx.resize((int64_t)m.widx.size());
+	memcpy(v.ptrw(), m.wpos.data(), m.wpos.size() * sizeof(float)); // float xyz triples, as Vector3 (real_t = float)
+	memcpy(n.ptrw(), m.wnrm.data(), m.wnrm.size() * sizeof(float));
+	memcpy(idx.ptrw(), m.widx.data(), m.widx.size() * sizeof(int32_t));
+	Array arrays;
+	arrays.resize(RenderingServer::ARRAY_MAX);
+	arrays[RenderingServer::ARRAY_VERTEX] = v;
+	arrays[RenderingServer::ARRAY_NORMAL] = n;
+	arrays[RenderingServer::ARRAY_INDEX] = idx;
+	rs->mesh_add_surface_from_arrays(c.wmesh, RenderingServer::PRIMITIVE_TRIANGLES, arrays);
+	if (st.water_material.is_valid()) rs->mesh_surface_set_material(c.wmesh, 0, st.water_material->get_rid());
+	rs->instance_set_transform(c.winstance, xf);
+	rs->instance_set_visible(c.winstance, c.visible);
+	const int tris = (int)m.widx.size() / 3;
+	st.stat_water_tris += tris - c.wtris;
+	c.wtris = tris;
+}
+
 void free_chunk(WorldState &st, WorldState::Chunk &c, bool body_only /* = false */) {
 	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
 	if (c.body.is_valid()) {
@@ -104,6 +154,7 @@ void free_chunk(WorldState &st, WorldState::Chunk &c, bool body_only /* = false 
 	c.coll_faces = PackedVector3Array();
 	if (body_only) return;
 	release_mesh(st, c);
+	free_water(st, c);
 	st.stat_tris -= c.tris;
 	c.tris = 0;
 	c.lod = -1;
@@ -114,6 +165,15 @@ void free_chunk(WorldState &st, WorldState::Chunk &c, bool body_only /* = false 
 void upload_chunk(WorldState &st, VoxelWorld &world, WorldState::Chunk &c, const MeshData &m, const Transform3D &xf, bool collision) {
 	RenderingServer *rs = RenderingServer::get_singleton();
 	const int nv = (int)m.pos.size() / 3, ni = (int)m.idx.size();
+	upload_water(st, world, c, m, xf);
+	if (ni == 0) { // water only: no terrain surface, and nothing to collide with
+		release_mesh(st, c);
+		st.stat_tris -= c.tris;
+		c.tris = 0;
+		free_chunk(st, c, true);
+		c.collision = collision; // satisfied: scan() must not re-queue it for a body it will never have
+		return;
+	}
 	// Vertex capacity is a power of two: unused vertices cost memory only. Every index is drawn, padding included
 	// (degenerate triangles), so index capacity steps by an eighth of a power of two: at most 1/8 padding. A mesh is
 	// rewritten in place while the new one fits, with up to 1/4 padding; otherwise it swaps for a pooled mesh of
@@ -139,8 +199,7 @@ void upload_chunk(WorldState &st, VoxelWorld &world, WorldState::Chunk &c, const
 		c.icap = pm.icap;
 		st.stat_meshes++;
 		rs->instance_set_transform(c.instance, xf);
-		rs->instance_set_visible(c.instance, true);
-		c.visible = true;
+		rs->instance_set_visible(c.instance, c.visible); // the chunk's visibility; chunk_changed() settles it after
 	}
 	if (st.material.is_valid()) rs->mesh_surface_set_material(c.mesh, 0, st.material->get_rid());
 

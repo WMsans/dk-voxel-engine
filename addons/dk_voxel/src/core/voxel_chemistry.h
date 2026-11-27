@@ -51,6 +51,7 @@ struct ChemState {
 		chem::MaterialProps props[256];
 		float ambient = 20.0f;
 		float charge_speed = 8.0f;
+		int water_id = -1; // Volume::water_id
 	};
 
 	// One tick's outputs: transitions, the shader's cube and the queries' samples. Handed over by swap, so

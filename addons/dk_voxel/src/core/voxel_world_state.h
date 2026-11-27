@@ -13,6 +13,7 @@
 #include <godot_cpp/variant/rid.hpp>
 #include <godot_cpp/variant/string.hpp>
 #include <godot_cpp/variant/transform3d.hpp>
+#include <godot_cpp/variant/variant.hpp>
 #include <godot_cpp/variant/vector3.hpp>
 #include <godot_cpp/variant/vector3i.hpp>
 
@@ -58,6 +59,10 @@ struct WorldState {
 		uint32_t version = 1, queued_version = 0, applied_version = 0; // version bumps on every edit
 		uint64_t chem_remesh_ms = 0; // the last chemistry remesh of this chunk, so a burning chunk trails the 4 Hz batch
 		int32_t tris = 0;
+		// The water surface: its own mesh and instance, rebuilt on every upload that has water, freed otherwise.
+		// ponytail: water chunks are few, so no pooling; pool like terrain if bench_core shows upload stalls.
+		RID wmesh, winstance;
+		int32_t wtris = 0;
 	};
 	// One viewer driving LOD, collision and (endless) streaming, in the world's local space.
 	struct Viewer {
@@ -123,6 +128,16 @@ struct WorldState {
 	bool shown = true; // the node's is_visible_in_tree(), as the chunk instances last saw it
 	std::shared_ptr<const Generator> active_generator; // rebuilt by ensure_volume(), read by the workers
 	Ref<Material> material;
+	Ref<Material> water_material; // the water surfaces' material
+	int water_id = -1; // the material set's liquid (apply_material_rules), -1 = none
+	// The camera uniforms as last pushed (push_water_camera), so an unchanged frame pushes nothing.
+	struct WaterCamera {
+		bool in = false;
+		float level = 0.0f;
+		RID material, water_material;
+		Variant normal_tex;
+		bool operator==(const WaterCamera &o) const { return in == o.in && level == o.level && material == o.material && water_material == o.water_material && normal_tex == o.normal_tex; }
+	} water_camera_pushed;
 	Ref<ShaderMaterial> fragment_material; // `material` in object space, made on first use (get_fragment_material)
 	RID fragment_pushed; // the fragment material the arrays were last pushed to
 	// Task 8: the snapshot's one RGBA8 cube and the world-space corner/size the shader maps it with, plus the
@@ -181,6 +196,8 @@ struct WorldState {
 	bool need_stream = true; // endless: viewers moved, so load/unload; a finished job alone only needs the mesh pass
 	int64_t stat_tris = 0;
 	int stat_meshes = 0, stat_bodies = 0, stat_jobs = 0;
+	int stat_water = 0; // live water instances
+	int64_t stat_water_tris = 0;
 	double stat_ms = 0;
 
 	int thread_count() const { return threads > 0 ? threads : MAX(1, (int)std::thread::hardware_concurrency() - 2); }

@@ -122,6 +122,101 @@ func await_idle(w: VoxelWorld, frames := 3000) -> bool:
 	return false
 
 
+## A set of `n` plain defs where each id in `liquids` is liquid.
+func liquid_set(n: int, liquids: Array) -> VoxelMaterialSet:
+	var defs: Array[VoxelMaterialDef] = []
+	for i in n:
+		var d := VoxelMaterialDef.new()
+		d.liquid = i in liquids
+		defs.append(d)
+	var set := VoxelMaterialSet.new()
+	set.materials = defs
+	return set
+
+
+## Water Task 5: the liquid flag, water instances, the liquid queries, the camera uniforms and a save round trip.
+func water_checks() -> void:
+	var dir := "user://dkv_test_save_water"
+	rm_dir(dir)
+	var w := VoxelWorld.new()
+	w.bounds_size = Vector3i(4, 4, 4)
+	w.cell_size = 0.5
+	w.save_directory = dir
+	w.material_set = liquid_set(12, [9])
+	var wmat := ShaderMaterial.new()
+	w.water_material = wmat
+	var tmat := ShaderMaterial.new()
+	w.material = tmat
+	root.add_child(w)
+	check(w.get_water_id() == 9, "the liquid def's index is the water id")
+	var dup := VoxelWorld.new()
+	dup.material_set = liquid_set(12, [9, 11]) # a second liquid is reported and ignored
+	check(dup.get_water_id() == 9, "a second liquid def is ignored (water id %d)" % dup.get_water_id())
+	dup.free()
+	var floor_y := 4.0
+	w.build_box(Transform3D(Basis(), Vector3(16, 4, 16)), Vector3(14, 4, 14), 3) # slab, top y = 8
+	w.dig_box(Transform3D(Basis(), Vector3(16, 7, 16)), Vector3(4, 3, 4), 255) # pit, floor y = 4, walls to 8
+	var basin := Vector3(16, 5, 16)
+	var want_level := 6.25 # the water box's top: the top water sample (y 6.0) + half a cell
+	w.build_box(Transform3D(Basis(), basin), Vector3(3, 1.25, 3), 9)
+	var view := VoxelViewer.new()
+	view.position = Vector3(16, 12, 16)
+	root.add_child(view)
+	var cam := Camera3D.new()
+	cam.position = Vector3(16, 12, 16)
+	root.add_child(cam)
+	cam.make_current()
+	var area := AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))
+	check(await await_ready(w, area), "water area ready")
+	check(w.is_in_liquid(basin) and absf(w.get_liquid_level(basin) - want_level) < 1e-3,
+		"queries agree with placed water (in %s, level %.3f, want %.2f)" % [w.is_in_liquid(basin), w.get_liquid_level(basin), want_level])
+	check(not w.is_in_liquid(Vector3(16, 10, 16)) and is_nan(w.get_liquid_level(Vector3(16, 10, 16))), "dry air is not liquid")
+	# a ball dropped into the water falls through to the floor
+	var ball := RigidBody3D.new()
+	var cs := CollisionShape3D.new()
+	cs.shape = SphereShape3D.new() # radius 0.5
+	ball.add_child(cs)
+	ball.position = Vector3(16, 9, 16)
+	root.add_child(ball)
+	await settle(200)
+	check(absf(ball.position.y - (floor_y + 0.5)) < 0.05, "ball rests on the floor under the water (y = %.3f)" % ball.position.y)
+	ball.free()
+	var above := Vector3(16.3, 12, 16.1)
+	var hit := w.raycast(above, Vector3.DOWN, 30.0, true)
+	check(not hit.is_empty() and hit.material == 9, "hit_liquid raycast: %s" % hit)
+	check(w.raycast(above, Vector3.DOWN, 30.0).position.y < floor_y + 0.05, "default raycast ignores water")
+	var st := w.get_stats()
+	check(st.water_instances > 0 and st.water_triangles > 0, "water instances exist (%d, %d triangles)" % [st.water_instances, st.water_triangles])
+	# the camera uniforms follow the active camera, pushed to both materials
+	if DisplayServer.get_name() == "headless":
+		print("  skip  water camera uniforms (headless renderer stores no params; run without --headless)")
+	else:
+		await process_frame
+		var rs := RenderingServer
+		check(rs.material_get_param(wmat.get_rid(), "water_camera_in") == false and rs.material_get_param(tmat.get_rid(), "water_camera_in") == false,
+			"camera in air: water_camera_in false")
+		cam.position = Vector3(16, 5, 16)
+		await process_frame
+		await process_frame
+		var lvl = rs.material_get_param(tmat.get_rid(), "water_camera_level")
+		check(rs.material_get_param(wmat.get_rid(), "water_camera_in") == true and lvl != null and absf(lvl - want_level) < 1e-3,
+			"camera in water: water_camera_in true, level %s" % [lvl])
+	# save directory round trip: reset() writes the edited chunks and rebuilds from them
+	w.reset()
+	check(w.is_in_liquid(basin), "water survives a save round trip")
+	check(await await_ready(w, area), "reloaded water area ready")
+	check(w.get_stats().water_instances > 0, "reloaded water is drawn")
+	# a set with no liquid: water id -1, water instances gone after the remesh
+	w.material_set = liquid_set(12, [])
+	check(w.get_water_id() == -1 and not w.is_in_liquid(basin), "no liquid in the set: water id -1, no water")
+	await await_idle(w)
+	check(await await_ready(w, area) and w.get_stats().water_instances == 0, "water instances gone (%d)" % w.get_stats().water_instances)
+	w.free()
+	view.free()
+	cam.free()
+	rm_dir(dir)
+
+
 ## Chemistry Task 9: the demo's materials.tres content, its four element tools, and the grab's fragment
 ## tracking (a torn chunk burns out and is dropped; a fused one is untracked).
 func demo_checks() -> void:
@@ -1557,6 +1652,7 @@ func _initialize() -> void:
 	c13.free()
 	cv13.free()
 
+	await water_checks()
 	await demo_checks()
 
 	print("ALL GODOT TESTS PASSED" if failed == 0 else "FAILED (%d)" % failed)
