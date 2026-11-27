@@ -97,7 +97,7 @@ private:
 	uint8_t *hermite_at(int x, int y, int z, bool create);
 	static int vidx(int x, int y, int z) { return (z & 7) << 6 | (y & 7) << 3 | (x & 7); }
 	// The water surface of one chunk, appended to out.wpos/wnrm/widx: surface nets over mesh_chunk's copied
-	// samples (D, M raw with the liquid bit, samples -2..17). voxel_water_mesher.cpp.
+	// samples (D, M raw with the liquid bit, samples -MESH_PAD..CHUNK+MESH_PAD-1). voxel_water_mesher.cpp.
 	void mesh_water(const uint8_t *D, const uint8_t *M, MeshData &out) const;
 };
 

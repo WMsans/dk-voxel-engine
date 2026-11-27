@@ -36,6 +36,9 @@ struct Vec3 {
 constexpr int BLOCK = 8; // voxels per data-block edge
 constexpr int CHUNK = 16; // cells per mesh-chunk edge
 constexpr int UNBREAKABLE = 255;
+// The water sheet runs this many samples over terrain just under the waterline (voxel_water_mesher.cpp), so a
+// chunk's mesher copies samples -MESH_PAD..CHUNK+MESH_PAD-1: the terrain reads -2..17, the water's reach the rest.
+constexpr int WATER_REACH = 4, MESH_PAD = WATER_REACH + 2;
 
 // Density helpers shared by the editor and the demo generator.
 inline uint8_t to_u8(float f) { return (uint8_t)std::clamp((int)std::lround(f), 0, 255); }

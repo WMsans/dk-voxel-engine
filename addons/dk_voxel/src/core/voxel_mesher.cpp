@@ -112,8 +112,8 @@ struct CellVert {
 	float w[2] = {0, 0}, ao = 1;
 };
 
-constexpr int G = CHUNK + 4, CN = CHUNK + 1, HN = CHUNK + 2; // samples -2..17, cells -1..15, Hermite corners -1..16
-inline int LI(int x, int y, int z) { return ((z + 2) * G + (y + 2)) * G + (x + 2); }
+constexpr int P = MESH_PAD, G = CHUNK + 2 * P, CN = CHUNK + 1, HN = CHUNK + 2; // samples -P..CHUNK+P-1 (the terrain reads -2..17), cells -1..15, Hermite corners -1..16
+inline int LI(int x, int y, int z) { return ((z + P) * G + (y + P)) * G + (x + P); }
 inline int CI(int x, int y, int z) { return ((z + 1) * CN + (y + 1)) * CN + (x + 1); }
 inline int HI(int x, int y, int z) { return (((z + 1) * HN + (y + 1)) * HN + (x + 1)) * 9; }
 
@@ -138,7 +138,7 @@ bool Volume::mesh_chunk(int ccx, int ccy, int ccz, int lod, MeshData &out) const
 	{
 		std::shared_lock lk(mtx);
 		int b0[3], b1[3];
-		for (int a = 0; a < 3; a++) { b0[a] = (o[a] - 2) >> 3; b1[a] = (o[a] + CHUNK + 1) >> 3; }
+		for (int a = 0; a < 3; a++) { b0[a] = (o[a] - P) >> 3; b1[a] = (o[a] + CHUNK + P - 1) >> 3; }
 		// Cheap reject: every block the chunk touches is uniform and on the same side of the surface, and no
 		// uniform water block meets a dry one.
 		bool in = false, outside = false, dense = false, wet = false, dry = false;
@@ -154,15 +154,19 @@ bool Volume::mesh_chunk(int ccx, int ccy, int ccz, int lod, MeshData &out) const
 					}
 				}
 		if (!dense && !(in && outside) && !(wet && dry)) return false;
-		// Samples -2..17, copied block by block.
+		// Samples -pad..CHUNK+pad-1, copied block by block. Only the water pass reads past -2..17, so a volume with
+		// no liquid copies no more than the terrain needs.
+		// ponytail: a volume with a liquid copies the wide margin for every chunk (~+12% mesh time); copy it only
+		// for chunks near water if that shows up.
+		const int pad = water_id >= 0 ? P : 2;
 		for (int z = b0[2]; z <= b1[2]; z++)
 			for (int y = b0[1]; y <= b1[1]; y++)
 				for (int x = b0[0]; x <= b1[0]; x++) {
 					Voxel u;
 					const Block *p = block_at(x, y, z, u);
-					int x0 = std::max(x * 8, o[0] - 2), x1 = std::min(x * 8 + 7, o[0] + CHUNK + 1);
-					int y0 = std::max(y * 8, o[1] - 2), y1 = std::min(y * 8 + 7, o[1] + CHUNK + 1);
-					int z0 = std::max(z * 8, o[2] - 2), z1 = std::min(z * 8 + 7, o[2] + CHUNK + 1);
+					int x0 = std::max(x * 8, o[0] - pad), x1 = std::min(x * 8 + 7, o[0] + CHUNK + pad - 1);
+					int y0 = std::max(y * 8, o[1] - pad), y1 = std::min(y * 8 + 7, o[1] + CHUNK + pad - 1);
+					int z0 = std::max(z * 8, o[2] - pad), z1 = std::min(z * 8 + 7, o[2] + CHUNK + pad - 1);
 					for (int vz = z0; vz <= z1; vz++)
 						for (int vy = y0; vy <= y1; vy++)
 							for (int vx = x0; vx <= x1; vx++) {
@@ -173,17 +177,20 @@ bool Volume::mesh_chunk(int ccx, int ccy, int ccz, int lod, MeshData &out) const
 							}
 				}
 		in = outside = wet = dry = false;
-		for (int i = 0; i < G * G * G; i++) {
-			(S.D[i] >= 128 ? in : outside) = true;
-			if (S.D[i] < 128) (is_water(Voxel{S.D[i], S.M[i]}) ? wet : dry) = true;
-		}
+		for (int z = -pad; z < CHUNK + pad; z++)
+			for (int y = -pad; y < CHUNK + pad; y++)
+				for (int x = -pad; x < CHUNK + pad; x++) {
+					const int li = LI(x, y, z);
+					if (std::min({x, y, z}) >= -2 && std::max({x, y, z}) <= CHUNK + 1) (S.D[li] >= 128 ? in : outside) = true; // what the terrain reads
+					if (S.D[li] < 128) (is_water(Voxel{S.D[li], S.M[li]}) ? wet : dry) = true;
+				}
 		terrain = in && outside;
 		water = wet && dry;
 		if (!terrain && !water) return false;
 		if (bounded) { // the closed-world rule: the outer half-voxel of the world reads as air (see get())
-			for (int z = -2; z < CHUNK + 2; z++)
-				for (int y = -2; y < CHUNK + 2; y++)
-					for (int x = -2; x < CHUNK + 2; x++)
+			for (int z = -pad; z < CHUNK + pad; z++)
+				for (int y = -pad; y < CHUNK + pad; y++)
+					for (int x = -pad; x < CHUNK + pad; x++)
 						if (!in_world(o[0] + x, o[1] + y, o[2] + z)) {
 							int li = LI(x, y, z);
 							S.D[li] = 0;

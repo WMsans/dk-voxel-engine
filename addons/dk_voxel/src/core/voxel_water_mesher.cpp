@@ -1,14 +1,19 @@
 // Water surface mesher: surface nets over the "filled" field (solid or water), on mesh_chunk's samples. Flat
 // water needs no QEF: a cell's vertex is the mean of its edge crossings, and only the faces whose filled side
-// is water are drawn, so water-air faces show and terrain-air and water-terrain faces do not.
+// is water are drawn, so water-air faces show and terrain-air and water-terrain faces do not. The top sheet
+// also runs a few samples over the terrain at the waterline, so it ends inside the shore and the depth test
+// hides the overlap.
 #include "voxel_volume.h"
+
+#include <cstring>
+#include <memory>
 
 namespace dkv {
 
 namespace {
 
-constexpr int G = CHUNK + 4, CN = CHUNK + 1; // samples -2..17, cells -1..15: the layout of voxel_mesher.cpp
-inline int LI(int x, int y, int z) { return ((z + 2) * G + (y + 2)) * G + (x + 2); }
+constexpr int P = MESH_PAD, G = CHUNK + 2 * P, CN = CHUNK + 1; // samples -P..CHUNK+P-1, cells -1..15: the layout of voxel_mesher.cpp
+inline int LI(int x, int y, int z) { return ((z + P) * G + (y + P)) * G + (x + P); }
 inline int CI(int x, int y, int z) { return ((z + 1) * CN + (y + 1)) * CN + (x + 1); }
 
 // Trilinear over a cell's 8 corners (corner c at offset (c & 1, c >> 1 & 1, c >> 2)), and its gradient.
@@ -24,23 +29,80 @@ float trilerp(const float v[8], Vec3 f, Vec3 &grad) {
 	return r;
 }
 
+struct WaterScratch {
+	uint8_t F[G * G * G], S[G * G * G]; // F: 0 empty, 1 solid, 2 water. S: the top sheet covers this sample's +y edge
+	int8_t dist[G * G];
+	int32_t cellv[CN * CN * CN];
+	std::vector<int> queue;
+};
+
 } // namespace
 
 // ponytail: LOD1/2 chunks carry full-resolution water; merge coplanar quads if water triangle counts show up in
 // get_stats().
 void Volume::mesh_water(const uint8_t *D, const uint8_t *M, MeshData &out) const {
-	uint8_t F[G * G * G]; // 0 empty, 1 solid, 2 water
+	static thread_local std::unique_ptr<WaterScratch> scratch;
+	if (!scratch) scratch = std::make_unique<WaterScratch>();
+	WaterScratch &W = *scratch;
+	uint8_t *F = W.F, *S = W.S;
+	int32_t *cellv = W.cellv;
 	for (int i = 0; i < G * G * G; i++) F[i] = D[i] >= 128 ? 1 : is_water(Voxel{D[i], M[i]}) ? 2 : 0;
-	int32_t cellv[CN * CN * CN];
+	memset(S, 0, sizeof W.S);
 	std::fill(cellv, cellv + CN * CN * CN, -1);
+
+	// The top sheet, row by row: every water sample with air above it, and from there (8-connected) the
+	// "shelves", solid samples with air above, up to WATER_REACH samples out, then one step into a wall (solid
+	// above too). A sheet over a shelf sits on terrain within a cell under (or over) the waterline: it covers
+	// a submerged rock top, and it runs up a gentle shore into the ground instead of stopping short of it. The
+	// step into the wall buries the sheet's edge in a steep shore. The reach is read only from the copied
+	// samples, which go WATER_REACH + 2 out, so both chunks find the same sheet on their shared cells.
+	// ponytail: the sheet's edge is buried in the shore when (WATER_REACH - 1) * slope >= half a cell, so a shore
+	// flatter than 0.5 / (WATER_REACH - 1) (about 0.17; it holds at 0.2) can leave it over dry ground, up to half
+	// a cell above it at the flattest. Raise WATER_REACH (MESH_PAD follows) if such shores show a dry strip.
+	for (int y = -P; y < CHUNK + P - 1; y++) {
+		W.queue.clear();
+		for (int z = -P; z < CHUNK + P; z++)
+			for (int x = -P; x < CHUNK + P; x++) {
+				const int n = (z + P) * G + (x + P), l = LI(x, y, z);
+				W.dist[n] = -1;
+				if (F[l] == 2 && F[l + G] == 0) { // LI(x, y + 1, z) = l + G
+					W.dist[n] = 0;
+					S[l] = 1;
+					W.queue.push_back(n);
+				}
+			}
+		for (size_t q = 0; q < W.queue.size(); q++) {
+			const int n = W.queue[q], x = n % G - P, z = n / G - P;
+			for (int dz = -1; dz <= 1; dz++)
+				for (int dx = -1; dx <= 1; dx++) {
+					const int nx = x + dx, nz = z + dz;
+					if (nx < -P || nx >= CHUNK + P || nz < -P || nz >= CHUNK + P) continue;
+					const int l = LI(nx, y, nz), m = (nz + P) * G + (nx + P);
+					if (F[l] != 1 || S[l]) continue;
+					if (F[l + G] == 1) S[l] = 1; // a wall: buried, and the sheet goes no further
+					else if (F[l + G] == 0 && W.dist[n] < WATER_REACH) { // a shelf
+						W.dist[m] = W.dist[n] + 1;
+						S[l] = 1;
+						W.queue.push_back(m);
+					}
+				}
+		}
+	}
 
 	// One vertex per cell the surface passes through, made on first use.
 	auto vert = [&](int i, int j, int k) -> int32_t {
 		int32_t &id = cellv[CI(i, j, k)];
 		if (id >= 0) return id;
-		Vec3 sum, nr; // nr: the water-to-air directions of the water-air crossings
-		int n = 0;
-		bool shore = false, level = false; // level: a water-air crossing along y, i.e. the cell holds a waterline
+		Vec3 sum, nr; // nr: the water-to-air directions of the water-air crossings, and up for the sheet
+		int n = 0, nl = 0; // nl: the cell's +y edges under the sheet or at a water bottom
+		float lx = 0, lz = 0;
+		bool shore = false;
+		for (int e = 0; e < 4; e++) {
+			const int l0 = LI(i + (e & 1), j, k + (e >> 1));
+			if (!S[l0] && !(F[l0] == 0 && F[l0 + G] == 2)) continue;
+			lx += e & 1; lz += e >> 1; nl++;
+			if (F[l0] == 1) nr.y += 1; // over terrain: no water-air crossing below adds it
+		}
 		for (int a = 0; a < 3; a++) {
 			const int u = (a + 1) % 3, v = (a + 2) % 3;
 			for (int e = 0; e < 4; e++) {
@@ -54,41 +116,34 @@ void Volume::mesh_water(const uint8_t *D, const uint8_t *M, MeshData &out) const
 				// terrain mesher puts it.
 				const bool solid = F[l0] == 1 || F[l1] == 1;
 				shore |= solid;
-				if (!solid) {
-					nr[a] += F[l0] == 2 ? 1.0f : -1.0f;
-					level |= a == 1;
-				}
+				if (!solid) nr[a] += F[l0] == 2 ? 1.0f : -1.0f;
 				Vec3 p((float)(c0[0] - i), (float)(c0[1] - j), (float)(c0[2] - k));
 				p[a] += solid ? (127.5f - D[l0]) / ((float)D[l1] - D[l0]) : 0.5f;
 				sum = sum + p;
 				n++;
 			}
 		}
-		Vec3 f = sum * (1.0f / n);
-		// A waterline cell keeps the water height (its water-air y crossings all sit at the midpoint), so a flat
-		// top stays flat up to the rim and the shore.
-		if (level) f.y = 0.5f;
-		// At a shore the mean lies off the terrain, inside the water: pull it onto the terrain's iso (Newton steps
-		// on the density, trilinear over the samples; across only, in x and z, in a waterline cell), so the
-		// waterline meets the shore with no gap. Where the wall meets the waterline can be in the next cell, so
-		// the vertex may move up to one cell out. Done in the cell's own frame, so a border cell gives the same
-		// bits in both chunks.
-		for (int it = 0; shore && it < 4; it++) {
-			int b[3];
-			Vec3 t, g;
-			for (int a = 0; a < 3; a++) {
-				b[a] = std::min((int)std::floor(f[a]), 1); // f stays in [-1, 2]
-				t[a] = f[a] - b[a];
-			}
+		Vec3 f;
+		if (nl) { // a waterline cell: at the water height, over the middle of its sheet columns, so a flat top
+			// stays flat (and on a grid, unfolded) to the rim and into the shore
+			f = Vec3(lx / nl, 0.5f, lz / nl);
+		} else {
+			f = sum * (1.0f / n);
+			// The foot of a water wall standing on terrain: the mean lies off the terrain, inside the water. Pull
+			// it onto the terrain's iso (two Newton steps on the trilinear density, in the cell), so the wall
+			// meets the ground.
 			float dc[8];
-			for (int c = 0; c < 8; c++) dc[c] = D[LI(i + b[0] + (c & 1), j + b[1] + ((c >> 1) & 1), k + b[2] + (c >> 2))];
-			const float d = trilerp(dc, t, g);
-			if (level) g.y = 0;
-			if (g.dot(g) < 1e-6f) break;
-			f = f + g * ((127.5f - d) / g.dot(g));
-			for (int a = 0; a < 3; a++) f[a] = std::clamp(f[a], -1.0f, 2.0f);
+			for (int c = 0; c < 8; c++) dc[c] = D[LI(i + (c & 1), j + ((c >> 1) & 1), k + (c >> 2))];
+			for (int it = 0; shore && it < 2; it++) {
+				Vec3 g;
+				const float d = trilerp(dc, f, g);
+				if (g.dot(g) < 1e-6f) break;
+				f = f + g * ((127.5f - d) / g.dot(g));
+				for (int a = 0; a < 3; a++) f[a] = std::clamp(f[a], 0.0f, 1.0f);
+			}
 		}
-		// Normal: out of the water across its water-air crossings only, so terrain at a shore does not tilt it.
+		// Normal: out of the water across its water-air crossings and the sheet only, so terrain at a shore does
+		// not tilt it.
 		nr = nr.norm();
 		id = (int32_t)(out.wpos.size() / 3);
 		// Snapped as the terrain's vertices are (voxel_mesher.cpp emit), so a border vertex is bit-exact from either chunk.
@@ -97,7 +152,8 @@ void Volume::mesh_water(const uint8_t *D, const uint8_t *M, MeshData &out) const
 		return id;
 	};
 
-	// One quad per sign-changing edge this chunk owns (as the terrain mesher) whose filled end is water.
+	// One quad per sign-changing edge this chunk owns (as the terrain mesher) whose filled end is water, and one
+	// per +y edge under the sheet.
 	for (int k = 0; k < CHUNK; k++)
 		for (int j = 0; j < CHUNK; j++)
 			for (int i = 0; i < CHUNK; i++) {
@@ -107,7 +163,7 @@ void Volume::mesh_water(const uint8_t *D, const uint8_t *M, MeshData &out) const
 					c1[a]++;
 					const uint8_t f1 = F[LI(c1[0], c1[1], c1[2])];
 					const bool s0 = f0 != 0;
-					if (s0 == (f1 != 0) || (s0 ? f0 : f1) != 2) continue;
+					if (!(a == 1 && S[LI(i, j, k)]) && (s0 == (f1 != 0) || (s0 ? f0 : f1) != 2)) continue;
 					const int u = (a + 1) % 3, v = (a + 2) % 3;
 					static const int DU[4] = {-1, 0, 0, -1}, DV[4] = {-1, -1, 0, 0}; // counter-clockwise seen from +axis
 					int32_t id[4];

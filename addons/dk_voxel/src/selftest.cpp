@@ -662,9 +662,10 @@ int main() {
 					}
 			return t;
 		};
-		auto floor = [](Volume &v) { // stone (1) up to y = 4 m
+		auto floor = [](Volume &v) { // stone (1) up to y = 4 m, wall to wall
 			v.water_id = 9;
-			v.edit(BOX, BUILD, {12, 2, 12}, {12, 2, 12}, ID, 1, 0, 1, false);
+			const float hx = v.bmax[0] * CHUNK * v.cell * 0.5f, hz = v.bmax[2] * CHUNK * v.cell * 0.5f;
+			v.edit(BOX, BUILD, {hx, 2, hz}, {hx, 2, hz}, ID, 1, 0, 1, false);
 		};
 
 		Volume v(3, 2, 3, 0.5f); // 24 x 16 x 24 m
@@ -687,26 +688,101 @@ int main() {
 		CHECK(mesh_all_water(v).tris == 0, "water meshed with no liquid in the set");
 		CHECK(terrain(v) == dry, "the terrain mesh changed with no liquid in the set");
 
-		{ // shore: water filling a basin meets its sloped wall with no gap
-			Volume b(3, 2, 3, 0.5f);
+		// The upward-facing triangles at the water height y (the top sheet), and how many of them cover (x, z).
+		auto covers = [](const Wet &w, float y, float x, float z) {
+			int n = 0;
+			for (auto &t : w.tri) {
+				if (t[0].y != y || t[1].y != y || t[2].y != y) continue;
+				auto s = [&](Vec3 a, Vec3 b) { return (b.x - a.x) * (z - a.z) - (b.z - a.z) * (x - a.x); };
+				const float d0 = s(t[0], t[1]), d1 = s(t[1], t[2]), d2 = s(t[2], t[0]);
+				n += (d0 > 0 && d1 > 0 && d2 > 0) || (d0 < 0 && d1 < 0 && d2 < 0);
+			}
+			return n;
+		};
+		// shore: water filling a basin meets its wall with no gap and no dry strip, steep (R 4) or gentle (R 40,
+		// slope ~0.2 at the waterline). The steep one crosses the chunk borders at 16 m; the gentle one's shore
+		// runs along the borders at x = 16 and 32 m, its water ending 2.5 m (5 samples) past the first, so the
+		// sheet a chunk lays there depends on water only its neighbour holds. Centres are multiples of 0.25 m:
+		// the same basin built 4 m (half a chunk) further along has the same voxels, shifted.
+		auto basin = [&](Volume &b, Vec3 c, float R, Vec3 wc, float wh) {
 			floor(b);
-			const Vec3 c(18, 5, 18);
-			const float R = 4;
-			b.edit(SPHERE, ERASE, c, {R, 0, 0}, ID, 0, 0, 1, false); // a bowl from y = 1 m up to the floor top, across the x and z chunk borders at 16 m
+			b.edit(SPHERE, ERASE, c, {R, 0, 0}, ID, 0, 0, 1, false); // a bowl in the floor
 			const auto bowl = terrain(b);
-			b.edit(BOX, BUILD, {18, 1.5f, 18}, {5, 1.5f, 5}, ID, 9, 0, 1, false); // water up to voxel 5 (top 2.75 m)
+			b.edit(BOX, BUILD, wc, {wh, 1.5f, wh}, ID, 9, 0, 1, false); // water up to voxel 5 (top 2.75 m)
 			CHECK(terrain(b) == bowl, "water on the bowl's density band changed the terrain mesh");
+		};
+		auto canonical = [](const Wet &w, Vec3 shift) { // every triangle, moved, starting at its least corner
+			std::vector<std::array<float, 9>> out;
+			for (auto &t : w.tri) {
+				std::array<std::array<float, 3>, 3> q;
+				for (int c = 0; c < 3; c++) q[c] = {t[c].x + shift.x, t[c].y + shift.y, t[c].z + shift.z};
+				const int m = (int)(std::min_element(q.begin(), q.end()) - q.begin());
+				std::array<float, 9> k;
+				for (int c = 0; c < 3; c++)
+					for (int a = 0; a < 3; a++) k[c * 3 + a] = q[(m + c) % 3][a];
+				out.push_back(k);
+			}
+			std::sort(out.begin(), out.end());
+			return out;
+		};
+		for (auto [c, R, wc, wh] : {std::make_tuple(Vec3(18, 5, 18), 4.0f, Vec3(18, 1.5f, 18), 5.0f), std::make_tuple(Vec3(24.75f, 42, 12), 40.0f, Vec3(24.75f, 1.5f, 12), 11.0f)}) {
+			Volume b(5, 2, 3, 0.5f), moved(5, 2, 3, 0.5f); // 40 x 16 x 24 m
+			basin(b, c, R, wc, wh);
+			basin(moved, c + Vec3(4, 0, 0), R, wc + Vec3(4, 0, 0), wh);
 			Wet w = mesh_all_water(b);
-			float gap = 0;
-			long boundary = 0;
+			float gap = 0; // how far a sheet edge stops short of the wall, in the bowl's air
+			long boundary = 0, dry = 0; // dry: a sheet edge more than 5 cm above the terrain below it
 			for (auto &e : w.open_edges())
-				for (Vec3 p : {e.first, e.second}) gap = std::max(gap, std::fabs((p - c).len() - R)), boundary++;
-			printf("  basin: %ld water tris, %ld shore edge ends, shore gap %.4f m, top %.4f..%.4f m, top n.y >= %.4f\n", w.tris, boundary, gap, w.top_y_min, w.top_y_max, w.top_ny_min);
+				for (Vec3 p : {e.first, e.second}) {
+					gap = std::max(gap, R - (p - c).len());
+					dry += b.density(p - Vec3(0, 0.05f, 0)) < 127.5f;
+					boundary++;
+				}
+			// the sheet covers every point where the water at the waterline shows, once, and nothing twice: a seam
+			// whose two chunks lay different sheets leaves a hole or an overlap
+			long holes = 0, twice = 0, pts = 0;
+			const float r = std::sqrt(R * R - (c.y - 2.75f) * (c.y - 2.75f)) + 1, step = r / 90;
+			for (float x = c.x - r; x < c.x + r; x += step)
+				for (float z = c.z - r; z < c.z + r; z += step * 1.13f) {
+					const int n = covers(w, 2.75f, x, z);
+					holes += n == 0 && b.density(Vec3(x, 2.74f, z)) < 127.5f;
+					twice += n > 1;
+					pts++;
+				}
+			printf("  basin R %.0f: %ld water tris, %ld shore edge ends, %ld over dry ground, shore gap %.4f m, top %.4f..%.4f m, top n.y >= %.4f; of %ld points %ld open water uncovered, %ld covered twice\n", R, w.tris, boundary, dry, gap, w.top_y_min, w.top_y_max, w.top_ny_min, pts, holes, twice);
+			CHECK(holes == 0 && twice == 0, "the top sheet leaves %ld points of open water uncovered and covers %ld twice", holes, twice);
+			CHECK(canonical(w, Vec3(4, 0, 0)) == canonical(mesh_all_water(moved), Vec3()), "the water mesh changes when the basin moves half a chunk: a seam");
 			CHECK(w.tris > 0 && boundary > 0, "no water in the basin (%ld tris)", w.tris);
-			CHECK(gap < 0.05f, "water surface stops short of the shore by %f m", gap); // max distance from each top-sheet boundary vertex to the terrain surface
+			CHECK(gap < 0.05f, "water surface stops short of the shore by %f m", gap);
+			CHECK(dry == 0, "%ld of %ld sheet edge ends hang over dry ground (a dry strip at the shore)", dry, boundary);
 			CHECK(w.bad_normals == 0, "%ld basin water normals point into the water", w.bad_normals);
 			CHECK(w.top_y_min == w.top_y_max && w.top_y_min == 2.75f, "the basin's top sheet is not flat at 2.75 m to the shore: %f..%f", w.top_y_min, w.top_y_max);
 			CHECK(w.top_ny_min > 0.999f, "a shore normal leans off vertical: n.y %f", w.top_ny_min);
+		}
+
+		{ // terrain just under the waterline (a solid sample row under water at 2.75 m): the sheet runs over it
+			// once, unfolded. A sphere rock with its top at 2.7 m, a wall with its top at 2.6 m.
+			const float WALL_Z = 12;
+			for (int rock = 1; rock >= 0; rock--) {
+				Volume b(3, 2, 3, 0.5f);
+				b.water_id = 9;
+				b.edit(BOX, BUILD, {12, 1, 12}, {12, 1, 12}, ID, 1, 0, 1, false); // floor to 2 m
+				if (rock) b.edit(SPHERE, BUILD, {12, 1.9f, 12}, {0.8f, 0, 0}, ID, 1, 0, 1, false);
+				else b.edit(BOX, BUILD, {12, 2.3f, WALL_Z}, {0.25f, 0.3f, 6}, ID, 1, 0, 1, false);
+				b.edit(BOX, BUILD, {12, 2.5f, 12}, {10, 0.5f, 10}, ID, 9, 0, 1, false); // one row of water, top 2.75 m
+				Wet w = mesh_all_water(b);
+				long down = 0, twice = 0, pts = 0;
+				for (auto &t : w.tri)
+					down += t[0].y == 2.75f && t[1].y == 2.75f && t[2].y == 2.75f && (t[2] - t[0]).cross(t[1] - t[0]).y < 0;
+				const float x0 = rock ? 10.5f : 11, x1 = rock ? 13.5f : 13, z0 = rock ? 10.5f : 5, z1 = rock ? 13.5f : 19;
+				for (float x = x0; x < x1; x += 0.031f)
+					for (float z = z0; z < z1; z += 0.037f) twice += covers(w, 2.75f, x, z) > 1, pts++;
+				const int over = covers(w, 2.75f, 12.01f, 12.02f);
+				printf("  %s: %ld water tris, %ld facing down at the top, %ld of %ld points covered twice, %d over its top\n", rock ? "rock top 2.7 m" : "wall top 2.6 m", w.tris, down, twice, pts, over);
+				CHECK(down == 0 && w.bad_normals == 0, "%ld top triangles face down, %ld normals flipped", down, w.bad_normals);
+				CHECK(twice == 0, "%ld of %ld points under the sheet are covered twice", twice, pts);
+				CHECK(over == 1, "the sheet covers the column above the submerged terrain %d times", over);
+			}
 		}
 
 		{ // a chunk holding only water and air, in uniform blocks (no terrain): water fills the lower block layer
