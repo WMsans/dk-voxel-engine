@@ -23,6 +23,8 @@ public:
 	const int bmin[3], bmax[3]; // chunk bounds, exclusive max; unused when endless
 	float lod_error[3] = {0.0f, 0.02f, 0.12f}; // QEF error budget per LOD (cells^2)
 	uint8_t hardness[256] = {}; // erase needs power >= hardness
+	int water_id = -1; // the material set's liquid; -1 = none, and the liquid bit means nothing
+	bool is_water(Voxel v) const { return water_id >= 0 && has_liquid_bit(v); }
 	// Bananza's InnerMaterial: an erase rewrites every voxel it carves into to inner[m], so a dug surface shows
 	// its broken inside (grass -> torn turf, rock -> broken rock). Identity = no change. Chains (a -> b -> c)
 	// advance one step per dig over the same voxels.

@@ -326,27 +326,46 @@ EditResult Volume::edit(Shape shape, Mode mode, Vec3 c, Vec3 half, const float B
 				if (sd > reach) continue;
 				Voxel v = get_unlocked(x, y, z), nv = v;
 				uint8_t sh = sdf_to_density(sd);
+				if (mode == ERASE && sd < 0 && has_liquid_bit(v)) { // an erase drains whatever it covers, hard ground or not
+					Voxel *dst = writable(x, y, z);
+					if (!dst) continue; // endless: the chunk is not loaded
+					dst->m &= 0x7F; // no chg mark and nothing in `removed`: density and Hermite data are untouched
+					v = nv = *dst;
+					grow(x, y, z);
+					res.changed = true;
+				}
 				if (mode == BUILD) {
-					if (sh > v.d) nv = {sh, v.d >= 128 ? v.m : shape == MESH ? grid->material_at(Vec3(x * cell, y * cell, z * cell), material) : material};
-				} else if (hardness[v.m] > power) {
+					if (water_id >= 0 && material == water_id) { // fills air under the shape; terrain is not touched
+						if (sd < 0 && v.d < 128 && !(v.m & LIQUID_BIT)) nv.m |= LIQUID_BIT;
+					} else if (sh > v.d) {
+						nv = {sh, v.d >= 128 ? v.m : shape == MESH ? grid->material_at(Vec3(x * cell, y * cell, z * cell), material) : material};
+						if (has_liquid_bit(v) && nv.d < 128) nv.m |= LIQUID_BIT; // still air: the water stays
+					}
+				} else if (hardness[mat_of(v)] > power) {
 					continue;
 				} else if (mode == ERASE) {
 					if (255 - sh < v.d) {
 						nv.d = 255 - sh;
-						if (expose_inner) nv.m = inner[v.m];
-					} else if (expose_inner && v.d > 0 && inner[v.m] != v.m) {
+						if (expose_inner) nv.m = inner[mat_of(v)] | (v.m & LIQUID_BIT);
+					} else if (expose_inner && v.d > 0 && inner[mat_of(v)] != mat_of(v)) {
 						paint.push_back({x, y, z}); // solid near the cut: repainted below if the dig removed anything
 						continue;
 					}
 				} else if (sd < 0) {
 					float avg = (old_d(x, y, z) + old_d(x - 1, y, z) + old_d(x + 1, y, z) + old_d(x, y - 1, z) + old_d(x, y + 1, z) + old_d(x, y, z - 1) + old_d(x, y, z + 1)) / 7.0f;
 					nv.d = to_u8(v.d + (avg - v.d) * std::clamp(strength * std::min(-sd * 0.5f, 1.0f), 0.0f, 1.0f));
+					if (nv.d >= 128) nv.m &= 0x7F; // smoothed into solid: no water inside rock
 				}
 				if (nv == v) continue;
 				Voxel *dst = writable(x, y, z);
 				if (!dst) continue; // endless: the chunk is not loaded
-				if (nv.d < v.d) res.removed[v.m] += (v.d - nv.d) / 255.0f;
+				if (nv.d < v.d) res.removed[mat_of(v)] += (v.d - nv.d) / 255.0f;
 				*dst = nv;
+				if (mode == BUILD && nv.d == v.d) { // water fill: density and Hermite data are as they were
+					grow(x, y, z);
+					res.changed = true;
+					continue;
+				}
 				chg[ri(x, y, z)] = 1;
 				grow(x, y, z);
 				res.changed = true;
@@ -354,7 +373,7 @@ EditResult Volume::edit(Shape shape, Mode mode, Vec3 c, Vec3 half, const float B
 	if (!res.changed) return res;
 	for (const auto &p : paint) // no chg mark: density is unchanged, so its Hermite edges stay valid
 		if (Voxel *dst = writable(p[0], p[1], p[2])) {
-			dst->m = inner[dst->m];
+			dst->m = inner[mat_of(*dst)] | (dst->m & LIQUID_BIT);
 			grow(p[0], p[1], p[2]);
 		}
 
@@ -417,12 +436,12 @@ EditResult Volume::apply_cells(const std::vector<chem::CellChange> &changes) {
 	std::unique_lock lk(mtx);
 	for (const chem::CellChange &c : changes) {
 		const Voxel v = get_unlocked(c.x, c.y, c.z);
-		if (v.d < 128 || v.m != c.from) continue; // stale: a dig or a build got here first
+		if (v.d < 128 || mat_of(v) != c.from) continue; // stale: a dig or a build got here first
 		Voxel *dst = writable(c.x, c.y, c.z); // marks the chunk modified
 		if (!dst) continue; // endless: the chunk is not loaded
 		const bool removed = c.to == chem::REMOVE;
 		if (removed) {
-			res.removed[v.m] += v.d / 255.0f;
+			res.removed[mat_of(v)] += v.d / 255.0f;
 			dst->d = 0;
 		} else {
 			dst->m = (uint8_t)c.to;
@@ -466,9 +485,9 @@ SdfGrid Volume::capture(const SdfGrid &shape, int power) const {
 			for (int x = 0; x < shape.n[0]; x++, k++) {
 				const Voxel v = get_unlocked(ox + x, oy + y, oz + z);
 				const float cut = shape.sd[k] / SdfGrid::SD_SCALE; // cells
-				const float solid = hardness[v.m] > power ? 1.0f : (127.5f - v.d) / 127.5f; // what the erase leaves stays out
+				const float solid = hardness[mat_of(v)] > power ? 1.0f : (127.5f - v.d) / 127.5f; // what the erase leaves stays out
 				out.sd[k] = (int8_t)std::clamp((int)std::lround(std::max(solid, cut) * SdfGrid::SD_SCALE), -127, 127);
-				out.mat[k] = expose_inner && cut > -2.0f ? inner[v.m] : v.m;
+				out.mat[k] = expose_inner && cut > -2.0f ? inner[mat_of(v)] : mat_of(v);
 			}
 	return out;
 }
@@ -552,7 +571,7 @@ RayHit Volume::raycast_unlocked(Vec3 o, Vec3 dir, float max_dist) const {
 			Voxel v = get_unlocked(x + (c & 1), y + ((c >> 1) & 1), z + (c >> 2));
 			if (v.d >= best.d) best = v;
 		}
-		r.material = best.m;
+		r.material = mat_of(best);
 		return r;
 	}
 	return r;

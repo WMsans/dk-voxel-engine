@@ -447,6 +447,111 @@ int main() {
 		printf("  torn %.2f m3, %zu tris, signed mesh volume %.2f\n", vol, m.idx.size() / 3, std::fabs(signed_vol));
 	}
 
+	printf("water voxels\n");
+	{ // water is a bit on air: the terrain mesh and every density stay as they were, with it and after draining it
+		Volume v(2, 2, 2, 0.5f); // 16 m cube, 32 cells a side
+		v.water_id = 9;
+		v.edit(BOX, BUILD, {8, 1.5f, 8}, {7, 1.5f, 7}, ID, 3, 0, 1, false); // rock 3 up to y = 3
+		v.edit(BOX, ERASE, {8, 3, 8}, {3, 1.5f, 3}, ID, 0, 0, 1, false);   // a basin, floor at y = 1.5
+		auto mesh = [&]() {
+			std::vector<MeshData> out;
+			for (int z = 0; z < 2; z++)
+				for (int y = 0; y < 2; y++)
+					for (int x = 0; x < 2; x++) {
+						MeshData m;
+						v.mesh_chunk(x, y, z, 0, m);
+						out.push_back(m);
+					}
+			return out;
+		};
+		auto terrain_equal = [](const std::vector<MeshData> &a, const std::vector<MeshData> &b) {
+			for (size_t i = 0; i < a.size(); i++)
+				if (a[i].pos != b[i].pos || a[i].nrm != b[i].nrm || a[i].col != b[i].col || a[i].idx != b[i].idx || a[i].skirt_from != b[i].skirt_from) return false;
+			return true;
+		};
+		auto densities = [&](bool with_m = false) { // m too when asked: byte for byte, whatever the block layout
+			std::vector<uint8_t> d;
+			for (int z = 0; z < 32; z++)
+				for (int y = 0; y < 32; y++)
+					for (int x = 0; x < 32; x++) {
+						d.push_back(v.get(x, y, z).d);
+						if (with_m) d.push_back(v.get(x, y, z).m);
+					}
+			return d;
+		};
+		auto count_water = [&]() {
+			int n = 0;
+			for (int z = 0; z < 32; z++)
+				for (int y = 0; y < 32; y++)
+					for (int x = 0; x < 32; x++) n += v.is_water(v.get(x, y, z));
+			return n;
+		};
+		auto no_solid_with_bit = [&]() {
+			for (int z = 0; z < 32; z++)
+				for (int y = 0; y < 32; y++)
+					for (int x = 0; x < 32; x++)
+						if (v.get(x, y, z).d >= 128 && (v.get(x, y, z).m & LIQUID_BIT)) return false;
+			return true;
+		};
+		// the lowest water cell of a column, as a y
+		auto water_floor = [&](int x, int z) {
+			for (int y = 0; y < 32; y++)
+				if (v.is_water(v.get(x, y, z))) return y;
+			return -1;
+		};
+
+		const auto dry = mesh();
+		const auto dry_d = densities();
+		const auto dry_dm = densities(true);
+		CHECK(count_water() == 0, "water before any was built");
+		EditResult fill = v.edit(BOX, BUILD, {8, 3, 8}, {3, 2, 3}, ID, 9, 0, 1, false);
+		CHECK(fill.changed && count_water() > 100, "basin holds %d water voxels", count_water());
+		CHECK(fill.removed[9] == 0 && fill.removed[3] == 0, "a water build reported solid");
+		CHECK(terrain_equal(mesh(), dry), "water changed the terrain mesh");
+		CHECK(densities() == dry_d, "water build changed a density");
+		CHECK(!v.edit(BOX, BUILD, {8, 3, 8}, {3, 2, 3}, ID, 9, 0, 1, false).changed, "filling a full basin changed something");
+		CHECK(no_solid_with_bit(), "the fill put a bit on a solid voxel");
+
+		// draining: ground this hard cannot be dug at power 1, so the erase can only take the water
+		v.hardness[3] = 255;
+		const int wx = 21, wz = 21, wy = water_floor(wx, wz); // beside the shore, clear of the dig below
+		v.edit(BOX, ERASE, {8, 3, 8}, {3, 2, 3}, ID, 0, 1, 1, false);
+		v.hardness[3] = 0;
+		CHECK(count_water() == 0, "drain left %d water voxels", count_water());
+		CHECK(wy > 0, "no water above the basin at the probe column");
+		CHECK(densities(true) == dry_dm, "draining did not restore every voxel byte for byte");
+		CHECK(terrain_equal(mesh(), dry), "the drained terrain mesh differs");
+
+		v.edit(BOX, BUILD, {8, 3, 8}, {3, 2, 3}, ID, 9, 0, 1, false);
+		// a solid build inside water: no bit on rock, water hugs the new rock
+		v.edit(SPHERE, BUILD, {8, 3.5f, 8}, {1.5f, 0, 0}, ID, 4, 0, 1, false);
+		CHECK(no_solid_with_bit(), "a solid voxel kept the liquid bit");
+		CHECK(!v.is_water(v.get(16, 7, 16)), "the new rock's core is water");
+		CHECK(v.is_water(v.get(20, 7, 16)), "an air shell opened around the new rock");
+		// a dig through water leaves dry air and reports no water in `removed`
+		EditResult r = v.edit(SPHERE, ERASE, {8, 3.5f, 8}, {2, 0, 0}, ID, 0, 1, 1, false);
+		CHECK(r.changed && v.get(16, 7, 16).d < 128 && !v.is_water(v.get(16, 7, 16)), "the dig left water");
+		CHECK(r.removed[9] == 0 && r.removed[4] > 0, "the dig reported water as solid (%.2f) or missed the rock (%.2f)", r.removed[9], r.removed[4]);
+		// smoothing water into rock keeps no bit; a smooth leaves bits on air alone
+		v.edit(SPHERE, SMOOTH, {8, 3.5f, 8}, {3, 0, 0}, ID, 0, 0, 1, false);
+		CHECK(no_solid_with_bit(), "smoothing left a bit on a solid voxel");
+
+		// hardness reads the low bits: water on rock 3 drains at power 1, the rock itself stays
+		v.hardness[3] = 200;
+		const float wc[3] = {(wx + 0.5f) * 0.5f, (wy + 0.5f) * 0.5f, (wz + 0.5f) * 0.5f};
+		CHECK(wy > 0 && v.is_water(v.get(wx, wy, wz)) && mat_of(v.get(wx, wy, wz)) == 3, "probe cell is not water over rock 3");
+		const Voxel rock = v.get(wx, wy - 1, wz);
+		EditResult hard = v.edit(SPHERE, ERASE, {wc[0], wc[1], wc[2]}, {1, 0, 0}, ID, 0, 1, 1, false);
+		CHECK(hard.changed && !v.is_water(v.get(wx, wy, wz)) && v.get(wx, wy - 1, wz) == rock && rock.d >= 128, "hardness misread through the bit");
+		v.hardness[3] = 0;
+
+		// without a liquid in the set the bit means nothing
+		v.edit(BOX, BUILD, {8, 3, 8}, {3, 2, 3}, ID, 9, 0, 1, false);
+		CHECK(count_water() > 0, "refill failed");
+		v.water_id = -1;
+		CHECK(count_water() == 0, "water seen with no liquid in the set");
+	}
+
 	printf("chemistry registry\n");
 	{
 		CHECK(chem::FIELD_COUNT >= 1, "no fields");

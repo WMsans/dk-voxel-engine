@@ -743,7 +743,7 @@ Dictionary VoxelWorld::get_chemistry(Vector3 pos) {
 		return d;
 	}
 	// Outside the cube no viewer reaches this point, so it is at rest: the material's own rest values.
-	const dkv::chem::MaterialProps &p = st->chem->props.props[st->vol->get(cx, cy, cz).m];
+	const dkv::chem::MaterialProps &p = st->chem->props.props[mat_of(st->vol->get(cx, cy, cz))];
 	d["temperature"] = std::isnan(p.rest_temperature) ? st->chem->props.ambient : p.rest_temperature;
 	d["wetness"] = 0.0f;
 	d["fire_strength"] = 0.0f;

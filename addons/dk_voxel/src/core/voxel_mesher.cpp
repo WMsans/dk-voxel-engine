@@ -165,7 +165,7 @@ bool Volume::mesh_chunk(int ccx, int ccy, int ccz, int lod, MeshData &out) const
 								Voxel v = p ? p->v[vidx(vx, vy, vz)] : u;
 								int li = LI(vx - o[0], vy - o[1], vz - o[2]);
 								S.D[li] = v.d;
-								S.M[li] = v.m;
+								S.M[li] = mat_of(v);
 							}
 				}
 		in = outside = false;

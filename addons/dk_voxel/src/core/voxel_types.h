@@ -50,6 +50,12 @@ struct Voxel {
 	bool operator==(Voxel o) const { return d == o.d && m == o.m; }
 };
 
+// Water is air with the top bit of m set: terrain keeps its own material ids on air voxels near a surface, so
+// water cannot replace them. Solid voxels never carry the bit; every read of m as a material id masks it.
+constexpr uint8_t LIQUID_BIT = 0x80;
+inline uint8_t mat_of(Voxel v) { return v.m & 0x7F; }
+inline bool has_liquid_bit(Voxel v) { return v.d < 128 && (v.m & LIQUID_BIT); }
+
 struct Block {
 	Voxel v[512];
 	std::unique_ptr<uint8_t[]> hermite; // 512 * 9, allocated on first sharp edit

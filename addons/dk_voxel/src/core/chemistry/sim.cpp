@@ -106,16 +106,16 @@ void Sim::set_absolute(Cell &c, FieldId f, float a) {
 Sim::Cell *Sim::cell_at(int x, int y, int z) {
 	const Voxel vox = voxel_at(x, y, z);
 	if (vox.d < 128) return nullptr; // air holds no state
-	const MaterialProps &p = props[vox.m];
+	const MaterialProps &p = props[mat_of(vox)];
 	auto it = storage.find(ChunkKey(floordiv(x, CHUNK), floordiv(y, CHUNK), floordiv(z, CHUNK)));
 	if (it != storage.end()) {
 		const int idx = local(x, y, z);
 		if (it->second->is_active.test(idx)) {
 			ChemChunk &c = *it->second;
-			return &nb.emplace(Cell{x, y, z, vox.m, &c.v[idx][0], &c.dv[idx], p});
+			return &nb.emplace(Cell{x, y, z, mat_of(vox), &c.v[idx][0], &c.dv[idx], p});
 		}
 	}
-	return &nb.emplace(Cell{x, y, z, vox.m, nullptr, nullptr, p}); // solid, no storage: deviation 0
+	return &nb.emplace(Cell{x, y, z, mat_of(vox), nullptr, nullptr, p}); // solid, no storage: deviation 0
 }
 
 Sim::Cell *Sim::neighbor(const Cell &c, int dx, int dy, int dz) {
