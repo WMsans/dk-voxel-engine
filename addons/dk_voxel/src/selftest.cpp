@@ -853,6 +853,62 @@ int main() {
 		}
 	}
 
+	printf("water edit remesh range\n");
+	{ // an edit reports the chunks to remesh (cmin..cmax); the water mesher reads MESH_PAD samples past a chunk's
+		// borders, further than the terrain, so fills, drains, digs, freezes and melts 6 samples either side of a
+		// chunk border must remesh every chunk whose terrain or water changed. Remeshing only the reported range must
+		// match a full remesh, byte for byte.
+		auto same = [](const MeshData &a, const MeshData &b) {
+			return a.pos == b.pos && a.nrm == b.nrm && a.col == b.col && a.idx == b.idx && a.skirt_from == b.skirt_from && a.wpos == b.wpos && a.wnrm == b.wnrm && a.widx == b.widx;
+		};
+		auto t0 = std::chrono::steady_clock::now();
+		int edits = 0, stale = 0;
+		for (int trial : {0, 2, 5, 7}) { // the bowl's offset from the border (trial % 4), the axis edited along (x below 4)
+			Volume v(2, 2, 2, 1.0f);
+			v.water_id = 9;
+			v.edit(BOX, BUILD, {16, 6, 16}, {16, 6, 16}, ID, 3, 0, 1, false); // slab, top y 12
+			const float cx = 16 + trial % 4 * 2 - 3, cz = 16 - trial % 4 * 2 + 3; // a shallow bowl near the borders
+			v.edit(SPHERE, ERASE, {cx, 40, cz}, {30, 30, 30}, ID, 0, 255, 1, false);
+			v.edit(BOX, BUILD, {16, 9.5f, 16}, {16, 1.5f, 16}, ID, 9, 0, 1, false); // water up to y 11
+			std::map<std::tuple<int, int, int>, MeshData> cur, full;
+			auto remesh = [&](std::map<std::tuple<int, int, int>, MeshData> &m, const int lo[3], const int hi[3]) {
+				for (int z = lo[2]; z <= hi[2]; z++)
+					for (int y = lo[1]; y <= hi[1]; y++)
+						for (int x = lo[0]; x <= hi[0]; x++) v.mesh_chunk(x, y, z, 0, m[{x, y, z}]);
+			};
+			const int all_lo[3] = {0, 0, 0}, all_hi[3] = {1, 1, 1};
+			remesh(cur, all_lo, all_hi);
+			for (int off = -6; off <= 6; off++)
+				for (int mode = 0; mode < 5; mode++) {
+					const Vec3 c = trial < 4 ? Vec3(16.0f + off, 10.6f, cz) : Vec3(cx, 10.6f, 16.0f + off);
+					const int ix = (int)std::lround(c.x), iz = (int)std::lround(c.z);
+					EditResult r;
+					if (mode == 0) r = v.edit(SPHERE, BUILD, c + Vec3(0, 1, 0), {1.2f, 1.2f, 1.2f}, ID, 9, 0, 1, false); // fill
+					else if (mode == 1) r = v.edit(SPHERE, ERASE, c, {1.2f, 1.2f, 1.2f}, ID, 0, 0, 1, false); // drain
+					else if (mode == 2) r = v.edit(SPHERE, ERASE, c - Vec3(0, 2, 0), {1.2f, 1.2f, 1.2f}, ID, 0, 255, 1, false); // dig under the water
+					else { // chemistry: freeze the top water voxel of the column, or melt the rock under it
+						int y = 12;
+						while (y > 0 && !v.is_water(v.get(ix, y, iz)) && v.get(ix, y, iz).d < 128) y--;
+						const Voxel s = v.get(ix, y, iz);
+						if (mode == 3 && v.is_water(s)) r = v.apply_cells({{ix, y, iz, 9, 3}});
+						if (mode == 4 && s.d >= 128) r = v.apply_cells({{ix, y, iz, (uint8_t)mat_of(s), 9}});
+					}
+					if (!r.changed) continue;
+					edits++;
+					remesh(cur, r.cmin, r.cmax);
+					remesh(full, all_lo, all_hi);
+					int bad = 0;
+					for (auto &[k, m] : full) bad += !same(m, cur[k]);
+					if (bad && stale < 5) printf("  trial %d off %d mode %d: %d chunk(s) stale, range x %d..%d z %d..%d\n", trial, off, mode, bad, r.cmin[0], r.cmax[0], r.cmin[2], r.cmax[2]);
+					stale += bad > 0;
+					cur = full;
+				}
+		}
+		printf("  %d edits beside chunk borders, %d left a stale mesh (%.0f ms)\n", edits, stale, ms_since(t0));
+		CHECK(edits > 200, "only %d edits changed anything", edits);
+		CHECK(stale == 0, "%d of %d edits left a chunk outside their remesh range stale", stale, edits);
+	}
+
 	printf("water queries\n");
 	{
 		auto near = [](float a, float b, float e) { return std::fabs(a - b) < e; };

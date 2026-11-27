@@ -417,12 +417,14 @@ EditResult Volume::edit(Shape shape, Mode mode, Vec3 c, Vec3 half, const float B
 					hd[1] = (uint8_t)(int8_t)std::lround(n.x * 127);
 					hd[2] = (uint8_t)(int8_t)std::lround(n.y * 127);
 				}
-	// A chunk reads samples [16c - 2, 16c + 17], and a written voxel's Hermite edges belong to the cell before it
-	// too. Only chunks that read a voxel the edit wrote are remeshed: the scan box above is 2 cells bigger than
-	// the shape on every side, and remeshing from it would rebuild 2x2x2 chunks (and their collision) for most digs.
+	// A chunk's terrain reads samples [16c - 2, 16c + 17], its water [16c - MESH_PAD, 16c + 15 + MESH_PAD], and a
+	// written voxel's Hermite edges belong to the cell before it too. Only chunks that read a voxel the edit wrote
+	// are remeshed: the scan box above is 2 cells bigger than the shape on every side, and remeshing from it would
+	// rebuild 2x2x2 chunks (and their collision) for most digs.
+	const int pad = water_id >= 0 ? MESH_PAD : 2;
 	for (int i = 0; i < 3; i++) {
-		res.cmin[i] = floordiv(cl[i] - 1 - 3, CHUNK);
-		res.cmax[i] = floordiv(ch[i] + 2, CHUNK);
+		res.cmin[i] = floordiv(cl[i] - 2 - pad, CHUNK);
+		res.cmax[i] = floordiv(ch[i] + pad, CHUNK);
 		if (bounded) {
 			res.cmin[i] = std::max(res.cmin[i], bmin[i]);
 			res.cmax[i] = std::min(res.cmax[i], bmax[i] - 1);
@@ -479,9 +481,10 @@ EditResult Volume::apply_cells(const std::vector<chem::CellChange> &changes) {
 		res.changed = true;
 	}
 	if (!res.changed) return res;
+	const int pad = water_id >= 0 ? MESH_PAD : 2;
 	for (int i = 0; i < 3; i++) { // as edit(): a written voxel moves the mesh of the chunks that read it
-		res.cmin[i] = floordiv(cl[i] - 1 - 3, CHUNK);
-		res.cmax[i] = floordiv(ch[i] + 2, CHUNK);
+		res.cmin[i] = floordiv(cl[i] - 2 - pad, CHUNK);
+		res.cmax[i] = floordiv(ch[i] + pad, CHUNK);
 		if (bounded) {
 			res.cmin[i] = std::max(res.cmin[i], bmin[i]);
 			res.cmax[i] = std::min(res.cmax[i], bmax[i] - 1);
