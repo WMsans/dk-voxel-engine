@@ -18,8 +18,9 @@
 // the far side of a raised block or wall, shaded as before) the normal is flipped toward the camera and the
 // surface shows the refracted view above: no water body (VoxelUnderwater's fog tints the water), reflection at half weight,
 // and the transmitted view falling off toward grazing angles like total internal reflection.
-shader_type spatial;
-render_mode blend_mix, cull_disabled, depth_draw_opaque;
+//
+// Included by voxel_water.gdshader (the water material's shader) and voxel_water_under.gdshader (WATER_UNSHADED: the
+// same surface with no lighting, which VoxelUnderwater swaps in while the camera is in water).
 
 #include "res://addons/dk_voxel/water/water_waves.gdshaderinc"
 
@@ -166,7 +167,11 @@ void fragment() {
 
 	// Clear in the shallows, toward water_color with depth, opaque at grazing angles.
 	float f4 = pow(fresnel, 4.0);
+#ifdef WATER_UNSHADED
+	bool below = !FRONT_FACING; // only drawn while the camera is in water
+#else
 	bool below = !FRONT_FACING && water_camera_in; // the surface seen from under the water
+#endif
 	float alpha = below ? 0.0 : mix(0.25 + 0.75 * (1.0 - exp(-0.075 * max(t, 0.0))), 1.0, f4);
 	// Clarity at the waterline: everything the water adds fades in with the water under it, so the surface meets the
 	// shore with no line (the fresnel term alone puts ~0.57 there at grazing views). Top faces fade on the bed's depth
@@ -225,14 +230,22 @@ void fragment() {
 				scene = sky_reflection(rd);
 			}
 		}
+#ifdef WATER_UNSHADED
+		ALBEDO = water_color * alpha * (1.0 - F) + scene * caustic * trans + refl * F; // unlit: alpha is 0 from below
+#else
 		ALBEDO = water_color * alpha * (1.0 - F);
 		EMISSION = scene * caustic * trans + refl * F;
+#endif
 		ALPHA = 1.0;
 	} else {
 		// Plain blending: out = dst * trans + water * alpha * (1 - F) + refl * F.
 		float a_out = max(1.0 - trans, 1e-4);
+#ifdef WATER_UNSHADED
+		ALBEDO = (water_color * alpha * (1.0 - F) + refl * F) / a_out;
+#else
 		ALBEDO = water_color * alpha * (1.0 - F) / a_out;
 		EMISSION = refl * F / a_out;
+#endif
 		ALPHA = a_out;
 	}
 	NORMAL = nv;
@@ -241,6 +254,7 @@ void fragment() {
 	SPECULAR = 0.0;
 }
 
+#ifndef WATER_UNSHADED
 // Lambert diffuse for the water colour, plus the sun highlight: a sharp GGX lobe on the light normal, scaled by
 // Unbound's light-normal factor pow(dot(n, l) / max(dot(n_geo, l), 0.17) * 1.1, 4) * 0.24, which blends to 0.24
 // with distance; the lobe widens with distance too, so a pixel covering many waves shows their average glint.
@@ -259,3 +273,4 @@ void light() {
 		SPECULAR_LIGHT += a2 / (PI * q * q) * f * 0.25 / (vh * vh) * nl * mult * hl_weight * ATTENUATION * LIGHT_COLOR / PI;
 	}
 }
+#endif
