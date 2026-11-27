@@ -29,8 +29,9 @@ float water_parallax_height(vec2 uv, float time) {
 }
 
 // Tangent-space wave normal (z = the surface normal) at plane coordinates `xz` (metres). view_ts: unit vector
-// from the surface toward the camera, tangent space. fresnel: 1 - dot(geometric normal, view).
-vec3 water_wave_normal(vec2 xz, vec3 view_ts, float time, float fresnel) {
+// from the surface toward the camera, tangent space. fresnel: 1 - dot(geometric normal, view). n_light: the
+// "light normal" for the sun highlight, the small and medium layers only.
+vec3 water_wave_normal(vec2 xz, vec3 view_ts, float time, float fresnel, out vec3 n_light) {
 	vec2 uv = xz * wave_scale;
 	// Parallax: step the uv along the view by the medium and big layers' height, so waves read as having depth.
 	vec2 slope = view_ts.xy / max(view_ts.z, 0.2);
@@ -39,11 +40,13 @@ vec3 water_wave_normal(vec2 xz, vec3 view_ts, float time, float fresnel) {
 		off = -0.01 * slope * water_parallax_height(uv + off, time);
 	}
 	uv += off;
-	vec2 n = 0.75 * water_slope(uv, 4.0, 2.0, time) // small
-			+ 1.7 * water_slope(uv, 1.0, 1.0, time) // medium
-			+ 2.0 * water_slope(uv, 0.25, 0.5, time) // big
+	vec2 nl = 0.75 * water_slope(uv, 4.0, 2.0, time) // small
+			+ 1.7 * water_slope(uv, 1.0, 1.0, time); // medium
+	vec2 n = nl + 2.0 * water_slope(uv, 0.25, 0.5, time) // big
 			+ 2.0 * water_slope(uv, 0.05, 0.05, time); // big, the one that hides the tile
-	n *= WATER_BUMP * wave_strength * (1.0 - 0.7 * fresnel); // flatter toward grazing angles
+	float bump = WATER_BUMP * wave_strength * (1.0 - 0.7 * fresnel); // flatter toward grazing angles
+	n *= bump;
+	n_light = normalize(vec3(nl * bump, 1.0));
 	vec3 nt = normalize(vec3(n, 1.0));
 	// A normal tilted so far that the reflected view ray would point into the water is pulled back toward the
 	// geometric normal.
@@ -54,8 +57,9 @@ vec3 water_wave_normal(vec2 xz, vec3 view_ts, float time, float fresnel) {
 }
 
 // Caustic brightness at world `xz` on a lit bed, 0.35..1.0: two layers of the wave texture at scales 0.08 and
-// 0.06 drifting in opposite directions; where their summed normals converge (negative finite-difference
-// divergence) light focuses.
+// 0.06 drifting in opposite directions; the finite-difference divergence of their summed normals is taken, and
+// its zero crossings, which close into cells, are the bright net (a mapping of the divergence itself gave soft
+// blobs, not a net).
 float water_caustic(vec2 xz, float time) {
 	const float D = 4.0 / 256.0; // four texels: one is below the 8-bit steps of the normal map
 	vec2 w = WATER_WIND * (wave_speed * time);
@@ -65,5 +69,5 @@ float water_caustic(vec2 xz, float time) {
 	vec2 nx = texture(water_normal_tex, a + vec2(D, 0.0)).rg + texture(water_normal_tex, b + vec2(D, 0.0)).rg;
 	vec2 ny = texture(water_normal_tex, a + vec2(0.0, D)).rg + texture(water_normal_tex, b + vec2(0.0, D)).rg;
 	float c = -((nx.x - n0.x) + (ny.y - n0.y)) * 3.0;
-	return clamp(c * 0.8 + 0.35, 0.0, 1.0) * 0.65 + 0.35;
+	return pow(1.0 - min(abs(c) / 0.35, 1.0), 3.0) * 0.65 + 0.35;
 }

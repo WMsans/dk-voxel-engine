@@ -160,6 +160,19 @@ func _build_pond(at: Vector3) -> void:
 	world.expose_inner_material = true
 
 
+## --shot's lake: a flat sheet of water 120 m across, 2.5 m deep, dug flat out of the hills at `at`, to show that no
+## wave tile repeats at lake scale. Returns its view, 25 m over the near shore looking across.
+func _build_lake(at: Vector3) -> Array:
+	player.global_position = at + Vector3.UP * 40.0 - player.cam.position
+	await VoxelUtil.wait_ready(world, AABB(at + Vector3(-64, -40, -64), Vector3(128, 120, 128)), false)
+	var g := VoxelUtil.ground(world, at)
+	world.expose_inner_material = false
+	world.dig_box(Transform3D(Basis(), g + Vector3.UP * 29.0), Vector3(60, 32.0, 60), 9)
+	world.build_box(Transform3D(Basis(), g + Vector3.DOWN * 1.75), Vector3(60, 1.25, 60), WATER)
+	world.expose_inner_material = true
+	return [g + Vector3(0, 25.0, 55.0), g + Vector3(0, 0, -15.0)]
+
+
 ## A 4 x 3 x 4 m wooden hut next to the ruins: walls, roof, doorway, a scorched fire pit and an ice puddle.
 func _build_hut(at: Vector3) -> void:
 	world.expose_inner_material = false
@@ -220,9 +233,18 @@ func _beauty_shot() -> void:
 			[Vector3(-70.0, 60.0, 85.0), Vector3(0, 20, 0)],
 			[crater + Vector3(-9, 5, 7), crater + Vector3(4, -5, 0)],
 		]
-	# The pond: from its shore, 1 m over the bank, looking low across the water; from 25 m away.
+	# The pond: from its shore, 1 m over the bank, looking low across the water; from 25 m away; grazing, 0.5 m over
+	# the water at its edge looking across at the far bank; toward the sun, for the glint; the raised water block.
 	var shore := Vector3(-8.5, 0, 5.0) if profile == "level" else Vector3(5.0, 0, 9.0)
 	var far := Vector3(-4.0, 9.0, -23.0) if profile == "level" else Vector3(18.0, 9.0, 17.0)
-	views += [[VoxelUtil.ground(world, pond + shore) + Vector3.UP, pond - shore * 0.7 + Vector3.DOWN * 0.2], [pond + far, pond]]
+	var across := Vector3(0.5, 0, 0.86) if profile == "level" else Vector3(-0.8, 0, -0.6)
+	var sun := -($Sun as DirectionalLight3D).global_basis.z * Vector3(1, 0, 1)
+	var block := VoxelUtil.ground(world, pond + Vector3(9.5, 0, -6.0)) + Vector3.UP * 1.4
+	views += [[VoxelUtil.ground(world, pond + shore) + Vector3.UP, pond - shore * 0.7 + Vector3.DOWN * 0.2], [pond + far, pond],
+			[pond - across * 6.5 + Vector3.UP * 0.5, pond + across * 12.0 + Vector3.UP * 1.0],
+			[pond + sun.normalized() * 9.0 + Vector3.UP * 3.0, pond - sun.normalized() * 1.0],
+			[block + Vector3(-4.5, 1.5, 3.5), block]]
+	if profile == "procedural":
+		views.append(await _build_lake(Vector3(0, 0, -110.0)))
 	await BeautyShot.shoot(world, player.cam, views, shot_path)
 	get_tree().quit()

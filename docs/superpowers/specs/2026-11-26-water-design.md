@@ -476,3 +476,36 @@ in the same `Compositor` array, and copies the colour buffer into an RGBA16F tex
   (9.738), B 8.636 (9.767); per-round p50 A 8.61-8.69, B 8.56-8.71. **No measurable dry-view cost** (+0.02 ms p50,
   -0.03 ms p99, inside the spread). These frames are light (near the ~8 ms display floor seen in Task 6), but with the
   gate closed no GPU work is issued at all; what is left is one meta read per frame. Water views still pay the 0.52 ms.
+
+### Water shader part 2 (Task 8)
+
+- **Composition.** `F = (0.02 + 0.98 (1 − n·v)^5) · shore_fade` (Schlick on the wave normal, faded at the shore like
+  the opacity). With the scene copy: `ALBEDO = water_color · α · (1 − F)`, `EMISSION = scene(uv) · caustic · (1 − α) ·
+  (1 − F) + reflection · F`, `ALPHA = 1`. Without it: plain blending with `ALPHA = 1 − (1 − α)(1 − F)` and the sky
+  reflection only (no SSR, no caustics). `ROUGHNESS = 0`, `METALLIC = 0`, `SPECULAR = 0` and a custom `light()`
+  (Lambert diffuse + the highlight), so an environment with sky reflections on cannot add a second reflection.
+- **SSR** as the brief (start offset `n · (dist · 0.025 · (1 − (1 − n·v)) + 0.05)`, `ssr_steps` linear steps over
+  `ssr_max_distance`, 4 bisections). A hit is a step behind the depth buffer by less than `max(1.5 · |step.z|, 0.3)`
+  m (deeper = an occluder the ray passes behind). Rays toward the camera stop 0.1 m short of the near plane. A ray
+  leaving the screen is a miss; a hit fades out within 6 % of the screen edge.
+- **Sky fallback:** uniforms `sky_color` (zenith, `source_color`, default the demo sky's top (0.16, 0.36, 0.78)),
+  `sky_horizon_color` (0.72, 0.82, 0.92) and `sky_curve` 0.15, the gradient formula of Godot's
+  `ProceduralSkyMaterial`, so grazing reflections read as the pale horizon, not a flat colour. No sun disk in it
+  (the highlight is the sun).
+- **Sun highlight (interpretation).** The brief's `pow(max(n_l·l, 0) / max(n_geo·l, 0.17) · 1.1, 4) · 0.24` is ~0.35
+  on flat water, a broad factor, not a glint by itself. It scales a sharp GGX lobe on the light normal
+  (`D · F · NdotL / (4 (v·h)²)`, GGX α 0.015, Schlick F0 0.02), and blends to 0.24 as the small layer mips down
+  (`smoothstep(0.5, 3, textureQueryLod)`), where α also widens to 0.1 so distant pixels average their glints
+  instead of strobing. Through `light()` (the scene's DirectionalLight3D, shadowed), ignoring the light's specular
+  amount (the demo sun has 0 for the cel look). Hidden where SSR hit the scene, faded by `shore_fade`.
+- **Caustics:** brief's formula, `· shore_fade`, through top faces only (through a side face the scene is behind the
+  water, not under it). `water_caustic` now returns its net from the divergence's **zero crossings**
+  (`pow(1 − min(|c| / 0.35, 1), 3) · 0.65 + 0.35`): the old mapping of the divergence itself saturated over half the
+  bed into soft blobs, not a net.
+- **Cost.** Level profile, pond shore view, 1920x1018 window, render scale 1.0 (`DynamicResolution` paused), VSync off,
+  5 rounds of A (water as shipped) / B (no water: water vertices collapsed, copy effect off), 300 frames each after 30
+  warm-up. Frame ms p50 (p99): **A 14.930 (15.939)**, B 12.092 (13.202); per-round p50 A 14.85-15.01, B 12.03-12.15.
+  The water costs 2.84 ms p50 here (0.52 of it the copy). p99 15.94 ≤ 16.7 ms, 0.76 ms headroom; `ssr_steps` is the
+  first knob.
+- **Lake scale:** `--shot` in the procedural profile digs a 120 x 120 m basin 2.5 m deep at (0, 0, -110) and views it
+  from 25 m up. Neither the beauty capture nor a debug render of the wave normal shows a repeating tile.

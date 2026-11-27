@@ -1,11 +1,15 @@
-// The voxel water surface (VoxelWorld.water_material): Unbound-style depth clarity, multi-scale parallax waves and
-// refraction, after Complementary Reimagined's "Unbound" water (techniques and tuning numbers only).
+// The voxel water surface (VoxelWorld.water_material): Unbound-style depth clarity, multi-scale parallax waves,
+// refraction, screen-space reflections with a sky fallback, a sun highlight and caustics on the bed, after
+// Complementary Reimagined's "Unbound" water (techniques and tuning numbers only).
 //
 // Reads `scene_color_tex`, the opaque image copied before the transparent pass (VoxelSceneColorEffect), and the
-// depth buffer. It composes the refracted scene itself, so ALPHA is 1: the water colour goes in ALBEDO (lit by
-// the scene) weighted by the opacity, the scene behind in EMISSION weighted by the rest. Without a live copy
-// (scene_color_ready false: the editor, before the first copy, the effect switched off) it is plain alpha
-// blending of the water colour, unrefracted.
+// depth buffer. It composes the refracted scene and the reflection itself, so ALPHA is 1: the water body is
+// mixed with the reflection by Schlick fresnel F; the water colour goes in ALBEDO (lit by the scene) weighted by
+// opacity * (1 - F), the scene behind in EMISSION weighted by the rest, plus the reflection * F. Godot's own
+// specular is zeroed (SPECULAR 0, a custom light()) so a sky reflection from the environment cannot double it;
+// the sun highlight comes from light(). Without a live copy (scene_color_ready false: the editor, before the
+// first copy, the effect switched off) it is plain alpha blending of the water colour and the sky reflection,
+// unrefracted, no SSR.
 //
 // The water mesh carries position and normal only; everything here is world space. Top faces take the waves in
 // x/z, side faces in the plane of their dominant axis.
@@ -21,9 +25,25 @@ uniform float shore_fade_depth = 0.75;
 uniform sampler2D scene_color_tex : filter_linear, repeat_disable;
 uniform bool scene_color_ready = false; // set by VoxelSceneColorEffect while scene_color_tex is live
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest, repeat_disable;
+// Screen-space reflection: linear steps along the reflected ray up to ssr_max_distance (metres), then 4 binary
+// refinements.
+uniform int ssr_steps = 24;
+uniform float ssr_max_distance = 60.0;
+// Sky fallback where the reflected ray leaves the screen or hits nothing: a gradient from sky_horizon_color to
+// sky_color (zenith) shaped like Godot's ProceduralSkyMaterial (sky_curve); defaults are the demo sky's.
+uniform vec3 sky_color : source_color = vec3(0.16, 0.36, 0.78);
+uniform vec3 sky_horizon_color : source_color = vec3(0.72, 0.82, 0.92);
+uniform float sky_curve = 0.15;
+uniform float caustic_strength = 1.0;
 
 varying vec3 wpos;
 varying vec3 wnrm;
+// fragment() -> light(): the sun highlight's light normal and geometric normal (view space), its weight (shore
+// fade, SSR occlusion) and how far the wave texture has mipped down (0 near, 1 far).
+varying vec3 hl_normal;
+varying vec3 hl_geo;
+varying float hl_weight;
+varying float hl_far;
 
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -35,6 +55,52 @@ vec3 scene_view_pos(vec2 uv, mat4 inv_proj) {
 	float d = max(texture(depth_tex, uv).r, 1e-7); // reverse Z: 0 is the far plane
 	vec4 p = inv_proj * vec4(uv * 2.0 - 1.0, d, 1.0);
 	return p.xyz / p.w;
+}
+
+vec3 sky_reflection(vec3 dir) {
+	float c = max(1.0 - acos(clamp(dir.y, -1.0, 1.0)) / (PI * 0.5), 0.0);
+	return mix(sky_horizon_color, sky_color, clamp(1.0 - pow(1.0 - c, 1.0 / sky_curve), 0.0, 1.0));
+}
+
+// Reflected scene colour (rgb) and its weight (a; 0 = a miss, take the sky) for the view-space ray p + s * r.
+// A hit is the first step behind the depth buffer by less than the step's own depth (thicker would be an
+// occluder in front, which the ray passes behind), refined by bisection. Faded at the screen edge.
+vec4 ssr(vec3 p, vec3 r, mat4 proj, mat4 inv_proj) {
+	float len = ssr_max_distance;
+	if (r.z > 0.0) {
+		len = min(len, (-p.z - 0.1) / r.z); // toward the camera: stop short of the near plane
+	}
+	vec3 stp = r * (len / float(ssr_steps));
+	float thick = max(abs(stp.z) * 1.5, 0.3);
+	vec3 a = p;
+	for (int i = 0; i < ssr_steps; i++) {
+		vec3 b = a + stp;
+		vec4 c = proj * vec4(b, 1.0);
+		vec2 uv = c.xy / c.w * 0.5 + 0.5;
+		if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
+			return vec4(0.0);
+		}
+		float dz = scene_view_pos(uv, inv_proj).z - b.z; // > 0: the ray is behind the scene
+		if (dz > 0.0 && dz < thick) {
+			for (int k = 0; k < 4; k++) {
+				vec3 m = (a + b) * 0.5;
+				c = proj * vec4(m, 1.0);
+				uv = c.xy / c.w * 0.5 + 0.5;
+				if (scene_view_pos(uv, inv_proj).z > m.z) {
+					b = m;
+				} else {
+					a = m;
+				}
+			}
+			c = proj * vec4(b, 1.0);
+			uv = c.xy / c.w * 0.5 + 0.5;
+			vec2 e = min(uv, 1.0 - uv);
+			float edge = smoothstep(0.0, 0.06, min(e.x, e.y));
+			return vec4(texture(scene_color_tex, uv).rgb, edge);
+		}
+		a = b;
+	}
+	return vec4(0.0);
 }
 
 void fragment() {
@@ -49,8 +115,10 @@ void fragment() {
 	vec3 B = normalize(tv - ng * dot(ng, tv) - T * dot(T, tv));
 	vec2 plane = vec2(dot(wpos, tu), dot(wpos, tv));
 	float fresnel_geo = clamp(1.0 - dot(ng, v), 0.0, 1.0);
-	vec3 nt = water_wave_normal(plane, vec3(dot(v, T), dot(v, B), dot(v, ng)), TIME, fresnel_geo);
+	vec3 nlt;
+	vec3 nt = water_wave_normal(plane, vec3(dot(v, T), dot(v, B), dot(v, ng)), TIME, fresnel_geo, nlt);
 	vec3 n = normalize(T * nt.x + B * nt.y + ng * nt.z);
+	vec3 nl = normalize(T * nlt.x + B * nlt.y + ng * nlt.z);
 	float fresnel = clamp(1.0 - dot(n, v), 0.0, 1.0);
 
 	// Water thickness behind the pixel along the view ray, metres.
@@ -66,10 +134,12 @@ void fragment() {
 	vec3 rv = scene_view_pos(uv, INV_PROJECTION_MATRIX);
 	float rt = length(rv) - frag_dist;
 	bool above = ng.y > 0.5 && (INV_VIEW_MATRIX * vec4(rv, 1.0)).y > wpos.y + 0.02;
+	vec3 bed = rv;
 	if (rt > 0.0 && !above) {
 		t = rt;
 	} else {
 		uv = SCREEN_UV;
+		bed = scene0;
 	}
 
 	// Clear in the shallows, toward water_color with depth, opaque at grazing angles.
@@ -85,15 +155,63 @@ void fragment() {
 			: smoothstep(0.0, 0.15, t);
 	alpha *= shore_fade;
 
+	// Reflection: SSR of the scene, the sky where it misses. Mixed by Schlick fresnel (F0 0.02), faded at the
+	// shore like everything else the water adds.
+	vec3 nv = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
+	vec3 refl = sky_reflection(reflect(-v, n));
+	vec4 hit = vec4(0.0);
 	if (scene_color_ready) {
-		ALBEDO = water_color * alpha;
-		EMISSION = texture(scene_color_tex, uv).rgb * (1.0 - alpha);
+		vec3 p0 = VERTEX + nv * (frag_dist * 0.025 * (1.0 - fresnel) + 0.05);
+		hit = ssr(p0, reflect(normalize(VERTEX), nv), PROJECTION_MATRIX, INV_PROJECTION_MATRIX);
+		refl = mix(refl, hit.rgb, hit.a);
+	}
+	float F = (0.02 + 0.98 * pow(fresnel, 5.0)) * shore_fade;
+
+	// Sun highlight (in light()): the light normal, and how far the small layer has mipped down, so distant
+	// sparkle settles to a flat value instead of strobing. Hidden where the reflection shows the scene.
+	hl_normal = normalize((VIEW_MATRIX * vec4(nl, 0.0)).xyz);
+	hl_geo = normalize((VIEW_MATRIX * vec4(ng, 0.0)).xyz);
+	hl_far = smoothstep(0.5, 3.0, textureQueryLod(water_normal_tex, plane * (wave_scale * 4.0)).x);
+	hl_weight = shore_fade * (1.0 - hit.a);
+
+	if (scene_color_ready) {
+		// Caustics on the bed seen through a top face, fading with the water's thickness. Not through side faces:
+		// what shows there is behind the water, not under it.
+		float caustic = 1.0;
+		if (ng.y > 0.5) {
+			vec3 bed_w = (INV_VIEW_MATRIX * vec4(bed, 1.0)).xyz;
+			caustic += caustic_strength * (water_caustic(bed_w.xz, TIME) - 0.5) * exp(-0.3 * max(t, 0.0)) * shore_fade;
+		}
+		ALBEDO = water_color * alpha * (1.0 - F);
+		EMISSION = texture(scene_color_tex, uv).rgb * caustic * (1.0 - alpha) * (1.0 - F) + refl * F;
 		ALPHA = 1.0;
 	} else {
-		ALBEDO = water_color;
-		ALPHA = alpha;
+		// Plain blending: out = dst * (1 - alpha) * (1 - F) + water * alpha * (1 - F) + refl * F.
+		float a_out = max(1.0 - (1.0 - alpha) * (1.0 - F), 1e-4);
+		ALBEDO = water_color * alpha * (1.0 - F) / a_out;
+		EMISSION = refl * F / a_out;
+		ALPHA = a_out;
 	}
-	NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
+	NORMAL = nv;
 	METALLIC = 0.0;
-	ROUGHNESS = 0.1;
+	ROUGHNESS = 0.0;
+	SPECULAR = 0.0;
+}
+
+// Lambert diffuse for the water colour, plus the sun highlight: a sharp GGX lobe on the light normal, scaled by
+// Unbound's light-normal factor pow(dot(n, l) / max(dot(n_geo, l), 0.17) * 1.1, 4) * 0.24, which blends to 0.24
+// with distance; the lobe widens with distance too, so a pixel covering many waves shows their average glint.
+void light() {
+	DIFFUSE_LIGHT += max(dot(NORMAL, LIGHT), 0.0) * ATTENUATION * LIGHT_COLOR / PI;
+	if (LIGHT_IS_DIRECTIONAL && hl_weight > 0.0) {
+		float nl = max(dot(hl_normal, LIGHT), 0.0);
+		float mult = mix(pow(nl / max(dot(hl_geo, LIGHT), 0.17) * 1.1, 4.0) * 0.24, 0.24, hl_far);
+		vec3 h = normalize(LIGHT + VIEW);
+		float a2 = pow(mix(0.015, 0.1, hl_far), 2.0);
+		float nh = max(dot(hl_normal, h), 0.0);
+		float d = a2 / (PI * pow(nh * nh * (a2 - 1.0) + 1.0, 2.0));
+		float vh = max(dot(VIEW, h), 0.05);
+		float f = 0.02 + 0.98 * pow(1.0 - vh, 5.0);
+		SPECULAR_LIGHT += d * f * 0.25 / (vh * vh) * nl * mult * hl_weight * ATTENUATION * LIGHT_COLOR / PI;
+	}
 }
