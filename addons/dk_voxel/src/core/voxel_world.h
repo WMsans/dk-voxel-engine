@@ -92,8 +92,8 @@ class VoxelWorld : public Node3D {
 	// Follows each tracked fragment's body to its node and applies the snapshot to it; a freed node is dropped
 	// quietly. Emits fragment_burned_out once for a body the sim reports burned out.
 	void process_fragments();
-	// Pushes water_camera_in / water_camera_level (the active camera, world space) to `material`, the fragment
-	// material and `water_material`, and water_material's water_normal_tex to the first two; nothing when unchanged.
+	// Pushes water_camera_in / water_camera_level (the active camera, world space) to `material` and
+	// `water_material`, and water_material's water_normal_tex to `material`; nothing when unchanged.
 	void push_water_camera();
 	// Before each frame is drawn: publishes is_water_in_view() on water_material as meta "water_in_view", which
 	// VoxelSceneColorEffect reads to skip its copy on dry frames. At draw time, so the camera has moved already.

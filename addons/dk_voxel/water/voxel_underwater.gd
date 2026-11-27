@@ -1,6 +1,7 @@
 ## The underwater look, while the active camera is in the world's water: the Environment's fog switches to water
-## fog (the sky too), and `effect` (tint and wobble) is enabled. On leaving, the air fog is restored exactly as it
-## was. The terrain's caustics follow VoxelWorld's `water_camera_in` uniform on their own.
+## fog (the sky too), and `effect` (tint, wobble and caustics) is enabled and fed the water's level, wave speed and
+## wave texture (from `world.water_material`), the fog and the time. On leaving, the air fog is restored exactly as
+## it was.
 class_name VoxelUnderwater
 extends Node
 
@@ -40,6 +41,14 @@ func _exit_tree() -> void:
 func _process(_dt: float) -> void:
 	var cam := get_viewport().get_camera_3d()
 	_switch(world != null and cam != null and world.is_in_liquid(cam.global_position))
+	if is_underwater and effect:
+		effect.water_level = world.get_liquid_level(cam.global_position)
+		effect.fog_density = fog_density
+		effect.time = fmod(Time.get_ticks_usec() * 1e-6, 3600.0) # rolls over like the shaders' TIME
+		var wm := world.water_material as ShaderMaterial
+		var speed = wm.get_shader_parameter(&"wave_speed") if wm else null
+		effect.wave_speed = speed if speed != null else 1.0 # unset: the shader's default
+		effect.normal_tex = wm.get_shader_parameter(&"water_normal_tex") if wm else null
 
 
 func _switch(on: bool) -> void:

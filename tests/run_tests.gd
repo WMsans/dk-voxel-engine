@@ -201,14 +201,12 @@ func water_checks() -> void:
 		var rs := RenderingServer
 		check(rs.material_get_param(wmat.get_rid(), "water_camera_in") == false and rs.material_get_param(tmat.get_rid(), "water_camera_in") == false,
 			"camera in air: water_camera_in false")
-		var fmat := w.get_fragment_material() # torn fragments use the terrain shader: they get the caustics too
 		cam.position = Vector3(16, 5, 16)
 		await process_frame
 		await process_frame
 		var lvl = rs.material_get_param(tmat.get_rid(), "water_camera_level")
 		check(rs.material_get_param(wmat.get_rid(), "water_camera_in") == true and lvl != null and absf(lvl - want_level) < 1e-3,
 			"camera in water: water_camera_in true, level %s" % [lvl])
-		check(rs.material_get_param(fmat.get_rid(), "water_camera_in") == true, "camera in water: the fragment material gets it too")
 	# Task 9: VoxelUnderwater switches the WorldEnvironment's fog and the effect while the camera is in water
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
@@ -226,17 +224,24 @@ func water_checks() -> void:
 	var level := want_level
 	var flips := [0]
 	uw.underwater_changed.connect(func(_on: bool) -> void: flips[0] += 1)
-	var env_before := [env.fog_enabled, env.fog_mode, env.fog_light_color, env.fog_density, env.fog_sky_affect]
+	var fog := func() -> Array: return VoxelUnderwater.FOG_FIELDS.map(func(f: StringName) -> Variant: return env.get(f))
+	var env_before: Array = fog.call()
 	for i in 7: # bob across the surface, ending above it
 		cam.position.y = level + (0.6 if i % 2 == 0 else -0.6)
 		await process_frame
 		await process_frame
 		check(uw.is_underwater == (i % 2 == 1), "underwater state at bob %d" % i)
 		check(uw.effect.enabled == uw.is_underwater and (env.fog_mode == Environment.FOG_MODE_DEPTH) == uw.is_underwater
-				and env.fog_sky_affect == (1.0 if uw.is_underwater else 0.0), "effect and water fog follow the state at bob %d" % i)
+				and env.fog_sky_affect == (1.0 if uw.is_underwater else 0.0)
+				and (not uw.is_underwater or is_equal_approx(uw.effect.water_level, level)), "effect, its level and water fog follow the state at bob %d" % i)
 	check(flips[0] == 6, "underwater_changed once per crossing (%d)" % flips[0])
-	check([env.fog_enabled, env.fog_mode, env.fog_light_color, env.fog_density, env.fog_sky_affect] == env_before,
-			"fog restored exactly after leaving the water")
+	check(fog.call() == env_before, "fog restored exactly after leaving the water (all %d fields)" % env_before.size())
+	cam.position.y = level - 0.6
+	await process_frame
+	await process_frame
+	check(uw.is_underwater and fog.call() != env_before, "under water again before removing the node")
+	root.remove_child(uw)
+	check(fog.call() == env_before and not uw.effect.enabled, "removing the node under water restores the fog and disables the effect")
 	uw.free()
 	we.free()
 	# save directory round trip: reset() writes the edited chunks and rebuilds from them
