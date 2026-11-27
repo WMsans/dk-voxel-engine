@@ -187,6 +187,12 @@ func water_checks() -> void:
 	check(w.raycast(above, Vector3.DOWN, 30.0).position.y < floor_y + 0.05, "default raycast ignores water")
 	var st := w.get_stats()
 	check(st.water_instances > 0 and st.water_triangles > 0, "water instances exist (%d, %d triangles)" % [st.water_instances, st.water_triangles])
+	# is_water_in_view gates the scene-colour copy: true looking down at the basin, false looking up, away from it
+	cam.look_at(Vector3(16, 0, 16.01))
+	var down := w.is_water_in_view()
+	cam.look_at(Vector3(16, 30, 16.01))
+	check(down and not w.is_water_in_view(), "water in view looking down at it (%s), not looking up" % down)
+	cam.rotation = Vector3.ZERO
 	# the camera uniforms follow the active camera, pushed to both materials
 	if DisplayServer.get_name() == "headless":
 		print("  skip  water camera uniforms (headless renderer stores no params; run without --headless)")

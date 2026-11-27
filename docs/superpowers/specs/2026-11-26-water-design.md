@@ -443,3 +443,25 @@ in the same `Compositor` array, and copies the colour buffer into an RGBA16F tex
   `scene_color_tex` in `EMISSION` times the rest. So Godot's lighting applies to the water colour only.
 - `VoxelWorld.push_water_camera` passed the `water_normal_tex` *object* to `RenderingServer.material_set_param`
   (error "p_value.get_type() == Variant::OBJECT"); it now passes the texture's RID.
+
+### Task 7 review round 1
+
+- **Shore fade (deviation from Shading 1):** after `alpha = mix(alpha, 1, fresnel^4)` the shader multiplies
+  `alpha *= shore_fade`, `shore_fade = smoothstep(0, 0.15, t)` (t = water along the ray, metres). Without it alpha at
+  the waterline is the 0.25 floor raised by fresnel^4 (~0.57 at the grazing shore views), a hard ellipse around every
+  shore. Clarity, not foam. Task 8 multiplies its reflection and highlight by the same `shore_fade`.
+- **`water_color` is `source_color`** (sRGB (0.13, 0.20, 0.27), linear ~(0.015, 0.033, 0.06)); as a plain vec3 it
+  displayed as light grey.
+- **Fallback without a live copy:** `uniform bool scene_color_ready` (default false), set by
+  `VoxelSceneColorEffect` before each frame to "a copy is shown and the effect is enabled". When false the shader is
+  plain alpha blending (`ALBEDO = water_color`, `ALPHA = alpha`, no emission, no refraction): the editor, the frame
+  before the first copy, `bench_render`'s no_post/minimal settings. On free the effect points the Texture2DRD at
+  nothing before freeing its copy, and frees copies still waiting for a swap.
+- **The copy is gated on water in view.** `VoxelWorld.is_water_in_view()`: a shown water instance's bounds intersect
+  the active camera's frustum. VoxelWorld evaluates it on `RenderingServer.frame_pre_draw` (after every node moved the
+  camera) and publishes it as meta `water_in_view` on `water_material`; the effect skips its dispatch when it is false
+  (no meta = always copy). Dry view (level spawn, looking south off the island; `is_water_in_view` false), 1920x1018,
+  scale 1.0, VSync off, 5 rounds A (effect in the compositor) / B (removed), 300 frames: frame ms p50 (p99) A 8.657
+  (9.738), B 8.636 (9.767); per-round p50 A 8.61-8.69, B 8.56-8.71. **No measurable dry-view cost** (+0.02 ms p50,
+  -0.03 ms p99, inside the spread). These frames are light (near the ~8 ms display floor seen in Task 6), but with the
+  gate closed no GPU work is issued at all; what is left is one meta read per frame. Water views still pay the 0.52 ms.

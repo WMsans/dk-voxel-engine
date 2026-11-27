@@ -95,6 +95,9 @@ class VoxelWorld : public Node3D {
 	// Pushes water_camera_in / water_camera_level (the active camera, world space) to `material` and
 	// `water_material`, and water_material's water_normal_tex to `material`; nothing when unchanged.
 	void push_water_camera();
+	// Before each frame is drawn: publishes is_water_in_view() on water_material as meta "water_in_view", which
+	// VoxelSceneColorEffect reads to skip its copy on dry frames. At draw time, so the camera has moved already.
+	void publish_water_in_view();
 
 protected:
 	static void _bind_methods();
@@ -145,6 +148,8 @@ public:
 	// hit_liquid: also stops at water, returning the water id as the material.
 	Dictionary raycast(Vector3 origin, Vector3 dir, float max_dist, bool hit_liquid = false);
 	bool is_in_liquid(Vector3 p);
+	// A shown water surface's bounds intersect the active camera's frustum.
+	bool is_water_in_view();
 	float get_liquid_level(Vector3 p); // world-space y of the water surface above p, NaN when p is not in water
 	int get_water_id() const { return st->water_id; }
 	float get_density(Vector3 p);

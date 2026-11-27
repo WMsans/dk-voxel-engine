@@ -62,6 +62,7 @@ struct WorldState {
 		// The water surface: its own mesh and instance, rebuilt on every upload that has water, freed otherwise.
 		// ponytail: water chunks are few, so no pooling; pool like terrain if bench_core shows upload stalls.
 		RID wmesh, winstance;
+		AABB waabb; // the water mesh's bounds, chunk-relative like its vertices
 		int32_t wtris = 0;
 	};
 	// One viewer driving LOD, collision and (endless) streaming, in the world's local space.

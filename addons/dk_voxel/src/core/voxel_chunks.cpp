@@ -125,6 +125,8 @@ static void upload_water(WorldState &st, VoxelWorld &world, WorldState::Chunk &c
 	n.resize(nv);
 	idx.resize((int64_t)m.widx.size());
 	memcpy(v.ptrw(), m.wpos.data(), m.wpos.size() * sizeof(float)); // float xyz triples, as Vector3 (real_t = float)
+	c.waabb = AABB(v[0], Vector3());
+	for (int i = 1; i < nv; i++) c.waabb.expand_to(v[i]);
 	memcpy(n.ptrw(), m.wnrm.data(), m.wnrm.size() * sizeof(float));
 	memcpy(idx.ptrw(), m.widx.data(), m.widx.size() * sizeof(int32_t));
 	Array arrays;

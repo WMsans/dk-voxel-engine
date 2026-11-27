@@ -267,6 +267,7 @@ void VoxelWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_in_liquid", "point"), &VoxelWorld::is_in_liquid);
 	ClassDB::bind_method(D_METHOD("get_liquid_level", "point"), &VoxelWorld::get_liquid_level);
 	ClassDB::bind_method(D_METHOD("get_water_id"), &VoxelWorld::get_water_id);
+	ClassDB::bind_method(D_METHOD("is_water_in_view"), &VoxelWorld::is_water_in_view);
 	ClassDB::bind_method(D_METHOD("get_density", "position"), &VoxelWorld::get_density);
 	ClassDB::bind_method(D_METHOD("add_element_sphere", "center", "radius", "values", "lifetime", "rate"), &VoxelWorld::add_element_sphere, DEFVAL(4.0));
 	ClassDB::bind_method(D_METHOD("add_element_box", "transform", "half_extents", "values", "lifetime", "rate"), &VoxelWorld::add_element_box, DEFVAL(4.0));
@@ -324,6 +325,11 @@ void VoxelWorld::_ready() {
 }
 
 void VoxelWorld::_notification(int what) {
+	if (what == NOTIFICATION_ENTER_TREE) {
+		RenderingServer::get_singleton()->connect("frame_pre_draw", callable_mp(this, &VoxelWorld::publish_water_in_view));
+	} else if (what == NOTIFICATION_EXIT_TREE) {
+		RenderingServer::get_singleton()->disconnect("frame_pre_draw", callable_mp(this, &VoxelWorld::publish_water_in_view));
+	}
 	if (what == NOTIFICATION_TRANSFORM_CHANGED || what == NOTIFICATION_VISIBILITY_CHANGED) {
 		if (!is_inside_tree()) return;
 		RenderingServer *rs = RenderingServer::get_singleton();
@@ -448,6 +454,42 @@ void VoxelWorld::push_water_camera() {
 	}
 	// The RenderingServer takes a texture's RID, not the Texture object.
 	if (const Texture *t = Object::cast_to<Texture>((Object *)now.normal_tex); t && now.material.is_valid()) rs->material_set_param(now.material, "water_normal_tex", t->get_rid());
+}
+
+bool VoxelWorld::is_water_in_view() {
+	const Camera3D *cam = st->stat_water > 0 && is_inside_tree() && is_visible_in_tree() ? get_viewport()->get_camera_3d() : nullptr;
+	if (!cam) return false;
+	const TypedArray<Plane> fr = cam->get_frustum(); // world space, normals out
+	Plane planes[6];
+	const int np = std::min((int)fr.size(), 6);
+	for (int i = 0; i < np; i++) planes[i] = fr[i];
+	const Transform3D g = gx();
+	auto seen = [&](const dkv::WorldState::Chunk &c) {
+		if (!c.winstance.is_valid() || !c.visible) return false;
+		const AABB b = st->chunk_transform(g, c).xform(c.waabb);
+		for (int i = 0; i < np; i++) { // outside a plane if even its corner deepest behind it is in front
+			const Vector3 &n = planes[i].normal;
+			const Vector3 p(n.x > 0 ? b.position.x : b.position.x + b.size.x, n.y > 0 ? b.position.y : b.position.y + b.size.y,
+					n.z > 0 ? b.position.z : b.position.z + b.size.z);
+			if (planes[i].distance_to(p) > 0.0f) return false;
+		}
+		return true;
+	};
+	for (const dkv::WorldState::Chunk &c : st->chunks)
+		if (seen(c)) return true;
+	for (const dkv::WorldState::FarLevel &L : st->far)
+		for (const auto &[key, c] : L.chunks)
+			if (seen(c)) return true;
+	return false;
+}
+
+// ponytail: one flag on the material, so two worlds sharing a water material (or a second viewport) can switch the
+// copy off for each other; publish per viewport if that ever happens.
+void VoxelWorld::publish_water_in_view() {
+	if (st->water_material.is_null()) return;
+	const bool in_view = is_water_in_view();
+	if (!st->water_material->has_meta("water_in_view") || bool(st->water_material->get_meta("water_in_view")) != in_view)
+		st->water_material->set_meta("water_in_view", in_view);
 }
 
 Dictionary VoxelWorld::dig_sphere(Vector3 c, float r, int power) { return do_edit(dkv::SPHERE, dkv::ERASE, Transform3D(Basis(), c), Vector3(r, r, r), 0, power, 1, false); }

@@ -3,7 +3,9 @@
 //
 // Reads `scene_color_tex`, the opaque image copied before the transparent pass (VoxelSceneColorEffect), and the
 // depth buffer. It composes the refracted scene itself, so ALPHA is 1: the water colour goes in ALBEDO (lit by
-// the scene) weighted by the opacity, the scene behind in EMISSION weighted by the rest.
+// the scene) weighted by the opacity, the scene behind in EMISSION weighted by the rest. Without a live copy
+// (scene_color_ready false: the editor, before the first copy, the effect switched off) it is plain alpha
+// blending of the water colour, unrefracted.
 //
 // The water mesh carries position and normal only; everything here is world space. Top faces take the waves in
 // x/z, side faces in the plane of their dominant axis.
@@ -12,9 +14,10 @@ render_mode blend_mix, cull_disabled, depth_draw_opaque;
 
 #include "res://addons/dk_voxel/water/water_waves.gdshaderinc"
 
-uniform vec3 water_color = vec3(0.13, 0.20, 0.27);
+uniform vec3 water_color : source_color = vec3(0.13, 0.20, 0.27);
 uniform float refraction_intensity = 2.0;
 uniform sampler2D scene_color_tex : filter_linear, repeat_disable;
+uniform bool scene_color_ready = false; // set by VoxelSceneColorEffect while scene_color_tex is live
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest, repeat_disable;
 
 varying vec3 wpos;
@@ -69,10 +72,19 @@ void fragment() {
 	// Clear in the shallows, toward water_color with depth, opaque at grazing angles.
 	float alpha = 0.25 + 0.75 * (1.0 - exp(-0.075 * max(t, 0.0)));
 	alpha = mix(alpha, 1.0, pow(fresnel, 4.0));
+	// Clarity at the waterline: everything the water adds fades out over the first 15 cm of water along the ray,
+	// so the surface meets the shore with no line (the fresnel term alone puts ~0.57 there at grazing views).
+	float shore_fade = smoothstep(0.0, 0.15, t);
+	alpha *= shore_fade;
 
-	ALBEDO = water_color * alpha;
-	EMISSION = texture(scene_color_tex, uv).rgb * (1.0 - alpha);
-	ALPHA = 1.0;
+	if (scene_color_ready) {
+		ALBEDO = water_color * alpha;
+		EMISSION = texture(scene_color_tex, uv).rgb * (1.0 - alpha);
+		ALPHA = 1.0;
+	} else {
+		ALBEDO = water_color;
+		ALPHA = alpha;
+	}
 	NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
 	METALLIC = 0.0;
 	ROUGHNESS = 0.1;
