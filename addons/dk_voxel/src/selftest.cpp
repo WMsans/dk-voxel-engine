@@ -785,6 +785,48 @@ int main() {
 			}
 		}
 
+		{ // the sheet stops at a barrier above the waterline and never shows over the dry ground behind it: a rim
+			// whose top (2.9 m) is above the water (2.75 m), and a thin wall at 45 degrees (one sample thick on the
+			// grid's diagonal), each with dry ground behind that sits under the waterline. Measured more than 3 m
+			// from the barrier's ends: around an end the ground under the waterline touches the pond, and the sheet
+			// may run over it there within its reach.
+			const float R45[9] = {0.7071f, 0, -0.7071f, 0, 1, 0, 0.7071f, 0, 0.7071f};
+			auto shown = [&](const Volume &b, float x0, float x1, float z0, float z1, const std::function<bool(float, float)> &in) {
+				Wet w = mesh_all_water(b); // points of dry ground (solid at 2.5 m, air at 2.76 m) under the sheet
+				long n = 0;
+				for (float x = x0; x < x1; x += 0.05f)
+					for (float z = z0; z < z1; z += 0.053f)
+						n += in(x, z) && b.density(Vec3(x, 2.76f, z)) < 127.5f && b.density(Vec3(x, 2.5f, z)) >= 127.5f && covers(w, 2.75f, x, z) > 0;
+				return n;
+			};
+			Volume r(3, 2, 3, 0.5f); // pond x 1..10 m | rim 10..11 m, top 2.9 m | dry hollow 11..14 m, floor 2.6 m | high ground
+			r.water_id = 9;
+			r.edit(BOX, BUILD, {12, 1, 12}, {12, 1, 12}, ID, 1, 0, 1, false);
+			r.edit(BOX, BUILD, {10.5f, 1.45f, 12}, {0.5f, 1.45f, 10}, ID, 1, 0, 1, false);
+			r.edit(BOX, BUILD, {12.5f, 1.3f, 12}, {1.5f, 1.3f, 10}, ID, 1, 0, 1, false);
+			r.edit(BOX, BUILD, {18, 1.75f, 12}, {4, 1.75f, 10}, ID, 1, 0, 1, false);
+			r.edit(BOX, BUILD, {5.5f, 1.5f, 12}, {4.5f, 1.5f, 10}, ID, 9, 0, 1, false);
+			const long rim = shown(r, 11.05f, 14, 5, 19, [](float, float) { return true; }); // the rim runs z 2..22 m
+			auto diagonal = [&](Volume &b, bool wall) { // pond | wall on x + z = 24 m up to 4 m | field top 2.65 m beyond it
+				b.water_id = 9;
+				b.edit(BOX, BUILD, {12, 1, 12}, {12, 1, 12}, ID, 1, 0, 1, false);
+				b.edit(BOX, BUILD, {12 + 5.6569f, 1.325f, 12 + 5.6569f}, {8, 1.325f, 14}, R45, 1, 0, 1, false);
+				if (wall) b.edit(BOX, BUILD, {12, 2, 12}, {0.15f, 2, 14}, R45, 1, 0, 1, false); // 0.3 m: its density band stops short of the field
+				b.edit(BOX, BUILD, {12, 1.5f, 12}, {11, 1.5f, 11}, ID, 9, 0, 1, false);
+			};
+			auto behind = [](float x, float z) { // 1..5 m behind the wall, and within 10 m of its middle (it runs 14 m each way)
+				return x + z - 24 > 1.4142f && x + z - 24 < 5 * 1.4142f && std::fabs(x - z) < 10 * 1.4142f && x > 3 && x < 21 && z > 3 && z < 21;
+			};
+			Volume open(3, 2, 3, 0.5f), walled(3, 2, 3, 0.5f);
+			diagonal(open, false);
+			diagonal(walled, true);
+			const long field = shown(open, 3, 21, 3, 21, behind), wall = shown(walled, 3, 21, 3, 21, behind);
+			printf("  barriers: sheet over the dry hollow behind a 2.9 m rim at %ld points; over the field with no wall %ld, behind a diagonal wall %ld\n", rim, field, wall);
+			CHECK(rim == 0, "the sheet crosses a rim above the waterline: shown over dry ground at %ld points", rim);
+			CHECK(field > 0, "with no wall the sheet should run over the submerged field");
+			CHECK(wall == 0, "the sheet crosses a diagonal wall: shown over dry ground at %ld points", wall);
+		}
+
 		{ // a chunk holding only water and air, in uniform blocks (no terrain): water fills the lower block layer
 			struct G : Generator {
 				void generate_block(const int o[3], float, Voxel out[512]) const override {

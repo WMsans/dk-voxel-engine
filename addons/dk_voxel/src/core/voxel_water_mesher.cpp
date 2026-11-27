@@ -51,11 +51,13 @@ void Volume::mesh_water(const uint8_t *D, const uint8_t *M, MeshData &out) const
 	std::fill(cellv, cellv + CN * CN * CN, -1);
 
 	// The top sheet, row by row: every water sample with air above it, and from there (8-connected) the
-	// "shelves", solid samples with air above, up to WATER_REACH samples out, then one step into a wall (solid
-	// above too). A sheet over a shelf sits on terrain within a cell under (or over) the waterline: it covers
-	// a submerged rock top, and it runs up a gentle shore into the ground instead of stopping short of it. The
-	// step into the wall buries the sheet's edge in a steep shore. The reach is read only from the copied
-	// samples, which go WATER_REACH + 2 out, so both chunks find the same sheet on their shared cells.
+	// "shelves", solid samples with air above whose ground is under the waterline, up to WATER_REACH samples
+	// out. A barrier, a wall (solid above too) or a shelf whose ground reaches the waterline, takes the sheet
+	// one step in and stops it. A sheet over a shelf covers a submerged rock top and runs up a gentle shore,
+	// whose ground rises, until it is buried; the step into a barrier buries its edge at a steep shore. A
+	// diagonal step between two barriers is not taken, so a thin wall at 45 degrees stops the sheet too. The
+	// reach is read only from the copied samples, which go WATER_REACH + 2 out, so both chunks find the same
+	// sheet on their shared cells.
 	// ponytail: the sheet's edge is buried in the shore when (WATER_REACH - 1) * slope >= half a cell, so a shore
 	// flatter than 0.5 / (WATER_REACH - 1) (about 0.17; it holds at 0.2) can leave it over dry ground, up to half
 	// a cell above it at the flattest. Raise WATER_REACH (MESH_PAD follows) if such shores show a dry strip.
@@ -71,6 +73,8 @@ void Volume::mesh_water(const uint8_t *D, const uint8_t *M, MeshData &out) const
 					W.queue.push_back(n);
 				}
 			}
+		// A wall, or a shelf whose ground is at or over the waterline (its iso crossing at t >= 0.5).
+		auto barrier = [&](int l) { return F[l] == 1 && (F[l + G] == 1 || (F[l + G] == 0 && D[l] + D[l + G] >= 255)); };
 		for (size_t q = 0; q < W.queue.size(); q++) {
 			const int n = W.queue[q], x = n % G - P, z = n / G - P;
 			for (int dz = -1; dz <= 1; dz++)
@@ -78,9 +82,10 @@ void Volume::mesh_water(const uint8_t *D, const uint8_t *M, MeshData &out) const
 					const int nx = x + dx, nz = z + dz;
 					if (nx < -P || nx >= CHUNK + P || nz < -P || nz >= CHUNK + P) continue;
 					const int l = LI(nx, y, nz), m = (nz + P) * G + (nx + P);
-					if (F[l] != 1 || S[l]) continue;
-					if (F[l + G] == 1) S[l] = 1; // a wall: buried, and the sheet goes no further
-					else if (F[l + G] == 0 && W.dist[n] < WATER_REACH) { // a shelf
+					if (F[l] != 1 || S[l] || F[l + G] == 2) continue;
+					if (dx && dz && barrier(LI(nx, y, z)) && barrier(LI(x, y, nz))) continue; // through a diagonal wall
+					if (barrier(l)) S[l] = 1; // buried, and the sheet goes no further
+					else if (W.dist[n] < WATER_REACH) { // a shelf under the waterline
 						W.dist[m] = W.dist[n] + 1;
 						S[l] = 1;
 						W.queue.push_back(m);
