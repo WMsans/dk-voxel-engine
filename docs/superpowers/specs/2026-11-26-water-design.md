@@ -1,0 +1,354 @@
+# dk_voxel water — design
+
+**Date:** 2026-11-26
+**Status:** approved 2026-11-26
+**Branch at start:** `chemistry` (`41f8450`)
+**Prior specs:** `2026-11-14-engine-core-design.md` (voxel format, mesher), `2026-11-26-chemistry-design.md`
+(the chemistry layer this ties into; its non-goals named water "a later project").
+
+## Intent
+
+Water in dk_voxel: a voxel material the player can place and dig, that later terrain generation can fill lakes
+and seas with, and that takes part in chemistry. It does not flow or spread.
+
+The look is the point. The user wants the water of the Minecraft shaderpack **Complementary Reimagined in its
+"Unbound" water style** (`WATER_STYLE 3`), drawn as realistic water against the demo's cel-shaded terrain, the
+way Breath of the Wild pairs soft painted water with toon-shaded surroundings. The reference project
+`voxel-everything` has placed voxel water too; its behaviour carries over (ghost water, holes stay), its look
+does not: the user finds it ugly because its ripple normal map visibly repeats.
+
+## Reference images (from the user)
+
+- The left half of https://www.complementary.dev/assets/img/editedScreenshots/styleComparison-notitle.png
+  (Unbound; the right half is the "Reimagined" style the user does not want).
+- https://www.complementary.dev/assets/img/newScreenshots/unbound1_coast.jpg
+
+Linked rather than committed (they are Complementary's images). What they show, and what the shader must
+reproduce:
+
+- **Reflections dominate.** The trees, shore and buildings are mirrored crisply in the water, broken into
+  wobbling, vertically stretched bands by the waves. This is screen-space reflection of the actual scene, with
+  sky where the ray leaves the screen. It is the single most important feature; a sky-only reflection would miss
+  the look.
+- **Large, soft waves.** The distortion is mostly low-frequency rolling undulation, with finer ripple on top. No
+  tile is visible anywhere, near or far.
+- **Clear near, mirror far.** Close to the camera the bed (stone, sand, plants) is plainly visible through a
+  pale, slightly milky blue tint; with distance and at lower angles the surface becomes a dark slate-blue mirror.
+  The colour is desaturated blue-grey, not saturated teal.
+- **Subtle caustics** as faint bright net patterns on the shallow bed.
+- **No foam.** The water meets grass and blocks cleanly. The user ruled foam out entirely ("a bad artist habit
+  from Wind Waker"): no shore line, no white edge anywhere.
+- **A small, sharp sun glint** near the horizon, not a broad hotspot.
+
+These images are the acceptance reference at the look checkpoint: the demo pond's shore view and distant view
+are compared with them side by side.
+
+## Goals
+
+1. **Water is a voxel material.** Placed with the build tools, removed by digging, saved, streamed and mirrored
+   into far levels like any edit. No new storage.
+2. **Ghost water.** Bodies, the player and physics rays pass through it; it holds nothing up. Swimming and
+   buoyancy are out (below).
+3. **Dry holes (the user's choice, option A).** Every dig, tear or chemistry removal leaves air, including under
+   or beside water. Digging a lakebed from above gives a dry pit with water walls around it. Nothing refills.
+4. **The ground does not move.** Adding water to air changes nothing about the terrain mesh, its materials, its
+   collision or its chemistry. Water at a shore meets the terrain with no visible gap.
+5. **The Unbound look** (detailed under *Shading*): depth-dependent clarity and colour, multi-scale parallax
+   waves that never read as a repeating tile, screen-space reflections with a sky fallback, refraction, a sharp
+   sun highlight, caustics on the bed. **No foam** (the user's decision).
+6. **An underwater view** after Unbound: fog toward the water colour, sky replaced by fog, a blue tint, a slight
+   screen wobble, caustics on the ground, the surface seen from below.
+7. **Cel stays off the water.** The cel pass's bands and outlines never land on water pixels. Terrain seen
+   through water is cel-shaded terrain, refracted and tinted.
+8. **Chemistry ties in.** Frost freezes water into Ice; Ice melts into water; terrain touching water is soaked
+   whenever chemistry looks at it, so fire dies at the shoreline; a burning fragment dropped in water goes out.
+9. **Ready for generated lakes and seas.** A `VoxelGenerator` can write water into air voxels with no format,
+   mesher or shader change. No generator does so in this project.
+
+## Non-goals
+
+- Flow, spreading, refilling, pressure, waves that move geometry (the surface stays voxel-flat; waves live in
+  the normals, as in Unbound).
+- Swimming, buoyancy, drag, splashes, interaction ripples.
+- Terrain generation of lakes and seas (later project; goal 9 only keeps the door open).
+- Underwater light shafts (Unbound has them; left out for the frame budget, add later if the budget allows).
+- A waterline split across the lens. The camera is either in water or not, sampled at one point.
+- More liquid kinds (lava, swamp). The flag is per material, so a second liquid is possible later, but the
+  shader and its knobs are water's.
+- Copying Complementary's code or textures. Its license (Complementary License Agreement 1.8) forbids
+  redistributing or modifying parts of the pack. This design reimplements its techniques from their
+  description; constants quoted here are tuning values, and the wave texture is generated here.
+
+## Anti-goals (a failure even if it works)
+
+- The normal pattern visibly repeats (the user's complaint about voxel-everything).
+- Dry views get measurably slower, or a water view loses 1080p 60 fps p99 on the M1 (`benchmarks/bench_render.gd`).
+- Cel bands or outlines drawn over the water surface.
+- The terrain under or beside water changes shape, material blend or collision because water was added.
+- A gap of air, a seam or a double surface where water meets the shore, or between chunks.
+- The voxel format, save compatibility, `selftest` or `tests/run_tests.gd` break.
+
+## Constraints
+
+- Godot 4.7 Forward+, godot-cpp, C++17, Jolt, as today. Metal on the M1 (no per-pass GPU timings; frame time only).
+- Voxel = 2 bytes: `d` density (solid at `d >= 128`) and `m` material. Every existing consumer (mesher,
+  collision, `raycast`, chemistry `Sim`, edits) decides solidity by `d >= 128` alone.
+- One chunk mesh per 16³ chunk today, one surface, collision from the terrain triangles (`skirt_from` excludes
+  skirts). Far levels are separate `Volume`s meshed by the same mesher.
+- The cel look is a `CompositorEffect` (`demo/cel/cel_effect.gd`) at `EFFECT_CALLBACK_TYPE_POST_TRANSPARENT`
+  that bands the colour buffer by luminance and draws outlines from depth/normals. As is, it would band water.
+- Material slots: 32 in the terrain shader.
+
+## Approaches considered
+
+- **A. Water as a material in the existing grid (chosen, the user agreed).** A water voxel is an *air* voxel
+  (`d < 128`) whose material is water. Every solidity test already reads it as air, so collision, raycasts,
+  chemistry and the terrain surface ignore it for free; saves, streaming, far mirroring and edits carry it with
+  no new path. The mesher builds a second, transparent surface where water meets air. Fits option A (dry holes)
+  exactly. Weak spot: a voxel is terrain or water, never both, so the shore needs care (below).
+- B. A separate sparse water layer beside the terrain. Lets water and terrain overlap, which mainly serves
+  refilling holes or flooding a sea; the user chose dry holes. Costs a second store, a save format change, and
+  every edit and rule reading two grids. Dropped.
+- C. BotW-style flat water planes (a lake = a height and an extent). Cheapest to draw, but water could not be
+  placed or dug voxel by voxel. Dropped.
+- D. A custom RenderingDevice water renderer like voxel-everything's. Not needed: Godot's transparent pass gives
+  a spatial shader the screen and depth textures every Unbound technique needs. Dropped.
+
+## Design
+
+### Data: the liquid flag and the water voxel (my call on the encoding)
+
+- `VoxelMaterialDef` gains `liquid: bool` (default false). The demo's `materials.tres` gains a **Water** def
+  with `liquid = true`, hardness 0, and chemistry properties (below). At most one def in a set may be liquid
+  (the set reports an error otherwise); its id is the set's *water id*. Building with that id places water.
+- **A water voxel is an air voxel with the liquid bit set: `{d < 128, m = 0x80 | x}`.** Bit 7 of `m` means
+  "water here"; the low 7 bits keep the material the voxel already had (`x`). Air voxels near a surface carry the
+  terrain's material with a non-zero density, and the mesher weights them in the material blend (`MatAcc`,
+  `trilinear × D`), so overwriting `m` would change the shore's look and draining would leave a material-0
+  halo. With the bit, the terrain pass reads `m & 0x7F` and sees exactly what it saw before; draining clears the
+  bit and restores the voxel byte for byte. The density byte is never touched by water.
+- Material ids are below 128 today (32 shader slots; check `LevelTerrain` and the material set enforce it), so
+  no existing save has bit 7 set and saves stay compatible. A def at id ≥ 128 becomes an error.
+- A voxel with `d >= 128` and the bit set is invalid; readers ignore the bit, and no edit produces one (an edit
+  that makes a voxel solid clears it).
+- Every reader of `m` as a material id (`hardness`, `inner`, the mesher blend, `raycast`'s material, chemistry's
+  material lookups, `removed` reporting, fragments) masks with `0x7F`; only liquid-aware code reads the bit.
+- Consequence: water occupancy is per voxel (0.5 m cells in the demo), with no sub-cell level. A flat water top
+  sits half a cell above its top water voxel. Placed water shapes are voxel-resolution, smoothed by the water
+  mesher (below). Accepted.
+
+### Edits
+
+- **Build with water** (`build_sphere/box/cylinder/mesh` with the water id) sets the liquid bit on every voxel
+  inside the shape (`sd < 0`) that is air (`d < 128`), and changes no density and no low material bits. It
+  never replaces terrain, and since no density changes, it clears no Hermite data. It reports volume added as
+  water.
+- **Build with a solid material** into water works as today on voxels it makes solid (clearing the bit). Air-side
+  band voxels whose material it repaints but leaves below 128 **keep the bit**, so the water hugs the new solid
+  with no air shell around it.
+- **Erase** (dig, tear, chemistry REMOVE) clears the bit on every voxel inside the shape (`sd < 0`). `removed`
+  reports it under the water id. Water has no hardness, so any power drains it. Terrain digs under water leave
+  air (goal 3). Drained water makes no debris (`removed` for water is not solid volume; the demo's debris must
+  skip it).
+- **Smooth** never raises a water voxel to solid while keeping the bit: a voxel smoothing pushes to `d >= 128`
+  loses the bit.
+- `terrain_edited` fires for water edits as for any other.
+
+### Meshing: two surfaces per chunk
+
+- **Terrain pass:** unchanged density field, materials read as `m & 0x7F`. With no water in a chunk the terrain
+  mesh is bit-identical to today's; with water added to air, and after it is drained again, it is still
+  bit-identical, material blend included (goal 4, tested).
+- **Water pass:** dual contouring over a derived field. A voxel is *filled* if it is solid (`d >= 128`) or water,
+  *empty* if it is air without water. Emit only the quads whose sign-changing edge has a **water** voxel on its
+  filled end. So water-air faces are drawn, terrain-air faces and water-terrain interfaces are not, and at a
+  shore the water quad's last vertex sits on the union surface where terrain meets the waterline: the water
+  surface runs into the terrain and the depth test hides the overlap. No gap.
+- **Smoothing (builder's detail):** the water side of the derived field is binary; the builder may blur the
+  water indicator (e.g. a 2³ or 3³ average) before contouring so placed balls are round rather than terraced.
+  A flat top must stay exactly flat and at the same height across chunks.
+- Water quads carry their own vertex data (position, normal; no material blend needed). The chunk gets the
+  water triangles as a **second mesh surface** (or a second instance; builder's choice) with `water_material`.
+  **No collision** is built from them. Skirts: if the water surface ends at a chunk-LOD border, it needs the
+  same crack treatment as terrain; builder checks.
+- LOD and far levels mesh water by the same pass. The cheap reject (uniform blocks all on one side) must also
+  consider water, so a chunk of uniform water blocks under air is not skipped.
+
+### Queries and API
+
+- `VoxelWorld.water_material: Material` — the water surface shader (`addons/dk_voxel/voxel_water.gdshader`),
+  like `material` for terrain.
+- `raycast(origin, dir, max, hit_liquid := false)`: with `hit_liquid`, the ray stops at the first water voxel
+  and returns its position, an up/face normal and the water id. Default behaviour unchanged. The demo's dig and
+  build tools use `hit_liquid = true` so you can remove water at its surface and build on it.
+- `get_liquid_level(point) -> float`: the y of the water surface above `point` in the same column of connected
+  water (scan up through water voxels), NaN if `point` is not in water. Feeds the underwater view.
+- `is_in_liquid(point) -> bool`.
+
+### Shading: `voxel_water.gdshader` (the Unbound look)
+
+A transparent spatial shader on the water surface: `blend_mix`, `cull_disabled` (seen from below when
+underwater), `depth_draw_opaque` or none (builder's call against the underwater pass), not unshaded. It reads
+`hint_screen_texture` and `hint_depth_texture`. All world-space, so continuous across quads, chunks and LODs.
+Numbers below are Unbound's, as starting values; tune by eye.
+
+1. **Colour and clarity.** Base colour a dark blue-teal, about `(0.13, 0.20, 0.27)` (a uniform). Opacity from
+   the water thickness behind the pixel along the view ray, `t = scene_depth − surface_depth` (metres):
+   `alpha = 0.25 + 0.75 · (1 − e^(−0.075 · t))`, then pushed to 1 at grazing angles by `fresnel⁴`. Shallow water
+   is mostly clear, deep water fills in with colour.
+2. **Wave normals that do not repeat.** One tileable 256² noise texture (RG = normal xy, A = height), generated
+   here (a `NoiseTexture2D` with `seamless` and `as_normal_map`, or a small baking script; builder's call),
+   sampled at **four scales spanning 80×**: 4×, 1×, ¼× and 1/20×, each drifting at its own speed
+   (`2×`, `1×`, `½×`, `1/20×` of a base wind). The 1/20× layer is what stops the eye finding the tile. Weights
+   about small 0.75, medium 1.7, big 2.0. Before sampling, a **4-iteration parallax offset** steps the uv along
+   the view direction by the height of the medium and big layers, so waves read as having depth.
+   Bumpiness is scaled by `(1 − 0.7 · fresnel)`, so waves flatten at grazing angles. Normals that would point
+   into the water relative to the reflected ray are pulled back toward the geometric normal.
+   - Side faces (placed water walls, edges of a raised ball) project on the dominant axis plane; the builder
+     picks the projection (triplanar or the face's dominant plane). The top is what must look right.
+3. **Reflections.** Screen-space reflection traced in the shader: reflect the view ray off the wave normal,
+   march it against `hint_depth_texture` (start offset proportional to distance, as Unbound does), take
+   `hint_screen_texture` at the hit. Fade at the screen edge and on misses into the **sky fallback** (Godot's
+   radiance/sky reflection the material receives anyway, or a sky-colour uniform). Smoothness 1. Mixed by Fresnel
+   (Schlick, F0 0.02).
+4. **Sun highlight.** A sharp specular from a "light normal" built from the medium and small layers only, raised
+   to a high power (Unbound: `pow(max(dot(n, l), 0) / max(dot(n_geo, l), 0.17) · 1.1, 4) · 0.24`), blending to a
+   flat value as the texture mips down with distance so distant sparkles do not strobe. Uses the scene's
+   `DirectionalLight3D`; through Godot's light pass or a uniform direction (builder's call).
+5. **Refraction.** Offset the screen uv by a scrolling noise × `refraction_intensity` × `fov_scale / (3 + dist)`,
+   scaled down by the water thickness (clamped to 1 m). Reject the offset if the sample there is in front of the
+   water surface (a foreground object would leak in) or has no water in front of it.
+6. **Caustics, seen from above.** The shader reconstructs the bed point behind the pixel and lights it with a
+   caustic pattern made from the wave texture's gradients (two layers at scales 0.08 and 0.06 drifting in
+   opposite directions, Unbound's construction), fading with thickness. Godot gives no hook into the shadow pass,
+   so caustics are drawn on what the water shows, not cast by the light.
+7. **Lighting on the surface.** The water should pick up the scene's sun and ambient (it is not unshaded), and
+   cast **no shadow**, so a lake bed is not darkened as if roofed.
+
+### Cel stays off the water
+
+Move the demo's `CelEffect` from `POST_TRANSPARENT` to `PRE_TRANSPARENT` (or whichever callback comes after
+the sky and before the transparent pass's screen-texture copy). Then the cel bands and outlines are applied to
+the opaque scene only, the water's `hint_screen_texture` is the cel-shaded terrain, and water is drawn on top
+of it untouched. **Builder must verify** in Godot 4.7 that the screen-texture copy for the transparent pass
+happens after that callback; if it does not, find another way to give the water the cel-shaded image and keep
+the cel off the water, and say what was done. Check what else transparent in the demo (flames, particles)
+changes look as a result, and report it.
+
+### Underwater view
+
+Each frame the world or a small helper checks the active camera: `is_in_liquid(camera.position)`; if so,
+`level = get_liquid_level(camera.position)`. That state drives:
+
+1. **Fog.** Distance fog over every pixel toward a dark water fog colour, `1 − e^(−(d/48)²)` (Unbound with light
+   shafts off), with the sky replaced by the fog colour. First choice: switch the `Environment`'s own fog to
+   water values while underwater (Godot's fog already covers the sky), restoring the air values on exit. If
+   Godot's fog curves cannot match closely enough, do it in the underwater pass instead.
+2. **Tint and wobble.** Multiply the image by about `(0.80, 0.87, 0.97) · 0.85`; offset the screen uv by
+   `0.00035 · intensity · sin((u + v) · 25 + 3t)`. A small `CompositorEffect` in the addon
+   (`addons/dk_voxel/water/underwater_effect.gd` + its compute shader), active only while underwater, after the
+   transparent pass.
+3. **Caustics on the ground.** The terrain shader (`voxel_terrain.gdshaderinc`, so the cel variant gets it)
+   adds the caustic pattern on surfaces below `level` while the camera is underwater, driven by two global
+   shader parameters (`water_camera_in`, `water_camera_level`). `ponytail:` a point below the camera's water
+   level counts as underwater even when it is in a dry cave under the lake; a per-column water map would fix it.
+4. **The surface from below.** The water shader, on a back face (camera underwater), shows the refracted view
+   above with reflection weight 0.5 and transmission falling off toward grazing angles
+   (`1 − 0.9 · max(0.5 · √fresnel⁴, fresnel⁴)`), so the surface darkens toward the edges like total internal
+   reflection. No depth fog from the surface shader while underwater (the pass does the fog).
+
+### Chemistry
+
+- **Water voxels hold chemical state.** `Sim` today gives state only to `d >= 128`; it also gives it to water
+  voxels. Water's def: thermal conductivity like Ice's, rest temperature = world ambient,
+  `freeze_temperature = 0`, `frozen_material = Ice`. A lake at rest costs nothing (only deviated cells are
+  active).
+- **Freezing:** a frost element over water cools water cells; the existing phase rule (`50_phase`) transitions
+  them to Ice. A transition **from water to a solid material fills the voxel** (`d = 255`, `m = ice`, bit clear).
+  Hermite edges touching it are cleared, as `apply_cells` does today. Water's `freeze_temperature` sits a little
+  below Ice's `melt_temperature` (e.g. −1 °C vs 0 °C), so a cell at the threshold does not flip every tick.
+- **Melting:** Ice's def gets `melted_material = Water`. A transition **from a solid to the water id empties the
+  voxel and leaves water** (`d = 0`, `m = 0x80 | ice`). Ice that was placed in air melts into water standing
+  where it was (no flow).
+- **Soaking:** a rule (in `20_wetness`, or a new file) sets wetness to 1 for any active solid cell with a water
+  voxel among its 6 neighbours, and water cells' own wetness is pinned at 1. Fire's existing `WET_OUT` then stops
+  burning at the shore and under water. Shore cells at rest are not soaked until something activates them; the
+  shader's wet look therefore shows only where chemistry has run. Accepted.
+- **Fragments:** a tracked burning fragment overlapping water cells is pulled to wetness 1 by the existing
+  fragment "in" exchange (water cells now hold state), so it goes out.
+- `CellChange` needs no new field: `to` is a material id, and `apply_cells` decides fill/empty from whether
+  `from` is a water voxel and whether `to` is the water id.
+
+### Demo
+
+- Water in the build palette (a material key) and a material for the dig/build tools with `hit_liquid`.
+- `main.gd` places a pond on start in both profiles (a dug basin filled with water, like the ruins and trees
+  it already places), and a raised water block somewhere to show side faces. `--shot` stages a pond view, an
+  underwater view and a shore close-up.
+- Frost tool over the pond freezes it; fire on ice melts it back to water.
+
+## Testing
+
+- **`selftest` (core, no Godot):**
+  - Ground does not move: a chunk's terrain `MeshData` (material bytes included) is bit-identical before
+    filling its air with water, while full, and after draining it; the drained voxels equal the originals.
+  - Water surface: a water box on flat ground meshes a water top and sides but no face against the ground; its
+    top is flat and continuous across a chunk border; a shore case leaves no gap (the water quad reaches the
+    terrain surface).
+  - Edits: water build never changes a density; a dig through water clears it and leaves air; a solid build
+    inside water leaves the surrounding voxels water; a tear in water leaves a dry hole.
+  - `raycast` passes through water by default and stops at it with `hit_liquid`.
+  - Chemistry: frost freezes water to Ice (voxel filled); Ice melts to water (voxel emptied, water left); a
+    grass fire spreading toward a pond stops at the shore; water at rest frees its storage.
+  - Save round trip with water.
+- **`run_tests.gd` (Godot):** a body falls through water to the floor; the water surface has no collision;
+  `is_in_liquid` and `get_liquid_level` agree with the placed water; the chunk has two surfaces with the water
+  material on the second.
+- **Visual check (`--shot` captures, opened and looked at):** pond from the shore, pond from above at distance
+  (tile must not be visible), grazing view (reflections), shore close-up (no gap, no white edge), underwater (fog,
+  caustics, surface from below), frozen pond. A frame sequence for wave motion.
+- **Cost** (my call on the bar, since `DynamicResolution` is always on and the procedural profile already runs
+  below native scale): `bench_render.gd` gains a water view (across the demo pond) and an underwater view in
+  both profiles.
+  - **Level profile** (runs at render scale 1.0): water and underwater views at p99 ≤ 16.7 ms at scale 1.0.
+  - **Procedural profile:** water views report p99 and the render scale picked; the scale must not drop more than
+    one step below the same view without water.
+  - **Dry views,** both profiles: no regression beyond the A/A spread against `41f8450` (interleaved A/B/A runs).
+  - The knobs if it misses: SSR step count or half-resolution march, parallax iterations.
+
+## Look checkpoint
+
+The look is the point and it is judged by the user. The plan stops after the first surface-shader pass
+(colour, waves, reflections, refraction, highlight, caustics, cel ordering, on the demo pond) and shows the user
+the `--shot` captures and a short clip before the underwater view and the chemistry work build on it. Tuning
+follows their notes.
+
+## Decided with the user
+
+- Uses: lakes and seas from terrain (later), placed and dug water, chemistry. No flow or spread.
+- Option A, dry holes: digs always leave air.
+- No foam at all.
+- Look: Complementary Reimagined's **Unbound** water and underwater, against the cel-shaded terrain (the BotW
+  pairing). Not the "Reimagined" water style.
+- Approach A: water as a material in the existing voxel grid.
+
+## My calls (the user may overrule)
+
+- Ghost water; no swimming or buoyancy.
+- The water voxel encoding: an air voxel with bit 7 of `m` set, keeping its own material in the low bits
+  (per-voxel occupancy, no sub-cell level; material ids capped at 127; one liquid per material set).
+- The cost bar (level profile at native scale; procedural by render scale) and the look checkpoint.
+- Moving the cel pass before the transparent pass.
+- Underwater light shafts left out.
+- Caustics drawn by the water shader from above and by the terrain shader from below, with the dry-cave ceiling.
+- The underwater effect and water shader ship in the addon, not the demo, so a game gets them.
+- Water cells hold chemical state; Ice melts into water.
+
+## Left to the builder
+
+- Mesh layout (second surface vs second instance), skirt handling for water, the smoothing of the water field.
+- The wave texture's generation and its numeric tuning; the SSR march (steps, thickness, fallback blend); side
+  face projection.
+- Which `Environment` fog settings reproduce the underwater curve, or doing it in the pass.
+- Where the per-frame camera check lives (`VoxelWorld` or the effect).
+- All numeric defaults beyond the Unbound starting values above.
