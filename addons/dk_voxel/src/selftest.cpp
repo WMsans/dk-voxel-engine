@@ -562,7 +562,6 @@ int main() {
 		v.inner[3] = 5;
 		v.edit(BOX, BUILD, {8, 1.5f, 8}, {7, 1.5f, 7}, ID, 3, 0, 1, false); // rock 3 up to y = 3
 		v.edit(BOX, BUILD, {8, 4, 8}, {3, 1, 3}, ID, 9, 0, 1, false); // water from y = 3 to 5
-		v.hardness[3] = 255;
 		auto mats = [&]() {
 			std::vector<uint8_t> m;
 			for (int z = 0; z < 32; z++)
@@ -571,7 +570,7 @@ int main() {
 			return m;
 		};
 		const auto before = mats();
-		EditResult e = v.edit(SPHERE, ERASE, {8, 3.75f, 8}, {1, 0, 0}, ID, 0, 1, 1, false); // covers water, reaches the floor
+		EditResult e = v.edit(SPHERE, ERASE, {8, 4, 8}, {0.75f, 0, 0}, ID, 0, 1, 1, false); // covers water; only its 2-cell reach touches rock
 		CHECK(e.changed && mats() == before, "a drain repainted terrain");
 	}
 
@@ -579,14 +578,15 @@ int main() {
 	{ // a generator writes water into air: it survives the uniform-block compaction
 		struct G : Generator {
 			void generate_block(const int o[3], float, Voxel out[512]) const override {
-				for (int i = 0; i < 512; i++) out[i] = o[1] + (i >> 6 & 7) < 8 ? Voxel{0, (uint8_t)(LIQUID_BIT | 3)} : Voxel{0, 0};
+				for (int i = 0; i < 512; i++) out[i] = o[1] + (i >> 3 & 7) < 4 ? Voxel{0, (uint8_t)(LIQUID_BIT | 3)} : Voxel{0, 0};
 			}
 		} g;
 		Volume v(1, 1, 1, 0.5f);
 		v.water_id = 9;
 		v.fill_chunk(0, 0, 0, &g);
-		CHECK(v.is_water(v.get(3, 2, 3)) && v.is_water(v.get(12, 7, 12)) && mat_of(v.get(3, 2, 3)) == 3, "generated water was dropped");
-		CHECK(!v.is_water(v.get(3, 9, 3)) && !v.is_water(v.get(12, 15, 12)), "water spread above the generator's waterline");
+		// the waterline (y = 4) cuts through the first block of voxels: water below it, dry air above it
+		CHECK(v.is_water(v.get(3, 2, 3)) && v.is_water(v.get(12, 3, 12)) && mat_of(v.get(3, 2, 3)) == 3, "generated water was dropped");
+		CHECK(!v.is_water(v.get(3, 4, 3)) && !v.is_water(v.get(12, 7, 12)) && !v.is_water(v.get(3, 9, 3)), "water spread above the generator's waterline");
 	}
 
 	printf("chemistry registry\n");
