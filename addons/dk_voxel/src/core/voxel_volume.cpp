@@ -178,7 +178,7 @@ void Volume::fill_chunk(int cx, int cy, int cz, const Generator *g) {
 			Voxel tmp[512];
 			g->generate_block(origin, cell, tmp);
 			bool same = true;
-			for (int i = 1; i < 512 && same; i++) same = tmp[i].d == tmp[0].d && (tmp[i].m == tmp[0].m || tmp[0].d == 0);
+			for (int i = 1; i < 512 && same; i++) same = tmp[i].d == tmp[0].d && (tmp[i].m == tmp[0].m || (tmp[0].d == 0 && !((tmp[i].m | tmp[0].m) & LIQUID_BIT))); // air's material is free, its water is not
 			if (same) {
 				c->uniform[bi] = tmp[0];
 			} else {
@@ -311,6 +311,7 @@ EditResult Volume::edit(Shape shape, Mode mode, Vec3 c, Vec3 half, const float B
 	const float reach = mode == ERASE && expose_inner ? 2.0f : 1.0f;
 	std::vector<std::array<int, 3>> paint;
 	int cl[3] = {INT32_MAX, INT32_MAX, INT32_MAX}, ch[3] = {INT32_MIN, INT32_MIN, INT32_MIN}; // voxels actually written
+	bool dug = false; // the shape itself wrote something: a drain alone repaints nothing
 	auto grow = [&](int x, int y, int z) {
 		const int v[3] = {x, y, z};
 		for (int i = 0; i < 3; i++) {
@@ -361,21 +362,22 @@ EditResult Volume::edit(Shape shape, Mode mode, Vec3 c, Vec3 half, const float B
 				if (!dst) continue; // endless: the chunk is not loaded
 				if (nv.d < v.d) res.removed[mat_of(v)] += (v.d - nv.d) / 255.0f;
 				*dst = nv;
-				if (mode == BUILD && nv.d == v.d) { // water fill: density and Hermite data are as they were
+				if (mode == BUILD && water_id >= 0 && material == water_id) { // water fill: density and Hermite data are as they were
 					grow(x, y, z);
 					res.changed = true;
 					continue;
 				}
 				chg[ri(x, y, z)] = 1;
 				grow(x, y, z);
-				res.changed = true;
+				res.changed = dug = true;
 			}
 	if (!res.changed) return res;
-	for (const auto &p : paint) // no chg mark: density is unchanged, so its Hermite edges stay valid
-		if (Voxel *dst = writable(p[0], p[1], p[2])) {
-			dst->m = inner[mat_of(*dst)] | (dst->m & LIQUID_BIT);
-			grow(p[0], p[1], p[2]);
-		}
+	if (dug) // no chg mark on the repaint: density is unchanged, so its Hermite edges stay valid
+		for (const auto &p : paint)
+			if (Voxel *dst = writable(p[0], p[1], p[2])) {
+				dst->m = inner[mat_of(*dst)] | (dst->m & LIQUID_BIT);
+				grow(p[0], p[1], p[2]);
+			}
 
 	// Hermite data. Sharp edits store the exact crossing and analytic normal of every edge the shape now
 	// defines; everything else that was touched is erased so it falls back to the density field.

@@ -528,6 +528,10 @@ int main() {
 		CHECK(no_solid_with_bit(), "a solid voxel kept the liquid bit");
 		CHECK(!v.is_water(v.get(16, 7, 16)), "the new rock's core is water");
 		CHECK(v.is_water(v.get(20, 7, 16)), "an air shell opened around the new rock");
+		{ // inside the build's density band, still air: the build raised d and the water stays
+			const Voxel edge = v.get(19, 8, 16);
+			CHECK(edge.d > 0 && edge.d < 128 && v.is_water(edge) && mat_of(edge) == 4, "band voxel d %d m %d", edge.d, edge.m);
+		}
 		// a dig through water leaves dry air and reports no water in `removed`
 		EditResult r = v.edit(SPHERE, ERASE, {8, 3.5f, 8}, {2, 0, 0}, ID, 0, 1, 1, false);
 		CHECK(r.changed && v.get(16, 7, 16).d < 128 && !v.is_water(v.get(16, 7, 16)), "the dig left water");
@@ -550,6 +554,39 @@ int main() {
 		CHECK(count_water() > 0, "refill failed");
 		v.water_id = -1;
 		CHECK(count_water() == 0, "water seen with no liquid in the set");
+	}
+
+	{ // draining beside rock whose inner material differs repaints nothing: only a dig does that
+		Volume v(2, 2, 2, 0.5f);
+		v.water_id = 9;
+		v.inner[3] = 5;
+		v.edit(BOX, BUILD, {8, 1.5f, 8}, {7, 1.5f, 7}, ID, 3, 0, 1, false); // rock 3 up to y = 3
+		v.edit(BOX, BUILD, {8, 4, 8}, {3, 1, 3}, ID, 9, 0, 1, false); // water from y = 3 to 5
+		v.hardness[3] = 255;
+		auto mats = [&]() {
+			std::vector<uint8_t> m;
+			for (int z = 0; z < 32; z++)
+				for (int y = 0; y < 32; y++)
+					for (int x = 0; x < 32; x++) m.push_back(mat_of(v.get(x, y, z)));
+			return m;
+		};
+		const auto before = mats();
+		EditResult e = v.edit(SPHERE, ERASE, {8, 3.75f, 8}, {1, 0, 0}, ID, 0, 1, 1, false); // covers water, reaches the floor
+		CHECK(e.changed && mats() == before, "a drain repainted terrain");
+	}
+
+	printf("water from a generator\n");
+	{ // a generator writes water into air: it survives the uniform-block compaction
+		struct G : Generator {
+			void generate_block(const int o[3], float, Voxel out[512]) const override {
+				for (int i = 0; i < 512; i++) out[i] = o[1] + (i >> 6 & 7) < 8 ? Voxel{0, (uint8_t)(LIQUID_BIT | 3)} : Voxel{0, 0};
+			}
+		} g;
+		Volume v(1, 1, 1, 0.5f);
+		v.water_id = 9;
+		v.fill_chunk(0, 0, 0, &g);
+		CHECK(v.is_water(v.get(3, 2, 3)) && v.is_water(v.get(12, 7, 12)) && mat_of(v.get(3, 2, 3)) == 3, "generated water was dropped");
+		CHECK(!v.is_water(v.get(3, 9, 3)) && !v.is_water(v.get(12, 15, 12)), "water spread above the generator's waterline");
 	}
 
 	printf("chemistry registry\n");

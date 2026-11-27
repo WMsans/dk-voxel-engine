@@ -101,7 +101,7 @@ public:
 				const int x = k.x * CHUNK + (idx & 15), y = k.y * CHUNK + ((idx >> 4) & 15), z = k.z * CHUNK + (idx >> 8);
 				if (!in_zone(x, y, z)) continue;
 				if (!skipped.empty() && skipped.count(key(x, y, z))) continue;
-				const uint8_t m = sm->vox[idx].m;
+				const uint8_t m = mat_of(sm->vox[idx]);
 				Cell cell{x, y, z, m, &c.v[idx][0], &c.dv[idx], props[m]};
 				f(cell);
 			}
