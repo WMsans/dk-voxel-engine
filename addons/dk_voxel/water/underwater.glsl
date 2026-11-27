@@ -40,6 +40,11 @@ float water_caustic(vec2 xz, float time, float lod) {
 	return pow(1.0 - min(abs(c) / 0.35, 1.0), 3.0) * 0.65 + 0.35;
 }
 
+// The shorter of two footprint vectors, skipping a zero one (clamped at the image edge).
+vec3 nearer(vec3 a, vec3 b) {
+	return dot(a, a) > 0.0 && (dot(b, b) == 0.0 || dot(a, a) < dot(b, b)) ? a : b;
+}
+
 vec3 world_at(ivec2 p) {
 	vec2 ndc = (vec2(p) + 0.5) / vec2(pc.size) * 2.0 - 1.0;
 	vec4 w = pc.inv_view_proj * vec4(ndc, texelFetch(depth_buf, p, 0).r, 1.0);
@@ -59,15 +64,18 @@ void main() {
 	// front of it, as if applied before the fog.
 	if (pc.caustics > 0.0 && texelFetch(depth_buf, p, 0).r > 0.0) {
 		vec3 wp = world_at(p);
-		if (wp.y < pc.level) {
-			// The pixel's footprint on the ground, from the nearer neighbour on each axis (no blur at silhouettes).
+		// 5 cm under the level: the water surface itself writes depth at the level, and must not flicker in and out.
+		if (wp.y < pc.level - 0.05) {
+			// The pixel's footprint on the ground, from the nearer neighbour on each axis (no junk at silhouettes).
 			ivec2 m = pc.size - 1;
-			vec3 dx0 = world_at(min(p + ivec2(1, 0), m)) - wp, dx1 = wp - world_at(max(p - ivec2(1, 0), ivec2(0)));
-			vec3 dy0 = world_at(min(p + ivec2(0, 1), m)) - wp, dy1 = wp - world_at(max(p - ivec2(0, 1), ivec2(0)));
-			float fx = min(length(dx0.xz), length(dx1.xz)), fy = min(length(dy0.xz), length(dy1.xz));
-			float lod = log2(max(max(fx, fy) * 0.08 * float(textureSize(water_normal_tex, 0).x), 1e-6));
+			vec3 dx = nearer(world_at(min(p + ivec2(1, 0), m)) - wp, wp - world_at(max(p - ivec2(1, 0), ivec2(0))));
+			vec3 dy = nearer(world_at(min(p + ivec2(0, 1), m)) - wp, wp - world_at(max(p - ivec2(0, 1), ivec2(0))));
+			float lod = log2(max(max(length(dx.xz), length(dy.xz)) * 0.08 * float(textureSize(water_normal_tex, 0).x), 1e-6));
+			// The pattern is projected on world xz: it fades out on steep faces instead of streaking down them.
+			vec3 nrm = cross(dx, dy);
+			float up = dot(nrm, nrm) > 0.0 ? abs(normalize(nrm).y) : 1.0;
 			float kd = pc.fog_density * length(wp - pc.cam_pos.xyz);
-			col.rgb *= 1.0 + (water_caustic(wp.xz, pc.time, lod) - 0.5) * exp(-kd * kd);
+			col.rgb *= 1.0 + (water_caustic(wp.xz, pc.time, lod) - 0.5) * exp(-kd * kd) * smoothstep(0.3, 0.7, up);
 		}
 	}
 	imageStore(dst, p, col * vec4(pc.tint.rgb, 1.0));
