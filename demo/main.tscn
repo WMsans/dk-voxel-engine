@@ -60,6 +60,16 @@ adjustment_enabled = true
 adjustment_contrast = 1.08
 adjustment_saturation = 1.25
 
+[sub_resource type="CompositorEffect" id="CompositorEffect_scene_color"]
+resource_local_to_scene = false
+resource_name = ""
+enabled = true
+effect_callback_type = 3
+needs_motion_vectors = false
+needs_normal_roughness = false
+script = ExtResource("16_scene_color")
+material = ExtResource("15_water")
+
 [sub_resource type="CompositorEffect" id="CompositorEffect_cel"]
 resource_local_to_scene = false
 resource_name = ""
@@ -71,16 +81,7 @@ script = ExtResource("10_cel")
 outline_color = Color(0.219, 0.219, 0.3, 1)
 thickness = 2.0
 depth_threshold = 2.0
-
-[sub_resource type="CompositorEffect" id="CompositorEffect_scene_color"]
-resource_local_to_scene = false
-resource_name = ""
-enabled = true
-effect_callback_type = 3
-needs_motion_vectors = false
-needs_normal_roughness = false
-script = ExtResource("16_scene_color")
-material = ExtResource("15_water")
+scene_color = SubResource("CompositorEffect_scene_color")
 
 [sub_resource type="CompositorEffect" id="CompositorEffect_underwater"]
 resource_local_to_scene = false

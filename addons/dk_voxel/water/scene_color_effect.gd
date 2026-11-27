@@ -7,6 +7,9 @@
 ## a look pass) and builds a mip chain the water never reads, ~1.4 ms at 1080p on an M1. This is one plain copy,
 ## by compute (scene_color.glsl): the colour buffer has no copy-from usage.
 ##
+## A look pass that already writes the finished opaque image can write the copy too (provide_copy()), which saves this
+## effect's own copy, a full read and write of the screen (~0.3 ms at 1080p on an M1).
+##
 ## The copy is skipped on frames with no water in view: VoxelWorld publishes that on the material as meta
 ## "water_in_view" just before each frame is drawn (no meta = always copy). The effect also keeps the material's
 ## `scene_color_ready` true only while the copy is live (shown and the effect enabled), so the water falls back to
@@ -35,6 +38,7 @@ var _format := -1
 var _pending: Array[RID] = [] # replaced copies, freed once the swap that retires them has run
 var _shown := false # the material's texture shows a copy
 var _ready_pushed := -1 # scene_color_ready as last set on the material, -1 = not yet
+var _provided := false # provide_copy() handed out the copy this frame
 
 
 func _init() -> void:
@@ -61,14 +65,40 @@ func _notification(what: int) -> void:
 
 
 func _render_callback(type: int, render_data: RenderData) -> void:
-	if not _rd or type != effect_callback_type or (material and not material.get_meta(&"water_in_view", true)):
+	if _provided: # a look pass wrote the copy this frame
+		_provided = false
 		return
+	var color := _target(type, render_data)
+	if not color.is_valid():
+		return
+	var list := _rd.compute_list_begin()
+	_rd.compute_list_bind_compute_pipeline(list, _pipeline)
+	_rd.compute_list_bind_uniform_set(list, UniformSetCacheRD.get_cache(_shader, 0, [_image(0, color), _image(1, _copy)]), 0)
+	_rd.compute_list_dispatch(list, ceili(_size.x / 8.0), ceili(_size.y / 8.0), 1)
+	_rd.compute_list_end()
+
+
+## For a look pass at PRE_TRANSPARENT ahead of this effect in the same Compositor (the demo's CelEffect), on the render
+## thread in its _render_callback: the copy texture to write its finished image into as well, as it writes the
+## colour buffer (same size and format). This effect then skips its own copy this frame. Invalid on frames that need
+## no copy (no water in view, the effect disabled); the look pass then writes the colour buffer only.
+func provide_copy(render_data: RenderData) -> RID:
+	if not enabled or not _target(effect_callback_type, render_data).is_valid():
+		return RID()
+	_provided = true
+	return _copy
+
+
+## The colour buffer to copy this frame (invalid = no copy), with the copy texture made to match it.
+func _target(type: int, render_data: RenderData) -> RID:
+	if not _rd or type != effect_callback_type or (material and not material.get_meta(&"water_in_view", true)):
+		return RID()
 	var buffers := render_data.get_render_scene_buffers() as RenderSceneBuffersRD
 	if not buffers:
-		return
+		return RID()
 	var size := buffers.get_internal_size()
 	if size.x == 0 or size.y == 0:
-		return
+		return RID()
 	var color := buffers.get_color_layer(0)
 	var format := _rd.texture_get_format(color).format
 	if size != _size or format != _format:
@@ -85,11 +115,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_swap.call_deferred(_copy)
 		_size = size
 		_format = format
-	var list := _rd.compute_list_begin()
-	_rd.compute_list_bind_compute_pipeline(list, _pipeline)
-	_rd.compute_list_bind_uniform_set(list, UniformSetCacheRD.get_cache(_shader, 0, [_image(0, color), _image(1, _copy)]), 0)
-	_rd.compute_list_dispatch(list, ceili(size.x / 8.0), ceili(size.y / 8.0), 1)
-	_rd.compute_list_end()
+	return color
 
 
 ## The material's texture now shows `copy`; the copies it replaced are freed after it.
