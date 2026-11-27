@@ -438,15 +438,29 @@ EditResult Volume::apply_cells(const std::vector<chem::CellChange> &changes) {
 	std::unique_lock lk(mtx);
 	for (const chem::CellChange &c : changes) {
 		const Voxel v = get_unlocked(c.x, c.y, c.z);
-		if (v.d < 128 || mat_of(v) != c.from) continue; // stale: a dig or a build got here first
+		const bool water = is_water(v);
+		if (water ? c.from != water_id : v.d < 128 || mat_of(v) != c.from) continue; // stale: a dig or a build got here first
+		const bool to_water = water_id >= 0 && c.to == water_id;
+		if (water && to_water) continue;
 		Voxel *dst = writable(c.x, c.y, c.z); // marks the chunk modified
 		if (!dst) continue; // endless: the chunk is not loaded
 		const bool removed = c.to == chem::REMOVE;
-		if (removed) {
+		bool moved = true; // the density changed, so the surface moved
+		if (water) { // freezing fills the voxel; a removal drains it (density and Hermite data untouched)
+			if (removed) {
+				dst->m = mat_of(v);
+				moved = false;
+			} else {
+				*dst = {255, (uint8_t)c.to};
+			}
+		} else if (to_water) { // melting leaves water standing where the solid was; no debris
+			*dst = {0, (uint8_t)(LIQUID_BIT | mat_of(v))};
+		} else if (removed) {
 			res.removed[mat_of(v)] += v.d / 255.0f;
 			dst->d = 0;
 		} else {
 			dst->m = (uint8_t)c.to;
+			moved = false;
 		}
 		const int p[3] = {c.x, c.y, c.z};
 		for (int i = 0; i < 3; i++) {
@@ -454,8 +468,8 @@ EditResult Volume::apply_cells(const std::vector<chem::CellChange> &changes) {
 			ch[i] = std::max(ch[i], p[i]);
 		}
 		// A material-only change keeps the density field, so the surface's Hermite edges stay exact, as edit()'s
-		// paint path does. Only removal moves the surface and must clear them.
-		if (removed)
+		// paint path does. Removal, freezing and melting move the surface and must clear them.
+		if (moved)
 			for (int a = 0; a < 3; a++) // the six edges of this voxel: the ones it starts, and the ones before it
 				for (int back = 0; back < 2; back++) {
 					int e[3] = {c.x, c.y, c.z};

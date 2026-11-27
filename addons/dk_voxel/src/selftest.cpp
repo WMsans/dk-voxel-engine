@@ -8,6 +8,7 @@
 #include "core/voxel_generator.h"
 #include "core/voxel_volume.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -1683,6 +1684,204 @@ int main() {
 			}
 			printf("  freeze: centre material %d\n", v.get(16, 16, 16).m);
 			CHECK(v.get(16, 16, 16).m == 5, "frozen water did not become material 5: m %d", v.get(16, 16, 16).m);
+		}
+	}
+
+	printf("chemistry water\n");
+	{
+		// 1 = ice, 2 = grass (burns to soil), 3 = soil, 4 = wood (burns away), 9 = water. Water and Ice as the demo's.
+		const int ICE = 1, GRASS = 2, SOIL = 3, WOOD = 4, WATER = 9;
+		auto props = [&](chem::Sim &s) {
+			s.water_id = WATER;
+			s.props[ICE].thermal_conductivity = 1;
+			s.props[ICE].rest_temperature = -10;
+			s.props[ICE].melt_temperature = 0;
+			s.props[ICE].melted_material = WATER;
+			s.props[WATER].thermal_conductivity = 1;
+			s.props[WATER].freeze_temperature = -1;
+			s.props[WATER].frozen_material = ICE;
+			s.props[GRASS].ignition_temperature = 200;
+			s.props[GRASS].burn_duration = 1.5f;
+			s.props[GRASS].burn_temperature = 500;
+			s.props[GRASS].fire_spread = 0.9f;
+			s.props[GRASS].burnt_material = SOIL;
+			s.props[WOOD].ignition_temperature = 250;
+			s.props[WOOD].burn_duration = 3;
+			s.props[WOOD].burn_temperature = 700;
+			s.props[WOOD].fire_spread = 1;
+			s.props[WOOD].thermal_conductivity = 0.5f;
+			s.props[WOOD].burnt_material = chem::REMOVE;
+		};
+		auto element = [](Vec3 c, float r, float life) {
+			chem::Element e{};
+			e.shape = SPHERE;
+			e.center = c;
+			e.half = {r, r, r};
+			for (int i = 0; i < 9; i++) e.basis[i] = i % 4 == 0 ? 1.0f : 0.0f;
+			e.rate = 4;
+			e.life = life;
+			return e;
+		};
+		auto frost = [&]() {
+			chem::Element e = element({8, 3.5f, 8}, 1.5f, 2.0f);
+			e.mask = 1ull << chem::F_temperature;
+			e.target[chem::F_temperature] = -30;
+			return e;
+		};
+		auto pond = [&](Volume &v) { // soil to y = 3 m, a basin x, z 5..11 m filled with water from y = 1.5 m
+			v.water_id = WATER;
+			v.edit(BOX, BUILD, {8, 1.5f, 8}, {7, 1.5f, 7}, ID, SOIL, 0, 1, false);
+			v.edit(BOX, ERASE, {8, 3, 8}, {3, 1.5f, 3}, ID, 0, 0, 1, false);
+			v.edit(BOX, BUILD, {8, 2.15f, 8}, {3.2f, 0.85f, 3.2f}, ID, WATER, 0, 1, false); // fills the air only
+		};
+		std::vector<chem::Zone> z{{{8, 8, 8}, 40}};
+		std::vector<chem::CellChange> out;
+
+		{ // frost over a pond: water cells cool and freeze to Ice (voxel filled)
+			Volume v(2, 2, 2, 0.5f);
+			pond(v);
+			const int c[3] = {16, 5, 16}; // the top water cell under the frost
+			CHECK(v.is_water(v.get(c[0], c[1], c[2])), "setup: no water at the pond top");
+			chem::Sim s(0.5f);
+			props(s);
+			s.add_element(frost());
+			for (int i = 0; i < 10; i++) {
+				s.tick(v, z, 0.1f, out);
+				v.apply_cells(out);
+				out.clear();
+			}
+			const Voxel g = v.get(c[0], c[1], c[2]);
+			printf("  frozen pond: d %d m %d\n", g.d, g.m);
+			CHECK(g.d == 255 && g.m == ICE, "pond did not freeze: d %d m %d", g.d, g.m);
+		}
+
+		{ // stale transition: a freeze queued for a voxel a dig drained is dropped (voxel stays air)
+			Volume v(2, 2, 2, 0.5f);
+			pond(v);
+			chem::Sim s(0.5f);
+			props(s);
+			s.add_element(frost());
+			for (int i = 0; i < 10 && out.empty(); i++) s.tick(v, z, 0.1f, out);
+			bool queued = false;
+			for (const chem::CellChange &ch : out) queued |= ch.x == 16 && ch.y == 5 && ch.z == 16 && ch.to == ICE;
+			CHECK(queued, "no freeze queued for the pond top");
+			v.edit(SPHERE, ERASE, {8, 2.5f, 8}, {0.3f, 0, 0}, ID, 0, 0, 1, false); // drains that one voxel (voxels sit at x * cell)
+			v.apply_cells(out);
+			out.clear();
+			const Voxel g = v.get(16, 5, 16);
+			CHECK(g.d < 128 && !v.is_water(g), "a drained cell froze anyway: d %d m %d", g.d, g.m);
+			// REMOVE on a water cell drains it: the bit goes, the voxel's bytes are otherwise untouched.
+			const Voxel w = v.get(14, 4, 14);
+			CHECK(v.is_water(w), "setup: no water at (14, 4, 14)");
+			v.apply_cells({{14, 4, 14, (uint8_t)WATER, chem::REMOVE}});
+			const Voxel r = v.get(14, 4, 14);
+			CHECK(r.d == w.d && r.m == mat_of(w), "REMOVE on water: d %d m %d, was d %d m %d", r.d, r.m, w.d, w.m);
+		}
+
+		{ // ice under heat melts into water standing where it was (voxel emptied, bit set, low bits = ice)
+			Volume v(2, 2, 2, 0.5f);
+			v.water_id = WATER;
+			v.edit(BOX, BUILD, {8, 8, 8}, {1, 1, 1}, ID, ICE, 0, 1, false); // ice in air
+			chem::Sim s(0.5f);
+			props(s);
+			chem::Element heat = element({8.25f, 8.25f, 8.25f}, 1.5f, 2.0f);
+			heat.mask = 1ull << chem::F_temperature;
+			heat.target[chem::F_temperature] = 50;
+			s.add_element(heat);
+			for (int i = 0; i < 10; i++) {
+				s.tick(v, z, 0.1f, out);
+				v.apply_cells(out);
+				out.clear();
+			}
+			const Voxel g = v.get(16, 16, 16);
+			printf("  melted ice: d %d m 0x%02x\n", g.d, g.m);
+			CHECK(v.is_water(g) && mat_of(g) == ICE, "ice did not melt into water: d %d m 0x%02x", g.d, g.m);
+			CHECK(g.d == 0, "melted ice kept density %d", g.d);
+		}
+
+		{ // a pond at rest frees its storage: after 200 ticks with no element, s.chunk_count() == 0
+			Volume v(2, 2, 2, 0.5f);
+			pond(v);
+			chem::Sim s(0.5f);
+			props(s);
+			for (int i = 0; i < 200; i++) s.tick(v, z, 0.1f, out);
+			CHECK(s.chunk_count() == 0, "a pond at rest keeps %zu chunks", s.chunk_count());
+			CHECK(out.empty(), "a pond at rest transitioned");
+			out.clear();
+		}
+
+		{ // a burning wood body overlapping water cells goes out within 10 ticks (b->v[F_burn] == 0)
+			Volume v(2, 2, 2, 0.5f);
+			pond(v);
+			chem::Sim s(0.5f);
+			props(s);
+			float init[chem::FIELD_COUNT] = {};
+			init[chem::F_burn] = 2;
+			init[chem::F_fire_strength] = 1;
+			init[chem::F_temperature] = 700;
+			const int id = s.add_body(WOOD, {8, 2.25f, 8}, 0.6f, init); // inside the pond
+			int out_at = -1;
+			for (int i = 0; i < 10 && out_at < 0; i++) {
+				s.tick(v, z, 0.1f, out);
+				v.apply_cells(out);
+				out.clear();
+				const chem::Sim::Body *b = s.body(id);
+				if (b && b->v[chem::F_burn] == 0) out_at = i;
+			}
+			printf("  body in water: out at tick %d\n", out_at);
+			CHECK(out_at >= 0, "a burning body in water kept burning for 10 ticks");
+			CHECK(s.take_burned_out().empty(), "the body in water burned out instead of going out");
+		}
+
+		{ // a grass plane burning toward a pond: no grass cell within 1 cell of the water burns; the fire stops at
+			// the shore. The grass fire group's setup (1 m cells, 0.25 s ticks), with a pond cut 3.5 m from the fire.
+			const float cell = 1.0f;
+			Volume v(4, 2, 4, cell); // 64 x 32 x 64 cells
+			v.water_id = WATER;
+			v.edit(BOX, BUILD, {32, 7.5f, 32}, {30, 1.1f, 30}, ID, SOIL, 0, 1, false);
+			v.edit(BOX, BUILD, {32, 9.5f, 32}, {30, 1.1f, 30}, ID, GRASS, 0, 1, false);
+			v.edit(BOX, ERASE, {49, 11, 32}, {13, 2, 30}, ID, 0, 0, 1, false); // basin x 36..62, floor y = 9
+			v.edit(BOX, BUILD, {49, 9.6f, 32}, {13.5f, 1.1f, 30}, ID, WATER, 0, 1, false); // fills the basin's air only
+			std::vector<std::array<int, 3>> grass, shore;
+			for (int zc = 0; zc < 64; zc++)
+				for (int yc = 0; yc < 32; yc++)
+					for (int xc = 0; xc < 64; xc++) {
+						const Voxel g = v.get(xc, yc, zc);
+						if (g.d < 128 || g.m != GRASS) continue;
+						grass.push_back({xc, yc, zc});
+						static const int N[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+						for (const auto &d : N)
+							if (v.is_water(v.get(xc + d[0], yc + d[1], zc + d[2]))) {
+								shore.push_back({xc, yc, zc});
+								break;
+							}
+					}
+			CHECK(!shore.empty(), "setup: no grass touches the pond");
+			chem::Sim s(cell);
+			props(s);
+			chem::Element fire = element({32.5f, 9.5f, 32.5f}, 0.6f, 1.0f);
+			fire.mask = 1ull << chem::F_temperature | 1ull << chem::F_fire_strength;
+			fire.target[chem::F_temperature] = 600;
+			fire.target[chem::F_fire_strength] = 1;
+			s.add_element(fire);
+			std::vector<chem::Zone> zp{{{32, 10, 32}, 100}};
+			for (int i = 0; i < 1200; i++) {
+				s.tick(v, zp, 0.25f, out);
+				v.apply_cells(out);
+				out.clear();
+			}
+			int burnt = 0, nearest = 0, shore_burnt = 0; // nearest = largest x of a burnt cell, the shore is x 35
+			for (const auto &c : grass)
+				if (v.get(c[0], c[1], c[2]).m != GRASS) {
+					burnt++;
+					nearest = std::max(nearest, c[0]);
+				}
+			for (const auto &c : shore) shore_burnt += v.get(c[0], c[1], c[2]).m != GRASS;
+			printf("  pond fire: %d burnt, nearest x %d, %d of %zu shore cells burnt, %zu active at the end\n", burnt, nearest,
+					shore_burnt, shore.size(), s.active_count());
+			CHECK(burnt > 0 && nearest >= 34, "the fire did not reach the shore: %d burnt, nearest x %d", burnt, nearest);
+			CHECK(shore_burnt == 0, "%d grass cells next to the water burnt", shore_burnt);
+			CHECK(s.active_count() == 0, "the fire by the pond left %zu active cells", s.active_count());
 		}
 	}
 

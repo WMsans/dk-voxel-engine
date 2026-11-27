@@ -55,9 +55,11 @@ public:
 	// SPHERE and CYLINDER (half.y = cylinder half height). strength scales SMOOTH. sharp writes Hermite data.
 	// MESH reads `grid` in volume coordinates and ignores the basis; center/half = the grid's box.
 	EditResult edit(Shape s, Mode m, Vec3 center, Vec3 half, const float basis[9], uint8_t material, int power, float strength, bool sharp, const SdfGrid *grid = nullptr);
-	// Applies chemistry transitions as one batch: a material swap, or removal (density to air). A cell whose
-	// material or solidity no longer matches `from` is skipped, so a dig or build the transition raced never
-	// gets undone. Hermite edges touching a changed voxel are cleared, as edit() does for a non-sharp write.
+	// Applies chemistry transitions as one batch: a material swap, or removal (density to air). A water voxel
+	// matches `from == water_id`: a solid `to` fills it ({255, to}), REMOVE drains it. A solid whose `to` is the
+	// water id empties to water ({0, LIQUID_BIT | its material}). A cell whose material or solidity no longer
+	// matches `from` is skipped, so a dig or build the transition raced never gets undone. Hermite edges
+	// touching a voxel whose density changed are cleared, as edit() does for a non-sharp write.
 	EditResult apply_cells(const std::vector<chem::CellChange> &changes);
 	// What an ERASE with `shape` at `power` would take, as a grid with materials. Changes nothing. Voxels
 	// within 2 cells of the cut take their inner material, like the wall the erase leaves behind.

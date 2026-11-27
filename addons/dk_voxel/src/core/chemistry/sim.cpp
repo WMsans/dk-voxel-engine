@@ -105,17 +105,18 @@ void Sim::set_absolute(Cell &c, FieldId f, float a) {
 
 Sim::Cell *Sim::cell_at(int x, int y, int z) {
 	const Voxel vox = voxel_at(x, y, z);
-	if (vox.d < 128) return nullptr; // air holds no state
-	const MaterialProps &p = props[mat_of(vox)];
+	if (!holds_state(vox)) return nullptr; // dry air holds no state
+	const uint8_t m = material_of(vox);
+	const MaterialProps &p = props[m];
 	auto it = storage.find(ChunkKey(floordiv(x, CHUNK), floordiv(y, CHUNK), floordiv(z, CHUNK)));
 	if (it != storage.end()) {
 		const int idx = local(x, y, z);
 		if (it->second->is_active.test(idx)) {
 			ChemChunk &c = *it->second;
-			return &nb.emplace(Cell{x, y, z, mat_of(vox), &c.v[idx][0], &c.dv[idx], p});
+			return &nb.emplace(Cell{x, y, z, m, &c.v[idx][0], &c.dv[idx], p});
 		}
 	}
-	return &nb.emplace(Cell{x, y, z, mat_of(vox), nullptr, nullptr, p}); // solid, no storage: deviation 0
+	return &nb.emplace(Cell{x, y, z, m, nullptr, nullptr, p}); // holds state, no storage: deviation 0
 }
 
 Sim::Cell *Sim::neighbor(const Cell &c, int dx, int dy, int dz) {
@@ -123,7 +124,7 @@ Sim::Cell *Sim::neighbor(const Cell &c, int dx, int dy, int dz) {
 }
 
 void Sim::activate(int x, int y, int z) {
-	if (voxel_at(x, y, z).d < 128) return;
+	if (!holds_state(voxel_at(x, y, z))) return;
 	const ChunkKey k(floordiv(x, CHUNK), floordiv(y, CHUNK), floordiv(z, CHUNK));
 	std::unique_ptr<ChemChunk> &c = storage[k];
 	if (!c) c = std::make_unique<ChemChunk>();
@@ -203,7 +204,7 @@ void Sim::drop_air() {
 		size_t n = c.active.size();
 		for (size_t i = 0; i < n;) {
 			const int idx = c.active[i];
-			if (s && s->vox[idx].d >= 128) {
+			if (s && holds_state(s->vox[idx])) {
 				i++;
 				continue;
 			}
@@ -343,7 +344,7 @@ void Sim::step_bodies(float dt) {
 			b.v[F_fire_strength] *= p.fire_spread;
 		}
 
-		if (b.v[F_burn] > 0) { // out: act like a heat and offer element over the solid cells inside
+		if (b.v[F_burn] > 0) { // out: act like a heat and offer element over the cells inside
 			const float rate = std::min(1.0f, BODY_OUT_RATE * dt);
 			for (int z = lo[2]; z <= hi[2]; z++)
 				for (int y = lo[1]; y <= hi[1]; y++)
