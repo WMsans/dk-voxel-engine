@@ -201,12 +201,44 @@ func water_checks() -> void:
 		var rs := RenderingServer
 		check(rs.material_get_param(wmat.get_rid(), "water_camera_in") == false and rs.material_get_param(tmat.get_rid(), "water_camera_in") == false,
 			"camera in air: water_camera_in false")
+		var fmat := w.get_fragment_material() # torn fragments use the terrain shader: they get the caustics too
 		cam.position = Vector3(16, 5, 16)
 		await process_frame
 		await process_frame
 		var lvl = rs.material_get_param(tmat.get_rid(), "water_camera_level")
 		check(rs.material_get_param(wmat.get_rid(), "water_camera_in") == true and lvl != null and absf(lvl - want_level) < 1e-3,
 			"camera in water: water_camera_in true, level %s" % [lvl])
+		check(rs.material_get_param(fmat.get_rid(), "water_camera_in") == true, "camera in water: the fragment material gets it too")
+	# Task 9: VoxelUnderwater switches the WorldEnvironment's fog and the effect while the camera is in water
+	var we := WorldEnvironment.new()
+	var env := Environment.new()
+	env.fog_enabled = true
+	env.fog_light_color = Color(0.7, 0.8, 0.92)
+	env.fog_density = 0.0004
+	env.fog_aerial_perspective = 0.6
+	env.fog_sky_affect = 0.0
+	we.environment = env
+	root.add_child(we)
+	var uw := VoxelUnderwater.new()
+	uw.world = w
+	uw.effect = VoxelUnderwaterEffect.new()
+	root.add_child(uw)
+	var level := want_level
+	var flips := [0]
+	uw.underwater_changed.connect(func(_on: bool) -> void: flips[0] += 1)
+	var env_before := [env.fog_enabled, env.fog_mode, env.fog_light_color, env.fog_density, env.fog_sky_affect]
+	for i in 7: # bob across the surface, ending above it
+		cam.position.y = level + (0.6 if i % 2 == 0 else -0.6)
+		await process_frame
+		await process_frame
+		check(uw.is_underwater == (i % 2 == 1), "underwater state at bob %d" % i)
+		check(uw.effect.enabled == uw.is_underwater and (env.fog_mode == Environment.FOG_MODE_DEPTH) == uw.is_underwater
+				and env.fog_sky_affect == (1.0 if uw.is_underwater else 0.0), "effect and water fog follow the state at bob %d" % i)
+	check(flips[0] == 6, "underwater_changed once per crossing (%d)" % flips[0])
+	check([env.fog_enabled, env.fog_mode, env.fog_light_color, env.fog_density, env.fog_sky_affect] == env_before,
+			"fog restored exactly after leaving the water")
+	uw.free()
+	we.free()
 	# save directory round trip: reset() writes the edited chunks and rebuilds from them
 	w.reset()
 	check(w.is_in_liquid(basin), "water survives a save round trip")

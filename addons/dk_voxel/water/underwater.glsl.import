@@ -1,0 +1,14 @@
+[remap]
+
+importer="glsl"
+type="RDShaderFile"
+uid="uid://7ym7u5nyo1wp"
+path="res://.godot/imported/underwater.glsl-68c2aaa837782e43c97c8e001dd3406f.res"
+
+[deps]
+
+source_file="res://addons/dk_voxel/water/underwater.glsl"
+dest_files=["res://.godot/imported/underwater.glsl-68c2aaa837782e43c97c8e001dd3406f.res"]
+
+[params]
+

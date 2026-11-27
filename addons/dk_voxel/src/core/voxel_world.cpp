@@ -443,17 +443,20 @@ void VoxelWorld::push_water_camera() {
 	}
 	if (st->material.is_valid()) now.material = st->material->get_rid();
 	if (st->water_material.is_valid()) now.water_material = st->water_material->get_rid();
+	if (st->fragment_material.is_valid()) now.fragment_material = st->fragment_material->get_rid();
 	if (const ShaderMaterial *wm = Object::cast_to<ShaderMaterial>(st->water_material.ptr())) now.normal_tex = wm->get_shader_parameter("water_normal_tex");
 	if (now == st->water_camera_pushed) return;
 	st->water_camera_pushed = now;
 	RenderingServer *rs = RenderingServer::get_singleton();
-	for (const RID &rid : {now.material, now.water_material}) {
+	for (const RID &rid : {now.material, now.water_material, now.fragment_material}) {
 		if (!rid.is_valid()) continue;
 		rs->material_set_param(rid, "water_camera_in", now.in);
 		rs->material_set_param(rid, "water_camera_level", now.level);
 	}
 	// The RenderingServer takes a texture's RID, not the Texture object.
-	if (const Texture *t = Object::cast_to<Texture>((Object *)now.normal_tex); t && now.material.is_valid()) rs->material_set_param(now.material, "water_normal_tex", t->get_rid());
+	if (const Texture *t = Object::cast_to<Texture>((Object *)now.normal_tex))
+		for (const RID &rid : {now.material, now.fragment_material})
+			if (rid.is_valid()) rs->material_set_param(rid, "water_normal_tex", t->get_rid());
 }
 
 bool VoxelWorld::is_water_in_view() {

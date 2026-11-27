@@ -13,6 +13,10 @@
 //
 // The water mesh carries position and normal only; everything here is world space. Top faces take the waves in
 // x/z, side faces in the plane of their dominant axis.
+//
+// From below (a back face: the camera is underwater) the normal is flipped toward the camera and the surface shows
+// the refracted view above: no water body (VoxelUnderwater's fog tints the water), reflection at half weight,
+// and the transmitted view falling off toward grazing angles like total internal reflection.
 shader_type spatial;
 render_mode blend_mix, cull_disabled, depth_draw_opaque;
 
@@ -159,15 +163,15 @@ void fragment() {
 	}
 
 	// Clear in the shallows, toward water_color with depth, opaque at grazing angles.
-	float alpha = 0.25 + 0.75 * (1.0 - exp(-0.075 * max(t, 0.0)));
-	alpha = mix(alpha, 1.0, pow(fresnel, 4.0));
+	float f4 = pow(fresnel, 4.0);
+	float alpha = FRONT_FACING ? mix(0.25 + 0.75 * (1.0 - exp(-0.075 * max(t, 0.0))), 1.0, f4) : 0.0;
 	// Clarity at the waterline: everything the water adds fades in with the water under it, so the surface meets the
 	// shore with no line (the fresnel term alone puts ~0.57 there at grazing views). Top faces fade on the bed's depth
 	// below the surface (unrefracted), over at least shore_fade_depth and at least ~6 pixels: at a far bank one pixel
 	// spans metres of view ray, so a fade on the ray thickness would fit in one pixel. Side faces fade on the ray.
 	float depth_v = wpos.y - (INV_VIEW_MATRIX * vec4(scene0, 1.0)).y;
-	float shore_fade = ng.y > 0.5
-			? smoothstep(0.0, max(shore_fade_depth, 6.0 * fwidth(depth_v)), depth_v)
+	float shore_fade = !FRONT_FACING ? 1.0 // from below the view is the air above, there is no shore to fade
+			: ng.y > 0.5 ? smoothstep(0.0, max(shore_fade_depth, 6.0 * fwidth(depth_v)), depth_v)
 			: smoothstep(0.0, 0.15, t);
 	alpha *= shore_fade;
 
@@ -176,8 +180,9 @@ void fragment() {
 	vec3 nv = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
 	// The march is skipped where the reflection hardly shows (F below 0.025, views steeper than ~40 degrees over the
 	// water) and fades in up to F 0.05, so there is no step: it costs most where it matters least.
-	float F = (0.02 + 0.98 * pow(fresnel, 5.0)) * shore_fade;
-	vec3 refl = sky_reflection(reflect(-v, n));
+	float F = (0.02 + 0.98 * pow(fresnel, 5.0)) * shore_fade * (FRONT_FACING ? 1.0 : 0.5);
+	// From below a reflected ray goes down into the water: where SSR misses, the water colour, not the sky.
+	vec3 refl = FRONT_FACING ? sky_reflection(reflect(-v, n)) : water_color;
 	vec4 hit = vec4(0.0);
 	if (scene_color_ready && F > 0.025) {
 		vec3 p0 = VERTEX + nv * (frag_dist * 0.025 * (1.0 - fresnel) + 0.05);
@@ -193,6 +198,9 @@ void fragment() {
 	hl_far = smoothstep(0.5, 3.0, textureQueryLod(water_normal_tex, plane * (wave_scale * 4.0)).x);
 	hl_weight = shore_fade * (1.0 - hit.a);
 
+	// The share of the scene behind that comes through; from below it falls off toward grazing angles.
+	float trans = (1.0 - alpha) * (1.0 - F) * (FRONT_FACING ? 1.0 : 1.0 - 0.9 * max(0.5 * sqrt(f4), f4));
+
 	if (scene_color_ready) {
 		// Caustics on the bed seen through a top face, fading with the water's thickness. Not through side faces:
 		// what shows there is behind the water, not under it.
@@ -202,12 +210,20 @@ void fragment() {
 			vec3 bed_w = (INV_VIEW_MATRIX * vec4(bed, 1.0)).xyz;
 			caustic += caustic_w * (water_caustic(bed_w.xz, TIME) - 0.5);
 		}
+		vec3 scene = texture(scene_color_tex, uv).rgb;
+		// From below, the copy's sky is under the water fog (VoxelUnderwater fogs the sky): the window shows the
+		// sky gradient along the refracted ray instead. Past the critical angle (refract gives 0) the surface
+		// mirrors the fogged water below: the water colour. So the sky is a bright disc overhead (Snell's window).
+		if (!FRONT_FACING && texture(depth_tex, uv).r == 0.0) {
+			vec3 rd = refract(-v, n, 1.33);
+			scene = dot(rd, rd) > 0.0 ? sky_reflection(rd) : water_color;
+		}
 		ALBEDO = water_color * alpha * (1.0 - F);
-		EMISSION = texture(scene_color_tex, uv).rgb * caustic * (1.0 - alpha) * (1.0 - F) + refl * F;
+		EMISSION = scene * caustic * trans + refl * F;
 		ALPHA = 1.0;
 	} else {
-		// Plain blending: out = dst * (1 - alpha) * (1 - F) + water * alpha * (1 - F) + refl * F.
-		float a_out = max(1.0 - (1.0 - alpha) * (1.0 - F), 1e-4);
+		// Plain blending: out = dst * trans + water * alpha * (1 - F) + refl * F.
+		float a_out = max(1.0 - trans, 1e-4);
 		ALBEDO = water_color * alpha * (1.0 - F) / a_out;
 		EMISSION = refl * F / a_out;
 		ALPHA = a_out;

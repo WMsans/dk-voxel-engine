@@ -9,7 +9,7 @@ extends Node3D
 ## This script is the demo's game: it owns the profiles, spawning, the gold rule and the demo content
 ## (ruins, trees). Every other node is a standalone piece wired here or in main.tscn:
 ##   World (plain VoxelWorld)  Player (FlyWalkController)  Player/Tools (VoxelTools)
-##   Debris (VoxelDebris)  HUD  -- and VoxelUtil / BeautyShot static helpers.
+##   Debris (VoxelDebris)  Underwater (VoxelUnderwater)  HUD  -- and VoxelUtil / BeautyShot static helpers.
 
 const LEVEL_PATH := "res://demo/levels/mini_level.dkvl"
 const GOLD := 5
@@ -254,5 +254,10 @@ func _beauty_shot() -> void:
 			[block + Vector3(-4.5, 2.5, 3.5), block]]
 	if profile == "procedural":
 		views.append(await _build_lake(Vector3(0, 0, -110.0)))
+	# Underwater, from over the pond's central hole: across at the bed, straight up at the surface, and up at it at a
+	# grazing angle, from 1 m down.
+	views += [[pond + Vector3.DOWN * 1.5, pond + across * 10.0 + Vector3.DOWN * 2.0],
+			[pond + Vector3.DOWN * 3.0, pond + Vector3(0, 10.0, 0.05)],
+			[pond - across * 3.0 + Vector3.DOWN * 1.0, pond + across * 12.0 + Vector3.UP * 1.5]]
 	await BeautyShot.shoot(world, player.cam, views, shot_path)
 	get_tree().quit()

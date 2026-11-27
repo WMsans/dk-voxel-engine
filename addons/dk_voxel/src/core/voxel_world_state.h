@@ -135,9 +135,12 @@ struct WorldState {
 	struct WaterCamera {
 		bool in = false;
 		float level = 0.0f;
-		RID material, water_material;
+		RID material, water_material, fragment_material;
 		Variant normal_tex;
-		bool operator==(const WaterCamera &o) const { return in == o.in && level == o.level && material == o.material && water_material == o.water_material && normal_tex == o.normal_tex; }
+		bool operator==(const WaterCamera &o) const {
+			return in == o.in && level == o.level && material == o.material && water_material == o.water_material &&
+					fragment_material == o.fragment_material && normal_tex == o.normal_tex;
+		}
 	} water_camera_pushed;
 	Ref<ShaderMaterial> fragment_material; // `material` in object space, made on first use (get_fragment_material)
 	RID fragment_pushed; // the fragment material the arrays were last pushed to

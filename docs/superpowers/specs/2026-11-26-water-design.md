@@ -554,3 +554,34 @@ in the same `Compositor` array, and copies the colour buffer into an RGBA16F tex
   dry 13.283 (14.336), still about 0.16 ms over 16.7 as in round 1 (with the early-out: 16.81-16.97, the same within
   run-to-run spread). Procedural at scale 1.0 (it normally runs under DynamicResolution): 19.251 (21.906) / dry 16.055
   (19.525).
+
+### Underwater (Task 9)
+
+- **Fog: Godot's own, depth mode.** Godot 4.7's depth fog is `pow(smoothstep(begin, end, d), curve) * density`. With
+  begin 0, end `1.927 / k`, curve 0.79 and density 1 it is within 0.03 of `1 − e^(−(k d)²)` at every distance
+  (k = `VoxelUnderwater.fog_density`, 1/48 by default: end 92.5 m). `fog_aerial_perspective` 0 so the fog is the
+  plain water colour, `fog_sky_affect` 1. All nine fog fields are saved on entering and restored on leaving (and on
+  leaving the tree).
+- **The sky through the surface (interpretation).** With the sky under the fog, the scene copy's sky is the fog colour,
+  so from below the surface showed a flat navy sheet, darker straight up than at grazing. On a back face, where the
+  refracted sample is sky (depth 0), the water shader draws `sky_reflection` along the refracted ray
+  (`refract(-v, n, 1.33)`), and the water colour past the critical angle (total internal reflection). Looking up shows
+  Snell's window: a bright sky disc with wavy edges, the fog colour around it. Terrain above the water still shows
+  through the surface from the copy (fogged by its distance from the camera).
+- **Back face:** no water body (alpha 0), no shore fade, reflection weight `0.5 · F`, an SSR miss takes `water_color`
+  (the sky would be wrong for a ray going down into the water), transmission `× (1 − 0.9 · max(0.5 · √f⁴, f⁴))`.
+  Front faces are unchanged.
+- **Caustics and the cel look.** The terrain shader multiplies albedo by `1 + (water_caustic − 0.5)` below the camera's
+  water level (world space, so torn fragments get them too; VoxelWorld now pushes the camera uniforms and the normal
+  texture to the fragment material). With the demo's CelEffect off the net shows clearly on the bed and the grass slope;
+  with it on it is banded away: lit ground sits in the ramp's top band (gamma luminance above 0.53), where any brightening
+  is lost, and the net's 0.85-1.5 range is too small to cross a band elsewhere.
+- **Tint and wobble:** `VoxelUnderwaterEffect` at `POST_TRANSPARENT`: a compute copy of the colour buffer (the
+  `scene_color.glsl` shader), then `underwater.glsl` samples the copy (bilinear: the offset is ~1.3 px at 1080p) and writes
+  the colour buffer.
+- **Cost.** Level profile, the pond, 1920x1018, scale 1.0, VSync off, 5 rounds of A (underwater as shipped) / B
+  (`VoxelUnderwater` off: air fog, no effect; the camera is still under the surface, so terrain caustics and the back
+  face still run), 300 frames each. Frame ms p50 (p99): across the bed A 16.612 (**17.477**) / B 15.814 (16.977); straight
+  up A 15.815 (**16.786**) / B 15.028 (16.045); grazing up A 16.318 (**17.369**) / B 15.529 (16.715). The fog and the effect
+  cost ~0.8 ms p50 (two full-screen RGBA16F passes, bandwidth-bound like the scene copy's 0.52 ms). All three views are
+  over 16.7 at p99. B is already at 16.0-17.0.

@@ -30,6 +30,11 @@ uniform float chem_size;
 #ifdef VOXEL_FRAGMENT
 instance uniform vec4 chem_instance;
 #endif
+// Underwater caustics (water_caustic, on water_normal_tex): VoxelWorld pushes whether the active camera is in
+// water and that water's level each frame, and the texture.
+#include "res://addons/dk_voxel/water/water_waves.gdshaderinc"
+uniform bool water_camera_in = false;
+uniform float water_camera_level = 0.0;
 
 varying vec3 vpos;
 varying vec3 vnrm;
@@ -121,6 +126,13 @@ void fragment() {
 	METALLIC = mix(pa.z, pb.z, t);
 	EMISSION = albedo * mix(pa.w, pb.w, t);
 	AO = ao;
+	if (water_camera_in) {
+		// World space for a VoxelFragment too (its vpos is in the mesh's own space): the pattern comes from the surface.
+		vec3 wp = object_space ? (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz : vpos;
+		// ponytail: anything below the camera's water level gets caustics, a dry cave under the lake too; a
+		// per-column water map would fix it.
+		if (wp.y < water_camera_level) ALBEDO *= 1.0 + (water_caustic(wp.xz, TIME) - 0.5);
+	}
 	AO_LIGHT_AFFECT = 0.5;
 	RIM = rim;
 	RIM_TINT = 0.6;

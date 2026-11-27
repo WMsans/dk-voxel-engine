@@ -15,6 +15,8 @@
 [ext_resource type="Script" uid="uid://cef8tuujsuq7q" path="res://demo/voxel_flames.gd" id="14_flames"]
 [ext_resource type="Material" path="res://demo/water_material.tres" id="15_water"]
 [ext_resource type="Script" path="res://addons/dk_voxel/water/scene_color_effect.gd" id="16_scene_color"]
+[ext_resource type="Script" path="res://addons/dk_voxel/water/underwater_effect.gd" id="17_underwater_fx"]
+[ext_resource type="Script" path="res://addons/dk_voxel/water/voxel_underwater.gd" id="18_underwater"]
 [ext_resource type="ArrayMesh" path="res://demo/shards/shard_0.res" id="s0"]
 [ext_resource type="ArrayMesh" path="res://demo/shards/shard_1.res" id="s1"]
 [ext_resource type="ArrayMesh" path="res://demo/shards/shard_2.res" id="s2"]
@@ -80,8 +82,17 @@ needs_normal_roughness = false
 script = ExtResource("16_scene_color")
 material = ExtResource("15_water")
 
+[sub_resource type="CompositorEffect" id="CompositorEffect_underwater"]
+resource_local_to_scene = false
+resource_name = ""
+enabled = false
+effect_callback_type = 4
+needs_motion_vectors = false
+needs_normal_roughness = false
+script = ExtResource("17_underwater_fx")
+
 [sub_resource type="Compositor" id="Compositor_cel"]
-compositor_effects = Array[CompositorEffect]([SubResource("CompositorEffect_cel"), SubResource("CompositorEffect_scene_color")])
+compositor_effects = Array[CompositorEffect]([SubResource("CompositorEffect_cel"), SubResource("CompositorEffect_scene_color"), SubResource("CompositorEffect_underwater")])
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_terrain"]
 render_priority = 0
@@ -158,6 +169,11 @@ directional_shadow_max_distance = 160.0
 material = SubResource("ShaderMaterial_terrain")
 material_set = ExtResource("5_mats")
 water_material = ExtResource("15_water")
+
+[node name="Underwater" type="Node" parent="." node_paths=PackedStringArray("world")]
+script = ExtResource("18_underwater")
+world = NodePath("../World")
+effect = SubResource("CompositorEffect_underwater")
 
 [node name="Debris" type="Node3D" parent="." unique_id=105273410]
 script = ExtResource("2_debris")
