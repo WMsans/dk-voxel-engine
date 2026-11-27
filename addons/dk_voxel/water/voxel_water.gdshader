@@ -22,12 +22,17 @@ uniform vec3 water_color : source_color = vec3(0.13, 0.20, 0.27);
 uniform float refraction_intensity = 2.0;
 // Top faces fade in over this much water depth below the surface (metres), so shores have no line.
 uniform float shore_fade_depth = 0.75;
+// Through a side face (placed water walls, raised blocks) the scene behind is not the water's thickness: it may be
+// metres or the sky beyond the water's far side. The thickness there is capped at this (metres), so the opacity
+// does not jump where the background changes from ground to sky.
+uniform float side_thickness = 3.0;
 uniform sampler2D scene_color_tex : filter_linear, repeat_disable;
 uniform bool scene_color_ready = false; // set by VoxelSceneColorEffect while scene_color_tex is live
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest, repeat_disable;
-// Screen-space reflection: linear steps along the reflected ray up to ssr_max_distance (metres), then 4 binary
-// refinements.
-uniform int ssr_steps = 24;
+// Screen-space reflection: ssr_steps steps along the reflected ray up to ssr_max_distance (metres), each
+// SSR_GROWTH times the last, then 4 binary refinements.
+uniform int ssr_steps = 10;
+const float SSR_GROWTH = 1.3;
 uniform float ssr_max_distance = 60.0;
 // Sky fallback where the reflected ray leaves the screen or hits nothing: a gradient from sky_horizon_color to
 // sky_color (zenith) shaped like Godot's ProceduralSkyMaterial (sky_curve); defaults are the demo sky's.
@@ -64,24 +69,31 @@ vec3 sky_reflection(vec3 dir) {
 
 // Reflected scene colour (rgb) and its weight (a; 0 = a miss, take the sky) for the view-space ray p + s * r.
 // A hit is the first step behind the depth buffer by less than the step's own depth (thicker would be an
-// occluder in front, which the ray passes behind), refined by bisection. Faded at the screen edge.
+// occluder in front, which the ray passes behind), refined by bisection. Faded at the screen edge. A ray that
+// ends with no hit but went behind the scene somewhere takes the colour at the first such sample: it passed
+// behind something, so the sky would be wrong there (sky slivers along waterlines).
 vec4 ssr(vec3 p, vec3 r, mat4 proj, mat4 inv_proj) {
 	float len = ssr_max_distance;
 	if (r.z > 0.0) {
-		len = min(len, (-p.z - 0.1) / r.z); // toward the camera: stop short of the near plane
+		len = clamp((-p.z - 0.1) / r.z, 0.01, len); // toward the camera: stop short of the near plane
 	}
-	vec3 stp = r * (len / float(ssr_steps));
-	float thick = max(abs(stp.z) * 1.5, 0.3);
+	// Steps grow by SSR_GROWTH each, so the near reflection is resolved finely and the far end is still reached.
+	vec3 stp = r * (len * (SSR_GROWTH - 1.0) / (pow(SSR_GROWTH, float(ssr_steps)) - 1.0));
 	vec3 a = p;
+	vec4 behind = vec4(0.0);
 	for (int i = 0; i < ssr_steps; i++) {
 		vec3 b = a + stp;
 		vec4 c = proj * vec4(b, 1.0);
 		vec2 uv = c.xy / c.w * 0.5 + 0.5;
-		if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
-			return vec4(0.0);
+		if (b.z > -0.01 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
+			break;
 		}
 		float dz = scene_view_pos(uv, inv_proj).z - b.z; // > 0: the ray is behind the scene
-		if (dz > 0.0 && dz < thick) {
+		if (dz > 0.0 && behind.a == 0.0) {
+			vec2 e = min(uv, 1.0 - uv);
+			behind = vec4(uv, 1.0, smoothstep(0.0, 0.06, min(e.x, e.y)) + 1e-4);
+		}
+		if (dz > 0.0 && dz < max(abs(stp.z) * 1.5, 0.3)) {
 			for (int k = 0; k < 4; k++) {
 				vec3 m = (a + b) * 0.5;
 				c = proj * vec4(m, 1.0);
@@ -99,8 +111,9 @@ vec4 ssr(vec3 p, vec3 r, mat4 proj, mat4 inv_proj) {
 			return vec4(texture(scene_color_tex, uv).rgb, edge);
 		}
 		a = b;
+		stp *= SSR_GROWTH;
 	}
-	return vec4(0.0);
+	return behind.a > 0.0 ? vec4(texture(scene_color_tex, behind.xy).rgb, behind.a) : vec4(0.0);
 }
 
 void fragment() {
@@ -141,6 +154,9 @@ void fragment() {
 		uv = SCREEN_UV;
 		bed = scene0;
 	}
+	if (ng.y <= 0.5) {
+		t = min(t, side_thickness);
+	}
 
 	// Clear in the shallows, toward water_color with depth, opaque at grazing angles.
 	float alpha = 0.25 + 0.75 * (1.0 - exp(-0.075 * max(t, 0.0)));
@@ -158,14 +174,17 @@ void fragment() {
 	// Reflection: SSR of the scene, the sky where it misses. Mixed by Schlick fresnel (F0 0.02), faded at the
 	// shore like everything else the water adds.
 	vec3 nv = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
+	// The march is skipped where the reflection hardly shows (F below 0.025, views steeper than ~40 degrees over the
+	// water) and fades in up to F 0.05, so there is no step: it costs most where it matters least.
+	float F = (0.02 + 0.98 * pow(fresnel, 5.0)) * shore_fade;
 	vec3 refl = sky_reflection(reflect(-v, n));
 	vec4 hit = vec4(0.0);
-	if (scene_color_ready) {
+	if (scene_color_ready && F > 0.025) {
 		vec3 p0 = VERTEX + nv * (frag_dist * 0.025 * (1.0 - fresnel) + 0.05);
 		hit = ssr(p0, reflect(normalize(VERTEX), nv), PROJECTION_MATRIX, INV_PROJECTION_MATRIX);
+		hit.a *= smoothstep(0.025, 0.05, F);
 		refl = mix(refl, hit.rgb, hit.a);
 	}
-	float F = (0.02 + 0.98 * pow(fresnel, 5.0)) * shore_fade;
 
 	// Sun highlight (in light()): the light normal, and how far the small layer has mipped down, so distant
 	// sparkle settles to a flat value instead of strobing. Hidden where the reflection shows the scene.
@@ -178,9 +197,10 @@ void fragment() {
 		// Caustics on the bed seen through a top face, fading with the water's thickness. Not through side faces:
 		// what shows there is behind the water, not under it.
 		float caustic = 1.0;
-		if (ng.y > 0.5) {
+		float caustic_w = caustic_strength * exp(-0.3 * max(t, 0.0)) * shore_fade;
+		if (ng.y > 0.5 && caustic_w > 0.01) { // not on deep water, where it would not show
 			vec3 bed_w = (INV_VIEW_MATRIX * vec4(bed, 1.0)).xyz;
-			caustic += caustic_strength * (water_caustic(bed_w.xz, TIME) - 0.5) * exp(-0.3 * max(t, 0.0)) * shore_fade;
+			caustic += caustic_w * (water_caustic(bed_w.xz, TIME) - 0.5);
 		}
 		ALBEDO = water_color * alpha * (1.0 - F);
 		EMISSION = texture(scene_color_tex, uv).rgb * caustic * (1.0 - alpha) * (1.0 - F) + refl * F;
@@ -204,14 +224,17 @@ void fragment() {
 void light() {
 	DIFFUSE_LIGHT += max(dot(NORMAL, LIGHT), 0.0) * ATTENUATION * LIGHT_COLOR / PI;
 	if (LIGHT_IS_DIRECTIONAL && hl_weight > 0.0) {
-		float nl = max(dot(hl_normal, LIGHT), 0.0);
-		float mult = mix(pow(nl / max(dot(hl_geo, LIGHT), 0.17) * 1.1, 4.0) * 0.24, 0.24, hl_far);
 		vec3 h = normalize(LIGHT + VIEW);
-		float a2 = pow(mix(0.015, 0.1, hl_far), 2.0);
-		float nh = max(dot(hl_normal, h), 0.0);
-		float d = a2 / (PI * pow(nh * nh * (a2 - 1.0) + 1.0, 2.0));
-		float vh = max(dot(VIEW, h), 0.05);
-		float f = 0.02 + 0.98 * pow(1.0 - vh, 5.0);
-		SPECULAR_LIGHT += d * f * 0.25 / (vh * vh) * nl * mult * hl_weight * ATTENUATION * LIGHT_COLOR / PI;
+		float nh = dot(hl_normal, h);
+		float am = mix(0.015, 0.1, hl_far);
+		if (nh > 1.0 - 8.0 * am * am) { // outside, the lobe is under 0.4 % of its peak: skip
+			float nl = max(dot(hl_normal, LIGHT), 0.0);
+			float mult = mix(pow(nl / max(dot(hl_geo, LIGHT), 0.17) * 1.1, 4.0) * 0.24, 0.24, hl_far);
+			float a2 = am * am;
+			float q = nh * nh * (a2 - 1.0) + 1.0;
+			float vh = max(dot(VIEW, h), 0.05);
+			float f = 0.02 + 0.98 * pow(1.0 - vh, 5.0);
+			SPECULAR_LIGHT += a2 / (PI * q * q) * f * 0.25 / (vh * vh) * nl * mult * hl_weight * ATTENUATION * LIGHT_COLOR / PI;
+		}
 	}
 }

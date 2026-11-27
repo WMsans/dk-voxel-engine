@@ -502,10 +502,46 @@ in the same `Compositor` array, and copies the colour buffer into an RGBA16F tex
   water, not under it). `water_caustic` now returns its net from the divergence's **zero crossings**
   (`pow(1 − min(|c| / 0.35, 1), 3) · 0.65 + 0.35`): the old mapping of the divergence itself saturated over half the
   bed into soft blobs, not a net.
-- **Cost.** Level profile, pond shore view, 1920x1018 window, render scale 1.0 (`DynamicResolution` paused), VSync off,
-  5 rounds of A (water as shipped) / B (no water: water vertices collapsed, copy effect off), 300 frames each after 30
-  warm-up. Frame ms p50 (p99): **A 14.930 (15.939)**, B 12.092 (13.202); per-round p50 A 14.85-15.01, B 12.03-12.15.
-  The water costs 2.84 ms p50 here (0.52 of it the copy). p99 15.94 ≤ 16.7 ms, 0.76 ms headroom; `ssr_steps` is the
-  first knob.
+- **Cost (first pass, superseded by round 1 below).** Level shore view only: A 14.930 (15.939) / B 12.092 (13.202).
 - **Lake scale:** `--shot` in the procedural profile digs a 120 x 120 m basin 2.5 m deep at (0, 0, -110) and views it
   from 25 m up. Neither the beauty capture nor a debug render of the wave normal shows a repeating tile.
+
+### Task 8 review round 1
+
+- **Side faces: thickness capped.** Through a side face `t` is the distance to whatever is behind the water (the sky
+  behind a raised block gave α = 1, navy with a hard edge at the skyline). `t = min(t, side_thickness)` on side faces
+  (uniform `side_thickness = 3.0` m), after the refraction.
+- **The demo pond stood above the ground on the procedural plateau's edge.** Debug render (shore_fade, F, SSR hit as
+  RGB) of the far bank: the top face kept shore_fade 1 to its very edge and the water's side faces stood over the
+  falling ground, so a faceted wall and an edge-on, F ≈ 1 rim showed (the pale dashed line). Cause: placement, not
+  the shader; water fills any air inside the 7.6 m cylinder below the level, and the ground there dipped up to 1.84 m
+  below the level. Fix in `demo/main.gd` `_build_pond`: after digging, 48 rays around the rim at 8 m; where the ground
+  is below the level + 0.3 m, a 1.6 m sphere of the ground's own material (centre 1.2 m below the level) builds a berm
+  first. Tried and dropped: lowering the level under the lowest rim point (the level fell 1.74 m and only the central
+  hole held water) and searching nearby sites for a level rim (the best still dipped 1.46 m, and the pond moved into
+  the ruins' views). The level profile's pond needs no berm.
+- **SSR miss:** a ray that ends without a hit but went behind the scene somewhere takes the colour at its first such
+  sample instead of the sky (sky slivers along waterlines). The march length toward the camera is clamped to at
+  least 0.01 m, and a step that reaches within 0.01 m of the eye plane ends the march.
+- **SSR steps (deviation from the brief's 24 linear):** `ssr_steps = 10`, each step 1.3x the last (`SSR_GROWTH`), so the
+  near reflection keeps a fine step (1.4 m at 60 m reach) and the far end is still reached. The march is skipped
+  where `F < 0.025` (views steeper than ~40 degrees over the water) and its weight fades in up to `F = 0.05`.
+- **Parallax 2 iterations** (spec: 4), the water height texture without anisotropic filtering, caustics skipped
+  where their weight is under 0.01 and read at one queried mip (`textureLod`), the highlight skipped outside its
+  lobe. All for the budget.
+- **Cost, three views** (method as above: level profile, 1920x1018, scale 1.0, VSync off, 5 rounds of A water /
+  B no water, 300 frames each). Frame ms p50 (p99), final shader:
+
+  | view | A (water) | B (dry) |
+  |---|---|---|
+  | shore | 14.375 (15.397) | 12.081 (13.149) |
+  | grazing (0.5 m over the water at its edge) | 15.416 (16.476) | 11.103 (12.183) |
+  | sun (3 m up, looking down toward the sun) | 15.920 (16.814) | 13.150 (14.272) |
+
+  With the first pass's shader (24 linear steps, 4 parallax iterations): grazing 16.384 (17.358), sun 16.417
+  (17.281). **The sun view is still 0.1 ms over 16.7 at p99** (a repeat run: 16.97). It is not the SSR: with
+  `ssr_steps = 1` the same view measured 16.70, and a water shader reduced to one scene-colour tap (plus Godot's
+  lighting and the copy) 15.90. That view is heavy dry (14.27 ms p99) and the water covers most of the screen; what is
+  left is the transparent pass itself and the wave/refraction maths. Anisotropic filtering of the normal texture
+  measured no cost. Remaining levers: half-resolution water shading, fewer wave taps, or accepting the level
+  profile's DynamicResolution there.

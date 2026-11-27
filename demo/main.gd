@@ -153,7 +153,15 @@ func _build_pond(at: Vector3) -> void:
 	world.dig_sphere(g + Vector3.UP * 11.0, 14.0, 9) # a broad bowl 3 m deep, meeting the ground 8.7 m out
 	world.dig_sphere(g + Vector3.DOWN * 4.0, 4.0, 9) # and a hole in its middle, 8 m deep
 	pond = g + Vector3.DOWN * 1.0
-	# Water only fills air, so this fills exactly the bowl below the water level (7.2 m out there).
+	# Water only fills air: where the ground falls away below the water level around the rim (the procedural
+	# plateau's edge), it would stand in the air above the slope. A berm of the ground's own material raises the
+	# rim there first, so the water ends against ground everywhere.
+	for i in 48:
+		var a := TAU * i / 48
+		var hit := world.raycast(Vector3(g.x, VoxelUtil.GROUND_FROM, g.z) + Vector3(cos(a), 0, sin(a)) * 8.0, Vector3.DOWN, VoxelUtil.GROUND_FROM + 200.0)
+		if hit.has("position") and hit.position.y < pond.y + 0.3:
+			world.build_sphere(Vector3(hit.position.x, pond.y - 1.2, hit.position.z), 1.6, hit.material)
+	# This fills exactly the bowl below the water level (7.2 m out there).
 	world.build_cylinder(Transform3D(Basis(), pond + Vector3.DOWN * 3.6), 7.6, 3.6, WATER)
 	var block := VoxelUtil.ground(world, at + Vector3(9.5, 0, -6.0))
 	world.build_box(Transform3D(Basis(Vector3.UP, 0.5), block + Vector3.UP * 1.4), Vector3(1.5, 1.5, 1.5), WATER)
@@ -243,7 +251,7 @@ func _beauty_shot() -> void:
 	views += [[VoxelUtil.ground(world, pond + shore) + Vector3.UP, pond - shore * 0.7 + Vector3.DOWN * 0.2], [pond + far, pond],
 			[pond - across * 6.5 + Vector3.UP * 0.5, pond + across * 12.0 + Vector3.UP * 1.0],
 			[pond + sun.normalized() * 9.0 + Vector3.UP * 3.0, pond - sun.normalized() * 1.0],
-			[block + Vector3(-4.5, 1.5, 3.5), block]]
+			[block + Vector3(-4.5, 2.5, 3.5), block]]
 	if profile == "procedural":
 		views.append(await _build_lake(Vector3(0, 0, -110.0)))
 	await BeautyShot.shoot(world, player.cam, views, shot_path)

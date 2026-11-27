@@ -11,7 +11,8 @@ uniform float wave_strength = 1.0;
 // every 80 m and 400 m.
 uniform float wave_scale = 0.05;
 uniform sampler2D water_normal_tex : filter_linear_mipmap_anisotropic, repeat_enable; // NoiseTexture2D normal map
-uniform sampler2D water_height_tex : filter_linear_mipmap_anisotropic, repeat_enable; // the same noise as height
+// The same noise as height; only the parallax reads it, where anisotropic filtering buys nothing visible.
+uniform sampler2D water_height_tex : filter_linear_mipmap, repeat_enable;
 
 // Base drift in medium-layer repeats per second at wave_speed 1 (0.23 m/s); each layer drifts a multiple of it.
 const vec2 WATER_WIND = vec2(0.0100, 0.0060);
@@ -34,9 +35,11 @@ float water_parallax_height(vec2 uv, float time) {
 vec3 water_wave_normal(vec2 xz, vec3 view_ts, float time, float fresnel, out vec3 n_light) {
 	vec2 uv = xz * wave_scale;
 	// Parallax: step the uv along the view by the medium and big layers' height, so waves read as having depth.
+	// Two iterations, not the spec's four, for the frame budget (Task 8 round 1): the fixed-point step has mostly
+	// converged by then.
 	vec2 slope = view_ts.xy / max(view_ts.z, 0.2);
 	vec2 off = vec2(0.0);
-	for (int i = 0; i < 4; i++) {
+	for (int i = 0; i < 2; i++) {
 		off = -0.01 * slope * water_parallax_height(uv + off, time);
 	}
 	uv += off;
@@ -65,9 +68,10 @@ float water_caustic(vec2 xz, float time) {
 	vec2 w = WATER_WIND * (wave_speed * time);
 	vec2 a = xz * 0.08 + w;
 	vec2 b = xz * 0.06 - w;
-	vec2 n0 = texture(water_normal_tex, a).rg + texture(water_normal_tex, b).rg;
-	vec2 nx = texture(water_normal_tex, a + vec2(D, 0.0)).rg + texture(water_normal_tex, b + vec2(D, 0.0)).rg;
-	vec2 ny = texture(water_normal_tex, a + vec2(0.0, D)).rg + texture(water_normal_tex, b + vec2(0.0, D)).rg;
+	float l = textureQueryLod(water_normal_tex, a).x; // one mip for all six taps, without the anisotropic cost
+	vec2 n0 = textureLod(water_normal_tex, a, l).rg + textureLod(water_normal_tex, b, l).rg;
+	vec2 nx = textureLod(water_normal_tex, a + vec2(D, 0.0), l).rg + textureLod(water_normal_tex, b + vec2(D, 0.0), l).rg;
+	vec2 ny = textureLod(water_normal_tex, a + vec2(0.0, D), l).rg + textureLod(water_normal_tex, b + vec2(0.0, D), l).rg;
 	float c = -((nx.x - n0.x) + (ny.y - n0.y)) * 3.0;
 	return pow(1.0 - min(abs(c) / 0.35, 1.0), 3.0) * 0.65 + 0.35;
 }
