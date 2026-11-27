@@ -411,3 +411,35 @@ untextured square billboards). Same frame, flames frozen, cel at the old and new
   outline, and their **square shape shows** (the material has no texture; the ramp used to hide it). A soft
   round flame texture would fix that if it matters.
 - Glow, tonemap and adjustments are applied after both callbacks and are unaffected.
+
+### Scene-colour copy (Task 7, Godot 4.7.2, Metal, M1)
+
+`VoxelSceneColorEffect` (`addons/dk_voxel/water/scene_color_effect.gd`) runs at `PRE_TRANSPARENT`, after `CelEffect`
+in the same `Compositor` array, and copies the colour buffer into an RGBA16F texture it owns, exposed to
+`water_material` as `scene_color_tex` (a `Texture2DRD`).
+
+- **Array order is run order.** With the water shader temporarily writing `scene_color_tex` straight through
+  (`EMISSION = scene_color_tex`, `ALBEDO = 0`, `ALPHA = 1`), effects `[Cel, SceneColor]` make the pond invisible
+  (the copy is the cel image; emission passes 1:1), and `[SceneColor, Cel]` show the un-cel'd, smoothly lit bed
+  inside the pond outline.
+- **Compute, not `texture_copy`:** the colour buffer lacks `TEXTURE_USAGE_CAN_COPY_FROM_BIT`, so the copy is an
+  8x8 compute `imageLoad`/`imageStore` (`scene_color.glsl`).
+- **The texture swap is deferred to between frames.** Replacing the `Texture2DRD`'s texture inside the render
+  callback dropped the material's uniform set under the transparent draws already queued ("Uniforms were never
+  supplied for set (3)", once per water instance). On a resize the new copy is made at once and swapped in with
+  `call_deferred`; the water reads the old copy for that one frame.
+- **Cost:** level profile, the pond shore view, 1920x1018 window (clipped by the display), render scale 1.0
+  (`DynamicResolution` paused), VSync off; 5 rounds of A (effect on) / B (off) / X (copy dispatched 10x) / B,
+  300 frames each after 30 warm-up. Frame ms p50 (p99): A 13.688 (14.675), B 13.168 (14.182), X 18.405 (19.473);
+  per-round A/A spread <= 0.03 ms, B/B <= 0.09 ms. **One copy costs 0.52 ms** (A - B, and (X - B) / 10 agree),
+  against 1.42 ms for the screen-texture copy it replaces. Metal reports no viewport GPU time (0.0).
+
+### Water shader (Task 7)
+
+- `shadows_disabled` is **not** in the render mode, a deviation from the plan: in Godot it stops the material from
+  *receiving* shadows, so water over a shadowed bed was lit as if in sun (a pale patch over the mountain's shadow).
+  Casting is already off on every water instance (`VoxelWorld`), which is what the spec asks for.
+- Composition: `ALPHA = 1`; the water colour goes in `ALBEDO` (lit by the scene) times the opacity, the refracted
+  `scene_color_tex` in `EMISSION` times the rest. So Godot's lighting applies to the water colour only.
+- `VoxelWorld.push_water_camera` passed the `water_normal_tex` *object* to `RenderingServer.material_set_param`
+  (error "p_value.get_type() == Variant::OBJECT"); it now passes the texture's RID.

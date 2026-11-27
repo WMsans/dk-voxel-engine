@@ -13,6 +13,8 @@
 [ext_resource type="Script" uid="uid://5ure7bf6eyqf" path="res://demo/dynamic_resolution.gd" id="12_drs"]
 [ext_resource type="Script" uid="uid://bqbxtjuv1xrj6" path="res://demo/voxel_grab.gd" id="13_grab"]
 [ext_resource type="Script" uid="uid://cef8tuujsuq7q" path="res://demo/voxel_flames.gd" id="14_flames"]
+[ext_resource type="Material" path="res://demo/water_material.tres" id="15_water"]
+[ext_resource type="Script" path="res://addons/dk_voxel/water/scene_color_effect.gd" id="16_scene_color"]
 [ext_resource type="ArrayMesh" path="res://demo/shards/shard_0.res" id="s0"]
 [ext_resource type="ArrayMesh" path="res://demo/shards/shard_1.res" id="s1"]
 [ext_resource type="ArrayMesh" path="res://demo/shards/shard_2.res" id="s2"]
@@ -68,8 +70,18 @@ outline_color = Color(0.219, 0.219, 0.3, 1)
 thickness = 2.0
 depth_threshold = 2.0
 
+[sub_resource type="CompositorEffect" id="CompositorEffect_scene_color"]
+resource_local_to_scene = false
+resource_name = ""
+enabled = true
+effect_callback_type = 3
+needs_motion_vectors = false
+needs_normal_roughness = false
+script = ExtResource("16_scene_color")
+material = ExtResource("15_water")
+
 [sub_resource type="Compositor" id="Compositor_cel"]
-compositor_effects = Array[CompositorEffect]([SubResource("CompositorEffect_cel")])
+compositor_effects = Array[CompositorEffect]([SubResource("CompositorEffect_cel"), SubResource("CompositorEffect_scene_color")])
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_terrain"]
 render_priority = 0
@@ -145,6 +157,7 @@ directional_shadow_max_distance = 160.0
 [node name="World" type="VoxelWorld" parent="." unique_id=1571118196]
 material = SubResource("ShaderMaterial_terrain")
 material_set = ExtResource("5_mats")
+water_material = ExtResource("15_water")
 
 [node name="Debris" type="Node3D" parent="." unique_id=105273410]
 script = ExtResource("2_debris")

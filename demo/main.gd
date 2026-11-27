@@ -18,6 +18,7 @@ const LEAVES := 18
 const WOOD := 19
 const ICE := 20
 const SCORCHED := 21
+const WATER := 22
 ## The trees of the anime-tree-rendering project (made in its blender/*.blend), voxelized when planted.
 const TREES: Array[PackedScene] = [
 	preload("res://demo/trees/tree_a.glb"), preload("res://demo/trees/tree_b.glb"), preload("res://demo/trees/tree_c.glb"),
@@ -27,6 +28,8 @@ const TREE_SCALE := 1.6 # at 0.5 m cells the thinnest branches need it to surviv
 const LEVEL_TREE := Vector3(-7.0, 0, -6.0) # from the level's spawn
 const GROVE := Vector3(-14.0, 0, 10.0) # the procedural grove's centre, from the spawn
 const GROVE_RADIUS := 11.0 # the five trees sit on a ring this far from the centre
+const LEVEL_POND := Vector3(6.0, 0, -12.0) # from the level's spawn
+const POND := Vector3(13.0, 0, 15.0) # the procedural pond, from the spawn, on the plateau by the hut
 
 @onready var world: VoxelWorld = $World
 @onready var player: FlyWalkController = $Player
@@ -41,6 +44,7 @@ var profile := "level"
 var gold := 0.0
 var spawn_token := 0
 var shot_path := ""
+var pond := Vector3.ZERO # the pond's centre at its water level
 
 
 func _ready() -> void:
@@ -104,6 +108,7 @@ func _spawn(token: int) -> void:
 		return
 	player.position = VoxelUtil.ground(world, at) + Vector3.UP * 3.0
 	player.velocity = Vector3.ZERO
+	_build_pond(at + (LEVEL_POND if profile == "level" else POND))
 	if profile == "procedural":
 		_build_ruins(at + Vector3(14.0, 0, -6.0))
 		_build_hut(at + Vector3(23.0, 0, 2.0))
@@ -140,6 +145,21 @@ func _build_ruins(at: Vector3) -> void:
 	world.expose_inner_material = true
 
 
+## A pond: a bowl 17 m across dug into the ground and filled to 1 m below the ground at its centre, shallow at the
+## rim and 7 m deep in the middle, and a 3 m block of standing water on its far bank to show side faces.
+func _build_pond(at: Vector3) -> void:
+	var g := VoxelUtil.ground(world, at)
+	world.expose_inner_material = false # the bed shows the ground's own materials, not a dug pit
+	world.dig_sphere(g + Vector3.UP * 11.0, 14.0, 9) # a broad bowl 3 m deep, meeting the ground 8.7 m out
+	world.dig_sphere(g + Vector3.DOWN * 4.0, 4.0, 9) # and a hole in its middle, 8 m deep
+	pond = g + Vector3.DOWN * 1.0
+	# Water only fills air, so this fills exactly the bowl below the water level (7.2 m out there).
+	world.build_cylinder(Transform3D(Basis(), pond + Vector3.DOWN * 3.6), 7.6, 3.6, WATER)
+	var block := VoxelUtil.ground(world, at + Vector3(9.5, 0, -6.0))
+	world.build_box(Transform3D(Basis(Vector3.UP, 0.5), block + Vector3.UP * 1.4), Vector3(1.5, 1.5, 1.5), WATER)
+	world.expose_inner_material = true
+
+
 ## A 4 x 3 x 4 m wooden hut next to the ruins: walls, roof, doorway, a scorched fire pit and an ice puddle.
 func _build_hut(at: Vector3) -> void:
 	world.expose_inner_material = false
@@ -149,8 +169,8 @@ func _build_hut(at: Vector3) -> void:
 	world.dig_box(base.translated_local(Vector3(0, -0.5, 2.0)), Vector3(0.6, 1.0, 0.5), 0) # doorway, 1.2 x 2 m
 	world.dig_box(base.translated_local(Vector3(1.0, -1.3, -1.0)), Vector3(0.5, 0.25, 0.5), 0) # fire pit in the floor
 	world.build_box(base.translated_local(Vector3(1.0, -1.45, -1.0)), Vector3(0.45, 0.15, 0.45), SCORCHED)
-	var pond := VoxelUtil.ground(world, at + Vector3(5.0, 0, 4.0))
-	world.build_box(Transform3D(Basis(Vector3.UP, 0.3), pond + Vector3.UP * 0.1), Vector3(1.5, 0.25, 1.0), ICE)
+	var puddle := VoxelUtil.ground(world, at + Vector3(5.0, 0, 4.0))
+	world.build_box(Transform3D(Basis(Vector3.UP, 0.3), puddle + Vector3.UP * 0.1), Vector3(1.5, 0.25, 1.0), ICE)
 	world.expose_inner_material = true
 
 
@@ -166,7 +186,7 @@ func _unhandled_input(e: InputEvent) -> void:
 func _process(_dt: float) -> void:
 	if hud.visible:
 		var mat: VoxelMaterialDef = world.material_set.materials[tools.build_mat]
-		var controls := "HOLDING: LMB throw  RMB fuse into surface  G drop" if grab.is_holding() else "LMB dig  RMB build  G tear off  Q smooth  E block  F bomb  wheel size  1-6 material  7 fire  8 frost  9 splash  0 lightning"
+		var controls := "HOLDING: LMB throw  RMB fuse into surface  G drop" if grab.is_holding() else "LMB dig  RMB build  G tear off  Q smooth  E block  F bomb  wheel size  1-6 material  - water  7 fire  8 frost  9 splash  0 lightning"
 		hud.info = "brush %.1f m   build: %s   gold: %.1f m³%s\n%s  V fly  R new world  P profile: %s" % [
 			tools.brush, mat.name, gold, "   [FLY]" if player.fly else "", controls, profile]
 	if shot_path != "" and player.active and world.get_stats().pending == 0 and Engine.get_process_frames() > 60:
@@ -200,5 +220,9 @@ func _beauty_shot() -> void:
 			[Vector3(-70.0, 60.0, 85.0), Vector3(0, 20, 0)],
 			[crater + Vector3(-9, 5, 7), crater + Vector3(4, -5, 0)],
 		]
+	# The pond: from its shore, 1 m over the bank, looking low across the water; from 25 m away.
+	var shore := Vector3(-8.5, 0, 5.0) if profile == "level" else Vector3(5.0, 0, 9.0)
+	var far := Vector3(-4.0, 9.0, -23.0) if profile == "level" else Vector3(18.0, 9.0, 17.0)
+	views += [[VoxelUtil.ground(world, pond + shore) + Vector3.UP, pond - shore * 0.7 + Vector3.DOWN * 0.2], [pond + far, pond]]
 	await BeautyShot.shoot(world, player.cam, views, shot_path)
 	get_tree().quit()

@@ -10,6 +10,7 @@
 #include <godot_cpp/classes/rendering_server.hpp>
 #include <godot_cpp/classes/shader.hpp>
 #include <godot_cpp/classes/shader_material.hpp>
+#include <godot_cpp/classes/texture.hpp>
 #include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/classes/viewport.hpp>
 #include <godot_cpp/classes/world3d.hpp>
@@ -445,7 +446,8 @@ void VoxelWorld::push_water_camera() {
 		rs->material_set_param(rid, "water_camera_in", now.in);
 		rs->material_set_param(rid, "water_camera_level", now.level);
 	}
-	if (now.material.is_valid() && now.normal_tex.get_type() != Variant::NIL) rs->material_set_param(now.material, "water_normal_tex", now.normal_tex);
+	// The RenderingServer takes a texture's RID, not the Texture object.
+	if (const Texture *t = Object::cast_to<Texture>((Object *)now.normal_tex); t && now.material.is_valid()) rs->material_set_param(now.material, "water_normal_tex", t->get_rid());
 }
 
 Dictionary VoxelWorld::dig_sphere(Vector3 c, float r, int power) { return do_edit(dkv::SPHERE, dkv::ERASE, Transform3D(Basis(), c), Vector3(r, r, r), 0, power, 1, false); }

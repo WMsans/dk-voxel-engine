@@ -223,9 +223,15 @@ func demo_checks() -> void:
 	# --- materials.tres ---
 	var demo: VoxelMaterialSet = load("res://demo/materials.tres")
 	var mats := demo.materials
-	check(mats.size() == 22 and mats.size() <= 32, "demo: 22 material ids, inside the shader's 32 slots (%d)" % mats.size())
-	if mats.size() < 22:
+	check(mats.size() == 23 and mats.size() <= 32, "demo: 23 material ids, inside the shader's 32 slots (%d)" % mats.size())
+	if mats.size() < 23:
 		return
+	var liquids := range(mats.size()).filter(func(i: int) -> bool: return mats[i].liquid)
+	check(liquids == [22], "demo: exactly one liquid def, Water at index 22 (%s)" % [liquids])
+	var water: VoxelMaterialDef = mats[22]
+	check(water.name == "Water" and water.hardness == 0 and water.chem_freeze_temperature_enabled
+			and is_equal_approx(water.chem_freeze_temperature, -1.0) and water.chem_frozen_material == 20
+			and is_equal_approx(water.chem_thermal_conductivity, mats[20].chem_thermal_conductivity), "demo: water freezes to Ice at -1 C")
 	var wood: VoxelMaterialDef = mats[19]
 	var ice: VoxelMaterialDef = mats[20]
 	var scorched: VoxelMaterialDef = mats[21]
