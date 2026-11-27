@@ -1737,6 +1737,15 @@ int main() {
 		std::vector<chem::Zone> z{{{8, 8, 8}, 40}};
 		std::vector<chem::CellChange> out;
 
+		{ // a cell's chemistry material: water_id for water, the low bits for anything else (the snapshot's rest index)
+			chem::Sim s(0.5f);
+			const Voxel water{0, (uint8_t)(LIQUID_BIT | ICE)}, air{0, SOIL}, solid{255, SOIL};
+			CHECK(s.material_of(water) == ICE && s.material_of(air) == SOIL, "no water id: water %d air %d", s.material_of(water), s.material_of(air));
+			s.water_id = WATER;
+			CHECK(s.material_of(water) == WATER, "water cell material %d", s.material_of(water));
+			CHECK(s.material_of(air) == SOIL && s.material_of(solid) == SOIL, "dry air %d, solid %d", s.material_of(air), s.material_of(solid));
+		}
+
 		{ // frost over a pond: water cells cool and freeze to Ice (voxel filled)
 			Volume v(2, 2, 2, 0.5f);
 			pond(v);
@@ -1865,10 +1874,12 @@ int main() {
 			fire.target[chem::F_fire_strength] = 1;
 			s.add_element(fire);
 			std::vector<chem::Zone> zp{{{32, 10, 32}, 100}};
+			int shore_lit = 0; // shore cells with burn > 0 after a tick: what bodies and the snapshot see
 			for (int i = 0; i < 1200; i++) {
 				s.tick(v, zp, 0.25f, out);
 				v.apply_cells(out);
 				out.clear();
+				for (const auto &c : shore) shore_lit += s.field(c[0], c[1], c[2], chem::F_burn) > 0;
 			}
 			int burnt = 0, nearest = 0, shore_burnt = 0; // nearest = largest x of a burnt cell, the shore is x 35
 			for (const auto &c : grass)
@@ -1877,8 +1888,9 @@ int main() {
 					nearest = std::max(nearest, c[0]);
 				}
 			for (const auto &c : shore) shore_burnt += v.get(c[0], c[1], c[2]).m != GRASS;
-			printf("  pond fire: %d burnt, nearest x %d, %d of %zu shore cells burnt, %zu active at the end\n", burnt, nearest,
-					shore_burnt, shore.size(), s.active_count());
+			printf("  pond fire: %d burnt, nearest x %d, %d of %zu shore cells burnt, %d shore cell-ticks lit, %zu active at the end\n",
+					burnt, nearest, shore_burnt, shore.size(), shore_lit, s.active_count());
+			CHECK(shore_lit == 0, "shore cells were alight for %d cell-ticks", shore_lit);
 			CHECK(burnt > 0 && nearest >= 34, "the fire did not reach the shore: %d burnt, nearest x %d", burnt, nearest);
 			CHECK(shore_burnt == 0, "%d grass cells next to the water burnt", shore_burnt);
 			CHECK(s.active_count() == 0, "the fire by the pond left %zu active cells", s.active_count());

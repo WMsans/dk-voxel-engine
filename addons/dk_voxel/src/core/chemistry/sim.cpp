@@ -119,6 +119,12 @@ Sim::Cell *Sim::cell_at(int x, int y, int z) {
 	return &nb.emplace(Cell{x, y, z, m, nullptr, nullptr, p}); // holds state, no storage: deviation 0
 }
 
+bool Sim::touches_water(int x, int y, int z) const {
+	if (water_id < 0) return false;
+	return water_at(x, y, z) || water_at(x + 1, y, z) || water_at(x - 1, y, z) || water_at(x, y + 1, z) || water_at(x, y - 1, z) ||
+			water_at(x, y, z + 1) || water_at(x, y, z - 1);
+}
+
 Sim::Cell *Sim::neighbor(const Cell &c, int dx, int dy, int dz) {
 	return cell_at(c.x + dx, c.y + dy, c.z + dz);
 }

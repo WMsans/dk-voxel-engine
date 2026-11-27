@@ -63,8 +63,9 @@ public:
 	World world;
 	int water_id = -1; // the material set's liquid (Volume::water_id); -1 = none
 	bool holds_state(Voxel v) const { return v.d >= 128 || (water_id >= 0 && has_liquid_bit(v)); }
-	uint8_t material_of(Voxel v) const { return v.d >= 128 ? mat_of(v) : (uint8_t)water_id; } // of a cell that holds state
+	uint8_t material_of(Voxel v) const { return water_id >= 0 && has_liquid_bit(v) ? (uint8_t)water_id : mat_of(v); } // chemistry material
 	bool water_at(int x, int y, int z) const { return water_id >= 0 && has_liquid_bit(voxel_at(x, y, z)); }
+	bool touches_water(int x, int y, int z) const; // the cell or one of its 6 neighbours is water
 
 	// `id` > 0 inserts under the caller's id: the Godot side hands element ids out on the main thread, so
 	// add_element() there can return before this thread applies the op. 0 = take the next id.
