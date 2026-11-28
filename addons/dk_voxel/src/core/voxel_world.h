@@ -92,6 +92,11 @@ class VoxelWorld : public Node3D {
 	// Follows each tracked fragment's body to its node and applies the snapshot to it; a freed node is dropped
 	// quietly. Emits fragment_burned_out once for a body the sim reports burned out.
 	void process_fragments();
+	// Pushes water_camera_in (the active camera is in water) to `water_material`; nothing when unchanged.
+	void push_water_camera();
+	// Before each frame is drawn: publishes is_water_in_view() on water_material as meta "water_in_view", which
+	// VoxelSceneColorEffect reads to skip its copy on dry frames. At draw time, so the camera has moved already.
+	void publish_water_in_view();
 
 protected:
 	static void _bind_methods();
@@ -139,7 +144,13 @@ public:
 	Ref<Material> get_fragment_material();
 
 	// Marches the voxel field itself, so it works before (and beyond where) collision exists.
-	Dictionary raycast(Vector3 origin, Vector3 dir, float max_dist);
+	// hit_liquid: also stops at water, returning the water id as the material.
+	Dictionary raycast(Vector3 origin, Vector3 dir, float max_dist, bool hit_liquid = false);
+	bool is_in_liquid(Vector3 p);
+	// A shown water surface's bounds intersect the active camera's frustum.
+	bool is_water_in_view();
+	float get_liquid_level(Vector3 p); // world-space y of the water surface above p, NaN when p is not in water
+	int get_water_id() const { return st->water_id; }
 	float get_density(Vector3 p);
 
 	// Chemistry. An element pulls the fields of every solid cell its shape covers towards `values` (field name ->
@@ -175,6 +186,8 @@ public:
 	Ref<Material> get_material() const { return st->material; }
 	// The packed material textures the shader samples: 0 albedo, 1 normal, 2 roughness, 3 AO (one layer per id).
 	Ref<Texture2DArray> get_material_array(int kind) const { return kind >= 0 && kind < 4 ? st->material_arrays[kind] : Ref<Texture2DArray>(); }
+	void set_water_material(const Ref<Material> &m);
+	Ref<Material> get_water_material() const { return st->water_material; }
 	void set_generator(const Ref<VoxelGenerator> &g);
 	Ref<VoxelGenerator> get_generator() const { return st->generator; }
 	void set_save_directory(const String &v) { st->save_directory = v; }

@@ -16,6 +16,7 @@ void ChemState::copy_props(const WorldProps &wp) {
 	for (int i = 0; i < 256; i++) sim->props[i] = wp.props[i];
 	sim->world.ambient = wp.ambient;
 	sim->world.charge_speed = wp.charge_speed;
+	sim->water_id = wp.water_id;
 }
 
 void ChemState::start(const Volume &v, uint64_t g) {
@@ -228,11 +229,11 @@ void ChemState::fill_snapshot(uint64_t g, const std::vector<chem::Zone> &zn) {
 	sim->each_cell(*vol, lo, side, [&](int x, int y, int z, const Voxel &vox, const float *dev) {
 		const size_t i = (((size_t)(z - lo[2]) * side) + (y - lo[1])) * side + (x - lo[0]);
 		if (!dev) { // at rest: the material's texel, and never burning (burn's rest is 0)
-			memcpy(&scratch.tex[i * 4], rest_tex[vox.m], 4);
+			memcpy(&scratch.tex[i * 4], rest_tex[sim->material_of(vox)], 4);
 			return;
 		}
 		float a[chem::FIELD_COUNT];
-		for (int f = 0; f < chem::FIELD_COUNT; f++) a[f] = dev[f] + rest[vox.m][f];
+		for (int f = 0; f < chem::FIELD_COUNT; f++) a[f] = dev[f] + rest[sim->material_of(vox)][f];
 		scratch.tex[i * 4 + 0] = chem_tex::temperature(a[chem::F_temperature]);
 		scratch.tex[i * 4 + 1] = chem_tex::unit(a[chem::F_wetness]);
 		scratch.tex[i * 4 + 2] = chem_tex::fire(a[chem::F_burn], a[chem::F_fire_strength]);

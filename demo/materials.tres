@@ -341,7 +341,7 @@ metallic = 0.1
 chem_thermal_conductivity = 1.0
 chem_rest_temperature = -10.0
 chem_melt_temperature = 0.0
-chem_melted_material = -1
+chem_melted_material = 22
 albedo = SubResource("GradientTexture2D_white")
 
 [sub_resource type="VoxelMaterialDef" id="VoxelMaterialDef_scorched"]
@@ -355,5 +355,17 @@ normal = ExtResource("3_cvb3q")
 roughness_map = ExtResource("4_w0u1v")
 ao_map = ExtResource("2_h5dwu")
 
+[sub_resource type="VoxelMaterialDef" id="VoxelMaterialDef_water"]
+name = "Water"
+color_a = Color(0.13, 0.2, 0.27, 1)
+color_b = Color(0.13, 0.2, 0.27, 1)
+roughness = 0.1
+liquid = true
+chem_thermal_conductivity = 1.0
+chem_freeze_temperature_enabled = true
+chem_freeze_temperature = -1.0
+chem_frozen_material = 20
+albedo = SubResource("GradientTexture2D_white")
+
 [resource]
-materials = Array[VoxelMaterialDef]([SubResource("VoxelMaterialDef_y75bd"), SubResource("VoxelMaterialDef_rmhbd"), SubResource("VoxelMaterialDef_pwduh"), SubResource("VoxelMaterialDef_ad1sy"), SubResource("VoxelMaterialDef_862dx"), SubResource("VoxelMaterialDef_ef1jq"), SubResource("VoxelMaterialDef_88735"), SubResource("VoxelMaterialDef_osbb7"), SubResource("VoxelMaterialDef_7a2se"), SubResource("VoxelMaterialDef_wue3q"), SubResource("VoxelMaterialDef_8vsxf"), SubResource("VoxelMaterialDef_s1g8y"), SubResource("VoxelMaterialDef_2ua1j"), SubResource("VoxelMaterialDef_tdd1w"), SubResource("VoxelMaterialDef_slopckr"), SubResource("VoxelMaterialDef_slopcrk"), SubResource("VoxelMaterialDef_slopgrs"), SubResource("VoxelMaterialDef_bark"), SubResource("VoxelMaterialDef_leaves"), SubResource("VoxelMaterialDef_wood"), SubResource("VoxelMaterialDef_ice"), SubResource("VoxelMaterialDef_scorched")])
+materials = Array[VoxelMaterialDef]([SubResource("VoxelMaterialDef_y75bd"), SubResource("VoxelMaterialDef_rmhbd"), SubResource("VoxelMaterialDef_pwduh"), SubResource("VoxelMaterialDef_ad1sy"), SubResource("VoxelMaterialDef_862dx"), SubResource("VoxelMaterialDef_ef1jq"), SubResource("VoxelMaterialDef_88735"), SubResource("VoxelMaterialDef_osbb7"), SubResource("VoxelMaterialDef_7a2se"), SubResource("VoxelMaterialDef_wue3q"), SubResource("VoxelMaterialDef_8vsxf"), SubResource("VoxelMaterialDef_s1g8y"), SubResource("VoxelMaterialDef_2ua1j"), SubResource("VoxelMaterialDef_tdd1w"), SubResource("VoxelMaterialDef_slopckr"), SubResource("VoxelMaterialDef_slopcrk"), SubResource("VoxelMaterialDef_slopgrs"), SubResource("VoxelMaterialDef_bark"), SubResource("VoxelMaterialDef_leaves"), SubResource("VoxelMaterialDef_wood"), SubResource("VoxelMaterialDef_ice"), SubResource("VoxelMaterialDef_scorched"), SubResource("VoxelMaterialDef_water")])

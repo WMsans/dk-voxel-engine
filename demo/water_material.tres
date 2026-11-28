@@ -1,0 +1,11 @@
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Shader" path="res://addons/dk_voxel/water/voxel_water.gdshader" id="1_shader"]
+[ext_resource type="Texture2D" path="res://addons/dk_voxel/water/water_normal.tres" id="2_normal"]
+[ext_resource type="Texture2D" path="res://addons/dk_voxel/water/water_height.tres" id="3_height"]
+
+[resource]
+render_priority = 0
+shader = ExtResource("1_shader")
+shader_parameter/water_normal_tex = ExtResource("2_normal")
+shader_parameter/water_height_tex = ExtResource("3_height")

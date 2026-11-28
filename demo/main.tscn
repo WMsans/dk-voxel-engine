@@ -13,6 +13,10 @@
 [ext_resource type="Script" uid="uid://5ure7bf6eyqf" path="res://demo/dynamic_resolution.gd" id="12_drs"]
 [ext_resource type="Script" uid="uid://bqbxtjuv1xrj6" path="res://demo/voxel_grab.gd" id="13_grab"]
 [ext_resource type="Script" uid="uid://cef8tuujsuq7q" path="res://demo/voxel_flames.gd" id="14_flames"]
+[ext_resource type="Material" path="res://demo/water_material.tres" id="15_water"]
+[ext_resource type="Script" path="res://addons/dk_voxel/water/scene_color_effect.gd" id="16_scene_color"]
+[ext_resource type="Script" path="res://addons/dk_voxel/water/underwater_effect.gd" id="17_underwater_fx"]
+[ext_resource type="Script" path="res://addons/dk_voxel/water/voxel_underwater.gd" id="18_underwater"]
 [ext_resource type="ArrayMesh" path="res://demo/shards/shard_0.res" id="s0"]
 [ext_resource type="ArrayMesh" path="res://demo/shards/shard_1.res" id="s1"]
 [ext_resource type="ArrayMesh" path="res://demo/shards/shard_2.res" id="s2"]
@@ -56,20 +60,40 @@ adjustment_enabled = true
 adjustment_contrast = 1.08
 adjustment_saturation = 1.25
 
+[sub_resource type="CompositorEffect" id="CompositorEffect_scene_color"]
+resource_local_to_scene = false
+resource_name = ""
+enabled = true
+effect_callback_type = 3
+needs_motion_vectors = false
+needs_normal_roughness = false
+script = ExtResource("16_scene_color")
+material = ExtResource("15_water")
+
 [sub_resource type="CompositorEffect" id="CompositorEffect_cel"]
 resource_local_to_scene = false
 resource_name = ""
 enabled = true
-effect_callback_type = 4
+effect_callback_type = 3
 needs_motion_vectors = false
 needs_normal_roughness = false
 script = ExtResource("10_cel")
 outline_color = Color(0.219, 0.219, 0.3, 1)
 thickness = 2.0
 depth_threshold = 2.0
+scene_color = SubResource("CompositorEffect_scene_color")
+
+[sub_resource type="CompositorEffect" id="CompositorEffect_underwater"]
+resource_local_to_scene = false
+resource_name = ""
+enabled = false
+effect_callback_type = 4
+needs_motion_vectors = false
+needs_normal_roughness = false
+script = ExtResource("17_underwater_fx")
 
 [sub_resource type="Compositor" id="Compositor_cel"]
-compositor_effects = Array[CompositorEffect]([SubResource("CompositorEffect_cel")])
+compositor_effects = Array[CompositorEffect]([SubResource("CompositorEffect_cel"), SubResource("CompositorEffect_scene_color"), SubResource("CompositorEffect_underwater")])
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_terrain"]
 render_priority = 0
@@ -85,12 +109,25 @@ shader_parameter/rim = 0.35
 radius = 0.4
 height = 1.7
 
+[sub_resource type="Gradient" id="Gradient_flame_lick"]
+offsets = PackedFloat32Array(0, 0.5, 1)
+colors = PackedColorArray(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0)
+
+[sub_resource type="GradientTexture2D" id="GradientTexture2D_flame_lick"]
+gradient = SubResource("Gradient_flame_lick")
+width = 64
+height = 64
+fill = 1
+fill_from = Vector2(0.5, 0.5)
+fill_to = Vector2(0.5, 0)
+
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_flame"]
 transparency = 1
 blend_mode = 1
 shading_mode = 0
 vertex_color_use_as_albedo = true
 albedo_color = Color(1, 1, 1, 0.4)
+albedo_texture = SubResource("GradientTexture2D_flame_lick")
 billboard_mode = 1
 
 [sub_resource type="QuadMesh" id="QuadMesh_flame"]
@@ -132,6 +169,12 @@ directional_shadow_max_distance = 160.0
 [node name="World" type="VoxelWorld" parent="." unique_id=1571118196]
 material = SubResource("ShaderMaterial_terrain")
 material_set = ExtResource("5_mats")
+water_material = ExtResource("15_water")
+
+[node name="Underwater" type="Node" parent="." node_paths=PackedStringArray("world")]
+script = ExtResource("18_underwater")
+world = NodePath("../World")
+effect = SubResource("CompositorEffect_underwater")
 
 [node name="Debris" type="Node3D" parent="." unique_id=105273410]
 script = ExtResource("2_debris")

@@ -31,3 +31,16 @@ DKV_CHEM_RULE(drying) {
 		c.v[F_wetness] = std::max(0.0f, (w - dry) * std::exp(-extra * dt));
 	});
 }
+
+// Soaking: an active cell that is water, or that has a water voxel among its 6 neighbours, is wet through, so
+// fire's WET_OUT stops it at the shore and under water. Only while another field is stirred: pinning wetness on
+// a cell otherwise at rest would keep it active forever, so once the rest settles its wetness relaxes away too.
+DKV_CHEM_RULE(soak) {
+	if (sim.water_id < 0) return;
+	sim.each_active([&](Sim::Cell &c) {
+		bool stirred = false;
+		for (int f = 0; f < FIELD_COUNT && !stirred; f++) stirred = f != F_wetness && std::fabs(c.v[f]) >= FIELDS[f]->epsilon;
+		if (!stirred) return;
+		if (sim.touches_water(c.x, c.y, c.z)) c.v[F_wetness] = 1;
+	});
+}

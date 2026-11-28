@@ -20,6 +20,7 @@ layout(set = 0, binding = 2) uniform sampler2D depth_tex;
 layout(set = 0, binding = 3) uniform sampler2D nr_tex;
 layout(set = 0, binding = 4) uniform usampler2D seeds;
 layout(set = 0, binding = 5) uniform sampler2D ramp;
+layout(rgba16f, set = 0, binding = 6) uniform restrict writeonly image2D scene_copy; // VoxelSceneColorEffect's copy
 
 layout(push_constant, std430) uniform Params {
 	vec4 outline_color;
@@ -30,6 +31,7 @@ layout(push_constant, std430) uniform Params {
 	float leaf_bump_px;
 	float proj_wz; // projection W.z
 	float proj_zz; // projection Z.z
+	int write_copy; // 1: also write the result into scene_copy
 } p;
 
 // Colour and depth come from this far inside the leaf: right at the silhouette the surface is grazing and its
@@ -151,5 +153,9 @@ void main() {
 		edge = smoothstep(p.depth_threshold, p.depth_threshold * 2.0, gap);
 	}
 
-	imageStore(dst, c, vec4(mix(col, p.outline_color.rgb, edge * p.outline_color.a), 1.0));
+	vec4 result = vec4(mix(col, p.outline_color.rgb, edge * p.outline_color.a), 1.0);
+	imageStore(dst, c, result);
+	if (p.write_copy != 0) {
+		imageStore(scene_copy, c, result);
+	}
 }

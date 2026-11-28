@@ -8,6 +8,7 @@
 #include "core/voxel_generator.h"
 #include "core/voxel_volume.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -445,6 +446,483 @@ int main() {
 		const double grown = total() - flat;
 		CHECK(grown > vol * 0.5 && grown < vol * 1.15, "fused elsewhere adds %.2f m3 of %.2f", grown, vol);
 		printf("  torn %.2f m3, %zu tris, signed mesh volume %.2f\n", vol, m.idx.size() / 3, std::fabs(signed_vol));
+	}
+
+	printf("water voxels\n");
+	{ // water is a bit on air: the terrain mesh and every density stay as they were, with it and after draining it
+		Volume v(2, 2, 2, 0.5f); // 16 m cube, 32 cells a side
+		v.water_id = 9;
+		v.edit(BOX, BUILD, {8, 1.5f, 8}, {7, 1.5f, 7}, ID, 3, 0, 1, false); // rock 3 up to y = 3
+		v.edit(BOX, ERASE, {8, 3, 8}, {3, 1.5f, 3}, ID, 0, 0, 1, false);   // a basin, floor at y = 1.5
+		auto mesh = [&]() {
+			std::vector<MeshData> out;
+			for (int z = 0; z < 2; z++)
+				for (int y = 0; y < 2; y++)
+					for (int x = 0; x < 2; x++) {
+						MeshData m;
+						v.mesh_chunk(x, y, z, 0, m);
+						out.push_back(m);
+					}
+			return out;
+		};
+		auto terrain_equal = [](const std::vector<MeshData> &a, const std::vector<MeshData> &b) {
+			for (size_t i = 0; i < a.size(); i++)
+				if (a[i].pos != b[i].pos || a[i].nrm != b[i].nrm || a[i].col != b[i].col || a[i].idx != b[i].idx || a[i].skirt_from != b[i].skirt_from) return false;
+			return true;
+		};
+		auto densities = [&](bool with_m = false) { // m too when asked: byte for byte, whatever the block layout
+			std::vector<uint8_t> d;
+			for (int z = 0; z < 32; z++)
+				for (int y = 0; y < 32; y++)
+					for (int x = 0; x < 32; x++) {
+						d.push_back(v.get(x, y, z).d);
+						if (with_m) d.push_back(v.get(x, y, z).m);
+					}
+			return d;
+		};
+		auto count_water = [&]() {
+			int n = 0;
+			for (int z = 0; z < 32; z++)
+				for (int y = 0; y < 32; y++)
+					for (int x = 0; x < 32; x++) n += v.is_water(v.get(x, y, z));
+			return n;
+		};
+		auto no_solid_with_bit = [&]() {
+			for (int z = 0; z < 32; z++)
+				for (int y = 0; y < 32; y++)
+					for (int x = 0; x < 32; x++)
+						if (v.get(x, y, z).d >= 128 && (v.get(x, y, z).m & LIQUID_BIT)) return false;
+			return true;
+		};
+		// the lowest water cell of a column, as a y
+		auto water_floor = [&](int x, int z) {
+			for (int y = 0; y < 32; y++)
+				if (v.is_water(v.get(x, y, z))) return y;
+			return -1;
+		};
+
+		const auto dry = mesh();
+		const auto dry_d = densities();
+		const auto dry_dm = densities(true);
+		CHECK(count_water() == 0, "water before any was built");
+		EditResult fill = v.edit(BOX, BUILD, {8, 3, 8}, {3, 2, 3}, ID, 9, 0, 1, false);
+		CHECK(fill.changed && count_water() > 100, "basin holds %d water voxels", count_water());
+		CHECK(fill.removed[9] == 0 && fill.removed[3] == 0, "a water build reported solid");
+		CHECK(terrain_equal(mesh(), dry), "water changed the terrain mesh");
+		CHECK(densities() == dry_d, "water build changed a density");
+		CHECK(!v.edit(BOX, BUILD, {8, 3, 8}, {3, 2, 3}, ID, 9, 0, 1, false).changed, "filling a full basin changed something");
+		CHECK(no_solid_with_bit(), "the fill put a bit on a solid voxel");
+
+		// draining: ground this hard cannot be dug at power 1, so the erase can only take the water
+		v.hardness[3] = 255;
+		const int wx = 21, wz = 21, wy = water_floor(wx, wz); // beside the shore, clear of the dig below
+		v.edit(BOX, ERASE, {8, 3, 8}, {3, 2, 3}, ID, 0, 1, 1, false);
+		v.hardness[3] = 0;
+		CHECK(count_water() == 0, "drain left %d water voxels", count_water());
+		CHECK(wy > 0, "no water above the basin at the probe column");
+		CHECK(densities(true) == dry_dm, "draining did not restore every voxel byte for byte");
+		CHECK(terrain_equal(mesh(), dry), "the drained terrain mesh differs");
+
+		v.edit(BOX, BUILD, {8, 3, 8}, {3, 2, 3}, ID, 9, 0, 1, false);
+		// a solid build inside water: no bit on rock, water hugs the new rock
+		v.edit(SPHERE, BUILD, {8, 3.5f, 8}, {1.5f, 0, 0}, ID, 4, 0, 1, false);
+		CHECK(no_solid_with_bit(), "a solid voxel kept the liquid bit");
+		CHECK(!v.is_water(v.get(16, 7, 16)), "the new rock's core is water");
+		CHECK(v.is_water(v.get(20, 7, 16)), "an air shell opened around the new rock");
+		{ // inside the build's density band, still air: the build raised d and the water stays
+			const Voxel edge = v.get(19, 8, 16);
+			CHECK(edge.d > 0 && edge.d < 128 && v.is_water(edge) && mat_of(edge) == 4, "band voxel d %d m %d", edge.d, edge.m);
+		}
+		// a dig through water leaves dry air and reports no water in `removed`
+		EditResult r = v.edit(SPHERE, ERASE, {8, 3.5f, 8}, {2, 0, 0}, ID, 0, 1, 1, false);
+		CHECK(r.changed && v.get(16, 7, 16).d < 128 && !v.is_water(v.get(16, 7, 16)), "the dig left water");
+		CHECK(r.removed[9] == 0 && r.removed[4] > 0, "the dig reported water as solid (%.2f) or missed the rock (%.2f)", r.removed[9], r.removed[4]);
+		// smoothing water into rock keeps no bit; a smooth leaves bits on air alone
+		v.edit(SPHERE, SMOOTH, {8, 3.5f, 8}, {3, 0, 0}, ID, 0, 0, 1, false);
+		CHECK(no_solid_with_bit(), "smoothing left a bit on a solid voxel");
+
+		// hardness reads the low bits: water on rock 3 drains at power 1, the rock itself stays
+		v.hardness[3] = 200;
+		const float wc[3] = {(wx + 0.5f) * 0.5f, (wy + 0.5f) * 0.5f, (wz + 0.5f) * 0.5f};
+		CHECK(wy > 0 && v.is_water(v.get(wx, wy, wz)) && mat_of(v.get(wx, wy, wz)) == 3, "probe cell is not water over rock 3");
+		const Voxel rock = v.get(wx, wy - 1, wz);
+		EditResult hard = v.edit(SPHERE, ERASE, {wc[0], wc[1], wc[2]}, {1, 0, 0}, ID, 0, 1, 1, false);
+		CHECK(hard.changed && !v.is_water(v.get(wx, wy, wz)) && v.get(wx, wy - 1, wz) == rock && rock.d >= 128, "hardness misread through the bit");
+		v.hardness[3] = 0;
+
+		// without a liquid in the set the bit means nothing
+		v.edit(BOX, BUILD, {8, 3, 8}, {3, 2, 3}, ID, 9, 0, 1, false);
+		CHECK(count_water() > 0, "refill failed");
+		v.water_id = -1;
+		CHECK(count_water() == 0, "water seen with no liquid in the set");
+	}
+
+	{ // draining beside rock whose inner material differs repaints nothing: only a dig does that
+		Volume v(2, 2, 2, 0.5f);
+		v.water_id = 9;
+		v.inner[3] = 5;
+		v.edit(BOX, BUILD, {8, 1.5f, 8}, {7, 1.5f, 7}, ID, 3, 0, 1, false); // rock 3 up to y = 3
+		v.edit(BOX, BUILD, {8, 4, 8}, {3, 1, 3}, ID, 9, 0, 1, false); // water from y = 3 to 5
+		auto mats = [&]() {
+			std::vector<uint8_t> m;
+			for (int z = 0; z < 32; z++)
+				for (int y = 0; y < 32; y++)
+					for (int x = 0; x < 32; x++) m.push_back(mat_of(v.get(x, y, z)));
+			return m;
+		};
+		const auto before = mats();
+		EditResult e = v.edit(SPHERE, ERASE, {8, 4, 8}, {0.75f, 0, 0}, ID, 0, 1, 1, false); // covers water; only its 2-cell reach touches rock
+		CHECK(e.changed && mats() == before, "a drain repainted terrain");
+	}
+
+	printf("water from a generator\n");
+	{ // a generator writes water into air: it survives the uniform-block compaction
+		struct G : Generator {
+			void generate_block(const int o[3], float, Voxel out[512]) const override {
+				for (int i = 0; i < 512; i++) out[i] = o[1] + (i >> 3 & 7) < 4 ? Voxel{0, (uint8_t)(LIQUID_BIT | 3)} : Voxel{0, 0};
+			}
+		} g;
+		Volume v(1, 1, 1, 0.5f);
+		v.water_id = 9;
+		v.fill_chunk(0, 0, 0, &g);
+		// the waterline (y = 4) cuts through the first block of voxels: water below it, dry air above it
+		CHECK(v.is_water(v.get(3, 2, 3)) && v.is_water(v.get(12, 3, 12)) && mat_of(v.get(3, 2, 3)) == 3, "generated water was dropped");
+		CHECK(!v.is_water(v.get(3, 4, 3)) && !v.is_water(v.get(12, 7, 12)) && !v.is_water(v.get(3, 9, 3)), "water spread above the generator's waterline");
+	}
+
+	printf("water surface\n");
+	{ // surface nets over solid-or-water: only the faces whose filled side is water are drawn
+		struct Wet {
+			std::vector<std::array<Vec3, 3>> tri; // world space, clockwise front
+			long tris = 0, bad_normals = 0;
+			float top_y_min = 1e9f, top_y_max = -1e9f, top_ny_min = 1; // over every vertex of the upward-facing triangles
+			long tris_below(float y) const {
+				long n = 0;
+				for (auto &t : tri) n += std::max({t[0].y, t[1].y, t[2].y}) < y;
+				return n;
+			}
+			std::vector<std::pair<Vec3, Vec3>> open_edges() const { // directed edges with no reverse twin
+				typedef std::tuple<float, float, float> P; // exact: seams must be bit-identical
+				std::map<std::pair<P, P>, int> e;
+				for (auto &t : tri)
+					for (int c = 0; c < 3; c++) e[{P(t[c].x, t[c].y, t[c].z), P(t[(c + 1) % 3].x, t[(c + 1) % 3].y, t[(c + 1) % 3].z)}]++;
+				std::vector<std::pair<Vec3, Vec3>> out;
+				for (auto &k : e)
+					if (!e.count({k.first.second, k.first.first})) {
+						auto [ax, ay, az] = k.first.first;
+						auto [bx, by, bz] = k.first.second;
+						out.push_back({Vec3(ax, ay, az), Vec3(bx, by, bz)});
+					}
+				return out;
+			}
+		};
+		auto add_water = [](Wet &w, const MeshData &m, Vec3 origin) {
+			for (size_t i = 0; i < m.widx.size(); i += 3) {
+				std::array<Vec3, 3> p;
+				Vec3 n, vn[3];
+				for (int c = 0; c < 3; c++) {
+					int id = m.widx[i + c];
+					p[c] = Vec3(m.wpos[id * 3], m.wpos[id * 3 + 1], m.wpos[id * 3 + 2]) + origin;
+					vn[c] = Vec3(m.wnrm[id * 3], m.wnrm[id * 3 + 1], m.wnrm[id * 3 + 2]);
+					n = n + vn[c];
+				}
+				Vec3 fn = (p[2] - p[0]).cross(p[1] - p[0]); // clockwise front
+				if (fn.len() < 1e-9f) continue;
+				if (fn.norm().dot(n.norm()) < 0) w.bad_normals++;
+				if (fn.norm().y > 0.5f) // the top sheet, its rim and shore ring included
+					for (int c = 0; c < 3; c++) {
+						w.top_y_min = std::min(w.top_y_min, p[c].y);
+						w.top_y_max = std::max(w.top_y_max, p[c].y);
+						w.top_ny_min = std::min(w.top_ny_min, vn[c].y);
+					}
+				w.tri.push_back(p);
+				w.tris++;
+			}
+		};
+		auto mesh_all_water = [&](const Volume &v) { // every chunk's water, gathered in world space
+			Wet w;
+			MeshData m;
+			for (int z = v.bmin[2]; z < v.bmax[2]; z++)
+				for (int y = v.bmin[1]; y < v.bmax[1]; y++)
+					for (int x = v.bmin[0]; x < v.bmax[0]; x++)
+						if (v.mesh_chunk(x, y, z, 0, m)) add_water(w, m, v.chunk_origin(x, y, z));
+			return w;
+		};
+		auto terrain = [](const Volume &v) { // every chunk's terrain arrays, for a byte-for-byte comparison
+			std::vector<std::vector<uint8_t>> t;
+			MeshData m;
+			for (int z = v.bmin[2]; z < v.bmax[2]; z++)
+				for (int y = v.bmin[1]; y < v.bmax[1]; y++)
+					for (int x = v.bmin[0]; x < v.bmax[0]; x++) {
+						v.mesh_chunk(x, y, z, 0, m);
+						std::vector<uint8_t> b((const uint8_t *)m.pos.data(), (const uint8_t *)(m.pos.data() + m.pos.size()));
+						b.insert(b.end(), (const uint8_t *)m.nrm.data(), (const uint8_t *)(m.nrm.data() + m.nrm.size()));
+						b.insert(b.end(), m.col.begin(), m.col.end());
+						b.insert(b.end(), (const uint8_t *)m.idx.data(), (const uint8_t *)(m.idx.data() + m.idx.size()));
+						t.push_back(b);
+					}
+			return t;
+		};
+		auto floor = [](Volume &v) { // stone (1) up to y = 4 m, wall to wall
+			v.water_id = 9;
+			const float hx = v.bmax[0] * CHUNK * v.cell * 0.5f, hz = v.bmax[2] * CHUNK * v.cell * 0.5f;
+			v.edit(BOX, BUILD, {hx, 2, hz}, {hx, 2, hz}, ID, 1, 0, 1, false);
+		};
+
+		Volume v(3, 2, 3, 0.5f); // 24 x 16 x 24 m
+		floor(v);
+		const auto dry = terrain(v);
+		const long floor_only_tris = mesh_all(v, lod0).tris;
+		// a water box sitting on the floor, straddling the x chunk border at 8 m
+		v.edit(BOX, BUILD, {8, 5.25f, 12}, {3, 1.25f, 3}, ID, 9, 0, 1, false); // voxels y 9..12 (4.5..6.0 m)
+		Wet all = mesh_all_water(v);
+		long top_cracks = 0;
+		for (auto &e : all.open_edges()) top_cracks += e.first.y > 5 && e.second.y > 5;
+		printf("  box: %ld water tris, top %.4f..%.4f m, %ld below 4.3 m, %ld open edges above 5 m\n", all.tris, all.top_y_min, all.top_y_max, all.tris_below(4.3f), top_cracks);
+		CHECK(all.tris > 0, "no water surface");
+		CHECK(all.top_y_min == all.top_y_max && std::fabs(all.top_y_min - 6.25f) < 1e-6f, "top not flat at 6.25 m: %f..%f", all.top_y_min, all.top_y_max); // half a cell above the top water voxel
+		CHECK(all.tris_below(4.3f) == 0, "a water face against the floor: %ld", all.tris_below(4.3f));
+		CHECK(top_cracks == 0, "a crack in the top sheet across the chunk border: %ld open edges", top_cracks);
+		CHECK(all.bad_normals == 0, "%ld water normals point into the water", all.bad_normals);
+		CHECK(mesh_all(v, lod0).tris == floor_only_tris && terrain(v) == dry, "the terrain mesh changed");
+		v.water_id = -1;
+		CHECK(mesh_all_water(v).tris == 0, "water meshed with no liquid in the set");
+		CHECK(terrain(v) == dry, "the terrain mesh changed with no liquid in the set");
+
+		// The upward-facing triangles at the water height y (the top sheet), and how many of them cover (x, z).
+		auto covers = [](const Wet &w, float y, float x, float z) {
+			int n = 0;
+			for (auto &t : w.tri) {
+				if (t[0].y != y || t[1].y != y || t[2].y != y) continue;
+				auto s = [&](Vec3 a, Vec3 b) { return (b.x - a.x) * (z - a.z) - (b.z - a.z) * (x - a.x); };
+				const float d0 = s(t[0], t[1]), d1 = s(t[1], t[2]), d2 = s(t[2], t[0]);
+				n += (d0 > 0 && d1 > 0 && d2 > 0) || (d0 < 0 && d1 < 0 && d2 < 0);
+			}
+			return n;
+		};
+		// shore: water filling a basin meets its wall with no gap and no dry strip, steep (R 4) or gentle (R 40,
+		// slope ~0.2 at the waterline). The steep one crosses the chunk borders at 16 m; the gentle one's shore
+		// runs along the borders at x = 16 and 32 m, its water ending 2.5 m (5 samples) past the first, so the
+		// sheet a chunk lays there depends on water only its neighbour holds. Centres are multiples of 0.25 m:
+		// the same basin built 4 m (half a chunk) further along has the same voxels, shifted.
+		auto basin = [&](Volume &b, Vec3 c, float R, Vec3 wc, float wh) {
+			floor(b);
+			b.edit(SPHERE, ERASE, c, {R, 0, 0}, ID, 0, 0, 1, false); // a bowl in the floor
+			const auto bowl = terrain(b);
+			b.edit(BOX, BUILD, wc, {wh, 1.5f, wh}, ID, 9, 0, 1, false); // water up to voxel 5 (top 2.75 m)
+			CHECK(terrain(b) == bowl, "water on the bowl's density band changed the terrain mesh");
+		};
+		auto canonical = [](const Wet &w, Vec3 shift) { // every triangle, moved, starting at its least corner
+			std::vector<std::array<float, 9>> out;
+			for (auto &t : w.tri) {
+				std::array<std::array<float, 3>, 3> q;
+				for (int c = 0; c < 3; c++) q[c] = {t[c].x + shift.x, t[c].y + shift.y, t[c].z + shift.z};
+				const int m = (int)(std::min_element(q.begin(), q.end()) - q.begin());
+				std::array<float, 9> k;
+				for (int c = 0; c < 3; c++)
+					for (int a = 0; a < 3; a++) k[c * 3 + a] = q[(m + c) % 3][a];
+				out.push_back(k);
+			}
+			std::sort(out.begin(), out.end());
+			return out;
+		};
+		for (auto [c, R, wc, wh] : {std::make_tuple(Vec3(18, 5, 18), 4.0f, Vec3(18, 1.5f, 18), 5.0f), std::make_tuple(Vec3(24.75f, 42, 12), 40.0f, Vec3(24.75f, 1.5f, 12), 11.0f)}) {
+			Volume b(5, 2, 3, 0.5f), moved(5, 2, 3, 0.5f); // 40 x 16 x 24 m
+			basin(b, c, R, wc, wh);
+			basin(moved, c + Vec3(4, 0, 0), R, wc + Vec3(4, 0, 0), wh);
+			Wet w = mesh_all_water(b);
+			float gap = 0; // how far a sheet edge stops short of the wall, in the bowl's air
+			long boundary = 0, dry = 0; // dry: a sheet edge more than 5 cm above the terrain below it
+			for (auto &e : w.open_edges())
+				for (Vec3 p : {e.first, e.second}) {
+					gap = std::max(gap, R - (p - c).len());
+					dry += b.density(p - Vec3(0, 0.05f, 0)) < 127.5f;
+					boundary++;
+				}
+			// the sheet covers every point where the water at the waterline shows, once, and nothing twice: a seam
+			// whose two chunks lay different sheets leaves a hole or an overlap
+			long holes = 0, twice = 0, pts = 0;
+			const float r = std::sqrt(R * R - (c.y - 2.75f) * (c.y - 2.75f)) + 1, step = r / 90;
+			for (float x = c.x - r; x < c.x + r; x += step)
+				for (float z = c.z - r; z < c.z + r; z += step * 1.13f) {
+					const int n = covers(w, 2.75f, x, z);
+					holes += n == 0 && b.density(Vec3(x, 2.74f, z)) < 127.5f;
+					twice += n > 1;
+					pts++;
+				}
+			printf("  basin R %.0f: %ld water tris, %ld shore edge ends, %ld over dry ground, shore gap %.4f m, top %.4f..%.4f m, top n.y >= %.4f; of %ld points %ld open water uncovered, %ld covered twice\n", R, w.tris, boundary, dry, gap, w.top_y_min, w.top_y_max, w.top_ny_min, pts, holes, twice);
+			CHECK(holes == 0 && twice == 0, "the top sheet leaves %ld points of open water uncovered and covers %ld twice", holes, twice);
+			CHECK(canonical(w, Vec3(4, 0, 0)) == canonical(mesh_all_water(moved), Vec3()), "the water mesh changes when the basin moves half a chunk: a seam");
+			CHECK(w.tris > 0 && boundary > 0, "no water in the basin (%ld tris)", w.tris);
+			CHECK(gap < 0.05f, "water surface stops short of the shore by %f m", gap);
+			CHECK(dry == 0, "%ld of %ld sheet edge ends hang over dry ground (a dry strip at the shore)", dry, boundary);
+			CHECK(w.bad_normals == 0, "%ld basin water normals point into the water", w.bad_normals);
+			CHECK(w.top_y_min == w.top_y_max && w.top_y_min == 2.75f, "the basin's top sheet is not flat at 2.75 m to the shore: %f..%f", w.top_y_min, w.top_y_max);
+			CHECK(w.top_ny_min > 0.999f, "a shore normal leans off vertical: n.y %f", w.top_ny_min);
+		}
+
+		{ // terrain just under the waterline (a solid sample row under water at 2.75 m): the sheet runs over it
+			// once, unfolded. A sphere rock with its top at 2.7 m, a wall with its top at 2.6 m.
+			const float WALL_Z = 12;
+			for (int rock = 1; rock >= 0; rock--) {
+				Volume b(3, 2, 3, 0.5f);
+				b.water_id = 9;
+				b.edit(BOX, BUILD, {12, 1, 12}, {12, 1, 12}, ID, 1, 0, 1, false); // floor to 2 m
+				if (rock) b.edit(SPHERE, BUILD, {12, 1.9f, 12}, {0.8f, 0, 0}, ID, 1, 0, 1, false);
+				else b.edit(BOX, BUILD, {12, 2.3f, WALL_Z}, {0.25f, 0.3f, 6}, ID, 1, 0, 1, false);
+				b.edit(BOX, BUILD, {12, 2.5f, 12}, {10, 0.5f, 10}, ID, 9, 0, 1, false); // one row of water, top 2.75 m
+				Wet w = mesh_all_water(b);
+				long down = 0, twice = 0, pts = 0;
+				for (auto &t : w.tri)
+					down += t[0].y == 2.75f && t[1].y == 2.75f && t[2].y == 2.75f && (t[2] - t[0]).cross(t[1] - t[0]).y < 0;
+				const float x0 = rock ? 10.5f : 11, x1 = rock ? 13.5f : 13, z0 = rock ? 10.5f : 5, z1 = rock ? 13.5f : 19;
+				for (float x = x0; x < x1; x += 0.031f)
+					for (float z = z0; z < z1; z += 0.037f) twice += covers(w, 2.75f, x, z) > 1, pts++;
+				const int over = covers(w, 2.75f, 12.01f, 12.02f);
+				printf("  %s: %ld water tris, %ld facing down at the top, %ld of %ld points covered twice, %d over its top\n", rock ? "rock top 2.7 m" : "wall top 2.6 m", w.tris, down, twice, pts, over);
+				CHECK(down == 0 && w.bad_normals == 0, "%ld top triangles face down, %ld normals flipped", down, w.bad_normals);
+				CHECK(twice == 0, "%ld of %ld points under the sheet are covered twice", twice, pts);
+				CHECK(over == 1, "the sheet covers the column above the submerged terrain %d times", over);
+			}
+		}
+
+		{ // the sheet stops at a barrier above the waterline and never shows over the dry ground behind it: a rim
+			// whose top (2.9 m) is above the water (2.75 m), and a thin wall at 45 degrees (one sample thick on the
+			// grid's diagonal), each with dry ground behind that sits under the waterline. Measured more than 3 m
+			// from the barrier's ends: around an end the ground under the waterline touches the pond, and the sheet
+			// may run over it there within its reach.
+			const float R45[9] = {0.7071f, 0, -0.7071f, 0, 1, 0, 0.7071f, 0, 0.7071f};
+			auto shown = [&](const Volume &b, float x0, float x1, float z0, float z1, const std::function<bool(float, float)> &in) {
+				Wet w = mesh_all_water(b); // points of dry ground (solid at 2.5 m, air at 2.76 m) under the sheet
+				long n = 0;
+				for (float x = x0; x < x1; x += 0.05f)
+					for (float z = z0; z < z1; z += 0.053f)
+						n += in(x, z) && b.density(Vec3(x, 2.76f, z)) < 127.5f && b.density(Vec3(x, 2.5f, z)) >= 127.5f && covers(w, 2.75f, x, z) > 0;
+				return n;
+			};
+			Volume r(3, 2, 3, 0.5f); // pond x 1..10 m | rim 10..11 m, top 2.9 m | dry hollow 11..14 m, floor 2.6 m | high ground
+			r.water_id = 9;
+			r.edit(BOX, BUILD, {12, 1, 12}, {12, 1, 12}, ID, 1, 0, 1, false);
+			r.edit(BOX, BUILD, {10.5f, 1.45f, 12}, {0.5f, 1.45f, 10}, ID, 1, 0, 1, false);
+			r.edit(BOX, BUILD, {12.5f, 1.3f, 12}, {1.5f, 1.3f, 10}, ID, 1, 0, 1, false);
+			r.edit(BOX, BUILD, {18, 1.75f, 12}, {4, 1.75f, 10}, ID, 1, 0, 1, false);
+			r.edit(BOX, BUILD, {5.5f, 1.5f, 12}, {4.5f, 1.5f, 10}, ID, 9, 0, 1, false);
+			const long rim = shown(r, 11.05f, 14, 5, 19, [](float, float) { return true; }); // the rim runs z 2..22 m
+			auto diagonal = [&](Volume &b, bool wall) { // pond | wall on x + z = 24 m up to 4 m | field top 2.65 m beyond it
+				b.water_id = 9;
+				b.edit(BOX, BUILD, {12, 1, 12}, {12, 1, 12}, ID, 1, 0, 1, false);
+				b.edit(BOX, BUILD, {12 + 5.6569f, 1.325f, 12 + 5.6569f}, {8, 1.325f, 14}, R45, 1, 0, 1, false);
+				if (wall) b.edit(BOX, BUILD, {12, 2, 12}, {0.15f, 2, 14}, R45, 1, 0, 1, false); // 0.3 m: its density band stops short of the field
+				b.edit(BOX, BUILD, {12, 1.5f, 12}, {11, 1.5f, 11}, ID, 9, 0, 1, false);
+			};
+			auto behind = [](float x, float z) { // 1..5 m behind the wall, and within 10 m of its middle (it runs 14 m each way)
+				return x + z - 24 > 1.4142f && x + z - 24 < 5 * 1.4142f && std::fabs(x - z) < 10 * 1.4142f && x > 3 && x < 21 && z > 3 && z < 21;
+			};
+			Volume open(3, 2, 3, 0.5f), walled(3, 2, 3, 0.5f);
+			diagonal(open, false);
+			diagonal(walled, true);
+			const long field = shown(open, 3, 21, 3, 21, behind), wall = shown(walled, 3, 21, 3, 21, behind);
+			printf("  barriers: sheet over the dry hollow behind a 2.9 m rim at %ld points; over the field with no wall %ld, behind a diagonal wall %ld\n", rim, field, wall);
+			CHECK(rim == 0, "the sheet crosses a rim above the waterline: shown over dry ground at %ld points", rim);
+			CHECK(field > 0, "with no wall the sheet should run over the submerged field");
+			CHECK(wall == 0, "the sheet crosses a diagonal wall: shown over dry ground at %ld points", wall);
+		}
+
+		{ // a chunk holding only water and air, in uniform blocks (no terrain): water fills the lower block layer
+			struct G : Generator {
+				void generate_block(const int o[3], float, Voxel out[512]) const override {
+					for (int i = 0; i < 512; i++) out[i] = o[1] < 8 ? Voxel{0, (uint8_t)(LIQUID_BIT | 3)} : Voxel{0, 0};
+				}
+			} g;
+			Volume u(1, 1, 1, 0.5f);
+			u.water_id = 9;
+			u.fill_chunk(0, 0, 0, &g);
+			MeshData out;
+			CHECK(u.mesh_chunk(0, 0, 0, 0, out) && !out.widx.empty() && out.idx.empty(), "water-only chunk skipped");
+			// at the bounded world's edge the water shows a side face: voxel 0 is outside the world, so it is air
+			Wet w;
+			add_water(w, out, u.chunk_origin(0, 0, 0));
+			bool edge_case_has_side_face = false, outside = false;
+			for (auto &t : w.tri) {
+				Vec3 fn = (t[2] - t[0]).cross(t[1] - t[0]).norm();
+				edge_case_has_side_face |= fn.x < -0.999f && t[0].x == 0.25f && t[1].x == 0.25f && t[2].x == 0.25f;
+				for (auto &p : t) outside |= p.x < 0 || p.y < 0 || p.z < 0;
+			}
+			CHECK(edge_case_has_side_face && !outside, "water at the world edge has a hole");
+			CHECK(w.top_y_min == w.top_y_max && w.top_y_min == 3.75f, "uniform water top %f..%f, want 3.75 m", w.top_y_min, w.top_y_max);
+		}
+	}
+
+	printf("water edit remesh range\n");
+	{ // an edit reports the chunks to remesh (cmin..cmax); the water mesher reads MESH_PAD samples past a chunk's
+		// borders, further than the terrain, so fills, drains, digs, freezes and melts 6 samples either side of a
+		// chunk border must remesh every chunk whose terrain or water changed. Remeshing only the reported range must
+		// match a full remesh, byte for byte.
+		auto same = [](const MeshData &a, const MeshData &b) {
+			return a.pos == b.pos && a.nrm == b.nrm && a.col == b.col && a.idx == b.idx && a.skirt_from == b.skirt_from && a.wpos == b.wpos && a.wnrm == b.wnrm && a.widx == b.widx;
+		};
+		auto t0 = std::chrono::steady_clock::now();
+		int edits = 0, stale = 0;
+		for (int trial : {0, 2, 5, 7}) { // the bowl's offset from the border (trial % 4), the axis edited along (x below 4)
+			Volume v(2, 2, 2, 1.0f);
+			v.water_id = 9;
+			v.edit(BOX, BUILD, {16, 6, 16}, {16, 6, 16}, ID, 3, 0, 1, false); // slab, top y 12
+			const float cx = 16 + trial % 4 * 2 - 3, cz = 16 - trial % 4 * 2 + 3; // a shallow bowl near the borders
+			v.edit(SPHERE, ERASE, {cx, 40, cz}, {30, 30, 30}, ID, 0, 255, 1, false);
+			v.edit(BOX, BUILD, {16, 9.5f, 16}, {16, 1.5f, 16}, ID, 9, 0, 1, false); // water up to y 11
+			std::map<std::tuple<int, int, int>, MeshData> cur, full;
+			auto remesh = [&](std::map<std::tuple<int, int, int>, MeshData> &m, const int lo[3], const int hi[3]) {
+				for (int z = lo[2]; z <= hi[2]; z++)
+					for (int y = lo[1]; y <= hi[1]; y++)
+						for (int x = lo[0]; x <= hi[0]; x++) v.mesh_chunk(x, y, z, 0, m[{x, y, z}]);
+			};
+			const int all_lo[3] = {0, 0, 0}, all_hi[3] = {1, 1, 1};
+			remesh(cur, all_lo, all_hi);
+			for (int off = -6; off <= 6; off++)
+				for (int mode = 0; mode < 5; mode++) {
+					const Vec3 c = trial < 4 ? Vec3(16.0f + off, 10.6f, cz) : Vec3(cx, 10.6f, 16.0f + off);
+					const int ix = (int)std::lround(c.x), iz = (int)std::lround(c.z);
+					EditResult r;
+					if (mode == 0) r = v.edit(SPHERE, BUILD, c + Vec3(0, 1, 0), {1.2f, 1.2f, 1.2f}, ID, 9, 0, 1, false); // fill
+					else if (mode == 1) r = v.edit(SPHERE, ERASE, c, {1.2f, 1.2f, 1.2f}, ID, 0, 0, 1, false); // drain
+					else if (mode == 2) r = v.edit(SPHERE, ERASE, c - Vec3(0, 2, 0), {1.2f, 1.2f, 1.2f}, ID, 0, 255, 1, false); // dig under the water
+					else { // chemistry: freeze the top water voxel of the column, or melt the rock under it
+						int y = 12;
+						while (y > 0 && !v.is_water(v.get(ix, y, iz)) && v.get(ix, y, iz).d < 128) y--;
+						const Voxel s = v.get(ix, y, iz);
+						if (mode == 3 && v.is_water(s)) r = v.apply_cells({{ix, y, iz, 9, 3}});
+						if (mode == 4 && s.d >= 128) r = v.apply_cells({{ix, y, iz, (uint8_t)mat_of(s), 9}});
+					}
+					if (!r.changed) continue;
+					edits++;
+					remesh(cur, r.cmin, r.cmax);
+					remesh(full, all_lo, all_hi);
+					int bad = 0;
+					for (auto &[k, m] : full) bad += !same(m, cur[k]);
+					if (bad && stale < 5) printf("  trial %d off %d mode %d: %d chunk(s) stale, range x %d..%d z %d..%d\n", trial, off, mode, bad, r.cmin[0], r.cmax[0], r.cmin[2], r.cmax[2]);
+					stale += bad > 0;
+					cur = full;
+				}
+		}
+		printf("  %d edits beside chunk borders, %d left a stale mesh (%.0f ms)\n", edits, stale, ms_since(t0));
+		CHECK(edits > 200, "only %d edits changed anything", edits);
+		CHECK(stale == 0, "%d of %d edits left a chunk outside their remesh range stale", stale, edits);
+	}
+
+	printf("water queries\n");
+	{
+		auto near = [](float a, float b, float e) { return std::fabs(a - b) < e; };
+		Volume v(3, 2, 3, 0.5f);
+		v.water_id = 9;
+		v.edit(BOX, BUILD, {12, 2, 12}, {12, 2, 12}, ID, 1, 0, 1, false); // stone floor to y = 4 m
+		v.edit(BOX, BUILD, {8, 5.25f, 12}, {3, 1.25f, 3}, ID, 9, 0, 1, false);
+		RayHit dry = v.raycast({8, 10, 12}, {0, -1, 0}, 20);
+		CHECK(dry.hit && near(dry.pos.y, 4.0f, 0.05f), "default ray stopped at water: %f", dry.pos.y);
+		RayHit wet = v.raycast({8, 10, 12}, {0, -1, 0}, 20, true);
+		CHECK(wet.hit && near(wet.pos.y, 6.25f, 0.3f) && wet.material == 9 && wet.normal.y > 0.99f, "hit_liquid ray: %f", wet.pos.y);
+		CHECK(v.in_liquid({8, 5, 12}) && !v.in_liquid({8, 7, 12}), "in_liquid");
+		CHECK(near(v.liquid_level({8, 4.6f, 12}), 6.25f, 1e-4f), "liquid_level %f", v.liquid_level({8, 4.6f, 12}));
+		CHECK(std::isnan(v.liquid_level({8, 7, 12})), "liquid_level above water is not NaN");
 	}
 
 	printf("chemistry registry\n");
@@ -1262,6 +1740,216 @@ int main() {
 			}
 			printf("  freeze: centre material %d\n", v.get(16, 16, 16).m);
 			CHECK(v.get(16, 16, 16).m == 5, "frozen water did not become material 5: m %d", v.get(16, 16, 16).m);
+		}
+	}
+
+	printf("chemistry water\n");
+	{
+		// 1 = ice, 2 = grass (burns to soil), 3 = soil, 4 = wood (burns away), 9 = water. Water and Ice as the demo's.
+		const int ICE = 1, GRASS = 2, SOIL = 3, WOOD = 4, WATER = 9;
+		auto props = [&](chem::Sim &s) {
+			s.water_id = WATER;
+			s.props[ICE].thermal_conductivity = 1;
+			s.props[ICE].rest_temperature = -10;
+			s.props[ICE].melt_temperature = 0;
+			s.props[ICE].melted_material = WATER;
+			s.props[WATER].thermal_conductivity = 1;
+			s.props[WATER].freeze_temperature = -1;
+			s.props[WATER].frozen_material = ICE;
+			s.props[GRASS].ignition_temperature = 200;
+			s.props[GRASS].burn_duration = 1.5f;
+			s.props[GRASS].burn_temperature = 500;
+			s.props[GRASS].fire_spread = 0.9f;
+			s.props[GRASS].burnt_material = SOIL;
+			s.props[WOOD].ignition_temperature = 250;
+			s.props[WOOD].burn_duration = 3;
+			s.props[WOOD].burn_temperature = 700;
+			s.props[WOOD].fire_spread = 1;
+			s.props[WOOD].thermal_conductivity = 0.5f;
+			s.props[WOOD].burnt_material = chem::REMOVE;
+		};
+		auto element = [](Vec3 c, float r, float life) {
+			chem::Element e{};
+			e.shape = SPHERE;
+			e.center = c;
+			e.half = {r, r, r};
+			for (int i = 0; i < 9; i++) e.basis[i] = i % 4 == 0 ? 1.0f : 0.0f;
+			e.rate = 4;
+			e.life = life;
+			return e;
+		};
+		auto frost = [&]() {
+			chem::Element e = element({8, 3.5f, 8}, 1.5f, 2.0f);
+			e.mask = 1ull << chem::F_temperature;
+			e.target[chem::F_temperature] = -30;
+			return e;
+		};
+		auto pond = [&](Volume &v) { // soil to y = 3 m, a basin x, z 5..11 m filled with water from y = 1.5 m
+			v.water_id = WATER;
+			v.edit(BOX, BUILD, {8, 1.5f, 8}, {7, 1.5f, 7}, ID, SOIL, 0, 1, false);
+			v.edit(BOX, ERASE, {8, 3, 8}, {3, 1.5f, 3}, ID, 0, 0, 1, false);
+			v.edit(BOX, BUILD, {8, 2.15f, 8}, {3.2f, 0.85f, 3.2f}, ID, WATER, 0, 1, false); // fills the air only
+		};
+		std::vector<chem::Zone> z{{{8, 8, 8}, 40}};
+		std::vector<chem::CellChange> out;
+
+		{ // a cell's chemistry material: water_id for water, the low bits for anything else (the snapshot's rest index)
+			chem::Sim s(0.5f);
+			const Voxel water{0, (uint8_t)(LIQUID_BIT | ICE)}, air{0, SOIL}, solid{255, SOIL};
+			CHECK(s.material_of(water) == ICE && s.material_of(air) == SOIL, "no water id: water %d air %d", s.material_of(water), s.material_of(air));
+			s.water_id = WATER;
+			CHECK(s.material_of(water) == WATER, "water cell material %d", s.material_of(water));
+			CHECK(s.material_of(air) == SOIL && s.material_of(solid) == SOIL, "dry air %d, solid %d", s.material_of(air), s.material_of(solid));
+		}
+
+		{ // frost over a pond: water cells cool and freeze to Ice (voxel filled)
+			Volume v(2, 2, 2, 0.5f);
+			pond(v);
+			const int c[3] = {16, 5, 16}; // the top water cell under the frost
+			CHECK(v.is_water(v.get(c[0], c[1], c[2])), "setup: no water at the pond top");
+			chem::Sim s(0.5f);
+			props(s);
+			s.add_element(frost());
+			for (int i = 0; i < 10; i++) {
+				s.tick(v, z, 0.1f, out);
+				v.apply_cells(out);
+				out.clear();
+			}
+			const Voxel g = v.get(c[0], c[1], c[2]);
+			printf("  frozen pond: d %d m %d\n", g.d, g.m);
+			CHECK(g.d == 255 && g.m == ICE, "pond did not freeze: d %d m %d", g.d, g.m);
+		}
+
+		{ // stale transition: a freeze queued for a voxel a dig drained is dropped (voxel stays air)
+			Volume v(2, 2, 2, 0.5f);
+			pond(v);
+			chem::Sim s(0.5f);
+			props(s);
+			s.add_element(frost());
+			for (int i = 0; i < 10 && out.empty(); i++) s.tick(v, z, 0.1f, out);
+			bool queued = false;
+			for (const chem::CellChange &ch : out) queued |= ch.x == 16 && ch.y == 5 && ch.z == 16 && ch.to == ICE;
+			CHECK(queued, "no freeze queued for the pond top");
+			v.edit(SPHERE, ERASE, {8, 2.5f, 8}, {0.3f, 0, 0}, ID, 0, 0, 1, false); // drains that one voxel (voxels sit at x * cell)
+			v.apply_cells(out);
+			out.clear();
+			const Voxel g = v.get(16, 5, 16);
+			CHECK(g.d < 128 && !v.is_water(g), "a drained cell froze anyway: d %d m %d", g.d, g.m);
+			// REMOVE on a water cell drains it: the bit goes, the voxel's bytes are otherwise untouched.
+			const Voxel w = v.get(14, 4, 14);
+			CHECK(v.is_water(w), "setup: no water at (14, 4, 14)");
+			v.apply_cells({{14, 4, 14, (uint8_t)WATER, chem::REMOVE}});
+			const Voxel r = v.get(14, 4, 14);
+			CHECK(r.d == w.d && r.m == mat_of(w), "REMOVE on water: d %d m %d, was d %d m %d", r.d, r.m, w.d, w.m);
+		}
+
+		{ // ice under heat melts into water standing where it was (voxel emptied, bit set, low bits = ice)
+			Volume v(2, 2, 2, 0.5f);
+			v.water_id = WATER;
+			v.edit(BOX, BUILD, {8, 8, 8}, {1, 1, 1}, ID, ICE, 0, 1, false); // ice in air
+			chem::Sim s(0.5f);
+			props(s);
+			chem::Element heat = element({8.25f, 8.25f, 8.25f}, 1.5f, 2.0f);
+			heat.mask = 1ull << chem::F_temperature;
+			heat.target[chem::F_temperature] = 50;
+			s.add_element(heat);
+			for (int i = 0; i < 10; i++) {
+				s.tick(v, z, 0.1f, out);
+				v.apply_cells(out);
+				out.clear();
+			}
+			const Voxel g = v.get(16, 16, 16);
+			printf("  melted ice: d %d m 0x%02x\n", g.d, g.m);
+			CHECK(v.is_water(g) && mat_of(g) == ICE, "ice did not melt into water: d %d m 0x%02x", g.d, g.m);
+			CHECK(g.d == 0, "melted ice kept density %d", g.d);
+		}
+
+		{ // a pond at rest frees its storage: after 200 ticks with no element, s.chunk_count() == 0
+			Volume v(2, 2, 2, 0.5f);
+			pond(v);
+			chem::Sim s(0.5f);
+			props(s);
+			for (int i = 0; i < 200; i++) s.tick(v, z, 0.1f, out);
+			CHECK(s.chunk_count() == 0, "a pond at rest keeps %zu chunks", s.chunk_count());
+			CHECK(out.empty(), "a pond at rest transitioned");
+			out.clear();
+		}
+
+		{ // a burning wood body overlapping water cells goes out within 10 ticks (b->v[F_burn] == 0)
+			Volume v(2, 2, 2, 0.5f);
+			pond(v);
+			chem::Sim s(0.5f);
+			props(s);
+			float init[chem::FIELD_COUNT] = {};
+			init[chem::F_burn] = 2;
+			init[chem::F_fire_strength] = 1;
+			init[chem::F_temperature] = 700;
+			const int id = s.add_body(WOOD, {8, 2.25f, 8}, 0.6f, init); // inside the pond
+			int out_at = -1;
+			for (int i = 0; i < 10 && out_at < 0; i++) {
+				s.tick(v, z, 0.1f, out);
+				v.apply_cells(out);
+				out.clear();
+				const chem::Sim::Body *b = s.body(id);
+				if (b && b->v[chem::F_burn] == 0) out_at = i;
+			}
+			printf("  body in water: out at tick %d\n", out_at);
+			CHECK(out_at >= 0, "a burning body in water kept burning for 10 ticks");
+			CHECK(s.take_burned_out().empty(), "the body in water burned out instead of going out");
+		}
+
+		{ // a grass plane burning toward a pond: no grass cell within 1 cell of the water burns; the fire stops at
+			// the shore. The grass fire group's setup (1 m cells, 0.25 s ticks), with a pond cut 3.5 m from the fire.
+			const float cell = 1.0f;
+			Volume v(4, 2, 4, cell); // 64 x 32 x 64 cells
+			v.water_id = WATER;
+			v.edit(BOX, BUILD, {32, 7.5f, 32}, {30, 1.1f, 30}, ID, SOIL, 0, 1, false);
+			v.edit(BOX, BUILD, {32, 9.5f, 32}, {30, 1.1f, 30}, ID, GRASS, 0, 1, false);
+			v.edit(BOX, ERASE, {49, 11, 32}, {13, 2, 30}, ID, 0, 0, 1, false); // basin x 36..62, floor y = 9
+			v.edit(BOX, BUILD, {49, 9.6f, 32}, {13.5f, 1.1f, 30}, ID, WATER, 0, 1, false); // fills the basin's air only
+			std::vector<std::array<int, 3>> grass, shore;
+			for (int zc = 0; zc < 64; zc++)
+				for (int yc = 0; yc < 32; yc++)
+					for (int xc = 0; xc < 64; xc++) {
+						const Voxel g = v.get(xc, yc, zc);
+						if (g.d < 128 || g.m != GRASS) continue;
+						grass.push_back({xc, yc, zc});
+						static const int N[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+						for (const auto &d : N)
+							if (v.is_water(v.get(xc + d[0], yc + d[1], zc + d[2]))) {
+								shore.push_back({xc, yc, zc});
+								break;
+							}
+					}
+			CHECK(!shore.empty(), "setup: no grass touches the pond");
+			chem::Sim s(cell);
+			props(s);
+			chem::Element fire = element({32.5f, 9.5f, 32.5f}, 0.6f, 1.0f);
+			fire.mask = 1ull << chem::F_temperature | 1ull << chem::F_fire_strength;
+			fire.target[chem::F_temperature] = 600;
+			fire.target[chem::F_fire_strength] = 1;
+			s.add_element(fire);
+			std::vector<chem::Zone> zp{{{32, 10, 32}, 100}};
+			int shore_lit = 0; // shore cells with burn > 0 after a tick: what bodies and the snapshot see
+			for (int i = 0; i < 1200; i++) {
+				s.tick(v, zp, 0.25f, out);
+				v.apply_cells(out);
+				out.clear();
+				for (const auto &c : shore) shore_lit += s.field(c[0], c[1], c[2], chem::F_burn) > 0;
+			}
+			int burnt = 0, nearest = 0, shore_burnt = 0; // nearest = largest x of a burnt cell, the shore is x 35
+			for (const auto &c : grass)
+				if (v.get(c[0], c[1], c[2]).m != GRASS) {
+					burnt++;
+					nearest = std::max(nearest, c[0]);
+				}
+			for (const auto &c : shore) shore_burnt += v.get(c[0], c[1], c[2]).m != GRASS;
+			printf("  pond fire: %d burnt, nearest x %d, %d of %zu shore cells burnt, %d shore cell-ticks lit, %zu active at the end\n",
+					burnt, nearest, shore_burnt, shore.size(), shore_lit, s.active_count());
+			CHECK(shore_lit == 0, "shore cells were alight for %d cell-ticks", shore_lit);
+			CHECK(burnt > 0 && nearest >= 34, "the fire did not reach the shore: %d burnt, nearest x %d", burnt, nearest);
+			CHECK(shore_burnt == 0, "%d grass cells next to the water burnt", shore_burnt);
+			CHECK(s.active_count() == 0, "the fire by the pond left %zu active cells", s.active_count());
 		}
 	}
 

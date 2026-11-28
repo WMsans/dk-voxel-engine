@@ -161,7 +161,7 @@ terrain changes through the normal edit path, so the result remeshes, collides, 
 `terrain_edited` (`"chemistry": true`) like any dig. It follows Breath of the Wild's three rules: elements
 change materials, elements change each other, materials never change each other directly.
 
-Where it runs: only solid voxels inside a `VoxelViewer`'s `chemistry_distance` (default 20 m), on a worker
+Where it runs: only solid and water voxels inside a `VoxelViewer`'s `chemistry_distance` (default 20 m), on a worker
 thread at `chemistry_rate` (default 10 Hz, clamped to 60). Per-cell state is a float deviation from rest for each field, so
 a world with nothing going on stores nothing and costs nothing. The main thread never waits on a tick: it
 posts elements, takes the previous tick's snapshot, gathers the snapshot's transitions every 0.25 s and
@@ -274,6 +274,65 @@ From the decompilation (`zeldaret/botw`, `src/KingSystem/Chemical/chmSystemConfi
 | World rates: `evaporation_speed_rate`, `heat_transfer_speed_rate`, `burn_speed_rate`, ice melt ratios. | `ambient_temperature`, `chemistry_rate`, `charge_speed` and each field's relax rate; `fire_spread` per material. |
 | Far-object path (`updateChemicalFarObj`): chemistry does not run at full rate everywhere. | Only inside `chemistry_distance`; far levels and unloaded chunks never step. |
 | Actor shapes name a material by `res_type_id`. | Voxels already carry a material id; a fragment uses its dominant material. |
+
+## Water
+
+Placed water that stands where it is put: it does not flow, spread or refill. A material def with
+`liquid = true` is the set's water (at most one per set, and its id below 128); building with that id places
+water, digging drains it, and it saves and streams like any edit. Far levels are generator-only, so placed water
+shows within `view_distance`; generated water shows in the far levels too.
+
+- **The liquid flag.** A water voxel is an air voxel with bit 7 of its material byte set: `{d < 128, m | 0x80}`.
+  The low 7 bits keep the material the air voxel already had, so the terrain mesh, its material blend, its
+  collision and its chemistry are byte-for-byte the same with or without water, and after draining it. This is
+  why material ids stop at 127 (a set with a liquid def at 128 or above reports an error; the shader's 32 slots
+  are the tighter limit today). Saves are unchanged.
+- **Generated water.** A `VoxelGenerator` places water by writing `{d < 128, m | 0x80}` into air voxels, with `m`
+  the material that air voxel would have had. The voxel carries only the bit; which material is water comes from
+  the set's liquid def. Nothing else changes: no format, mesher or shader setting.
+- **Ghost water.** It has no collision: bodies, the player and physics rays pass through it, and it holds nothing
+  up. No swimming or buoyancy. The surface casts no shadow.
+- **Dry holes.** Every erase (dig, tear, chemistry removal) leaves air, under and beside water too. Dig a lake bed
+  from above and you get a dry pit with walls of water around it. Building a solid into water replaces it.
+- `water_material` — the surface shader (`water/voxel_water.gdshader`, the demo's `demo/water_material.tres`):
+  depth clarity, multi-scale parallax waves, refraction, screen-space reflections with a sky fallback, a sun
+  highlight and caustics. It reads `scene_color_tex`, a copy of the opaque image made by a
+  `VoxelSceneColorEffect` at `PRE_TRANSPARENT` (put it in the Compositor after any look pass; a look pass can write
+  the copy itself through `provide_copy()`, as the demo's `CelEffect` does). Without the copy it falls back to
+  plain alpha blending.
+- `raycast(origin, dir, max, hit_liquid := false)` — with `hit_liquid` the ray stops at the first water voxel
+  (the demo's dig and build tools use it, so you can drain water at its surface and build on it). By default rays
+  pass through water.
+- `is_in_liquid(point)`, `get_liquid_level(point)` — whether a point is in water, and the y of that water's surface
+  (NaN out of water).
+- `VoxelUnderwater` (`water/voxel_underwater.gd`) — a node for the view from under the surface: while the active
+  camera is in water it switches the Environment's fog to water fog (restored exactly on leaving), enables a
+  `VoxelUnderwaterEffect` (tint, screen wobble, caustics on the ground, after the transparent pass; put it last in
+  the Compositor) and, when the water material uses `voxel_water.gdshader`, swaps it to the unshaded variant
+  (`voxel_water_under.gdshader`: from below the surface has nothing lit, and the lit pass costs ~1.7 ms). The swap
+  changes the material resource itself, shared wherever it is used; it is undone on leaving the water, leaving the
+  tree or disabling the node. `is_underwater` and `underwater_changed` report it.
+- **Chemistry.** Water voxels hold chemical state too. Water freezes into its `frozen_material` (a filled solid
+  voxel), and a material whose `melted_material` is the water id melts into water standing where it was. Solid cells
+  touching water are soaked, so fire dies at the shoreline; a burning fragment dropped in water goes out. The demo
+  freezes its pond with frost and melts the ice back with fire (`--shot`'s `_frozen` and `_melted` views).
+- **Limits.**
+  - `VoxelSceneColorEffect.material` is set at export: replacing `world.water_material` at runtime needs the
+    effect's `material` set to the new one too (else the new material gets no `scene_color_tex`, and the copy
+    follows the old one's `water_in_view`).
+  - The scene copy and the underwater effect keep one texture each, rebuilt when the viewport size changes: one 3D
+    viewport only.
+  - Both assume an rgba16f colour buffer and no MSAA.
+  - `raycast(..., hit_liquid = true)` started inside water returns the origin.
+  - A submerged plateau more than 4 samples from the wall at the waterline can leave a hole in the surface (the
+    mesher's shelf reach). Placed ponds are fine; a lake generator needs a mesher fix first.
+
+```gdscript
+world.build_sphere(pos, 3.0, WATER)                    # fills air only; never replaces terrain
+var hit := world.raycast(from, dir, 14.0, true)        # stops at the water surface
+if world.is_in_liquid(camera.global_position):
+	var level := world.get_liquid_level(camera.global_position)
+```
 
 ## Hand-made levels from Blender
 

@@ -36,6 +36,9 @@ struct Vec3 {
 constexpr int BLOCK = 8; // voxels per data-block edge
 constexpr int CHUNK = 16; // cells per mesh-chunk edge
 constexpr int UNBREAKABLE = 255;
+// The water sheet runs this many samples over terrain just under the waterline (voxel_water_mesher.cpp), so a
+// chunk's mesher copies samples -MESH_PAD..CHUNK+MESH_PAD-1: the terrain reads -2..17, the water's reach the rest.
+constexpr int WATER_REACH = 4, MESH_PAD = WATER_REACH + 2;
 
 // Density helpers shared by the editor and the demo generator.
 inline uint8_t to_u8(float f) { return (uint8_t)std::clamp((int)std::lround(f), 0, 255); }
@@ -49,6 +52,12 @@ struct Voxel {
 	uint8_t d = 0, m = 0; // density: 0 air .. 255 solid; material id
 	bool operator==(Voxel o) const { return d == o.d && m == o.m; }
 };
+
+// Water is air with the top bit of m set: terrain keeps its own material ids on air voxels near a surface, so
+// water cannot replace them. Solid voxels never carry the bit; every read of m as a material id masks it.
+constexpr uint8_t LIQUID_BIT = 0x80;
+inline uint8_t mat_of(Voxel v) { return v.m & 0x7F; }
+inline bool has_liquid_bit(Voxel v) { return v.d < 128 && (v.m & LIQUID_BIT); }
 
 struct Block {
 	Voxel v[512];
@@ -75,7 +84,9 @@ struct MeshData {
 	std::vector<uint8_t> col; // r = material A, g = material B, b = blend A->B, a = ambient occlusion
 	std::vector<int32_t> idx; // clockwise front faces (Godot convention)
 	size_t skirt_from = SIZE_MAX; // idx from here on are skirts (add_skirts): drawn, never collided with
-	void clear() { pos.clear(); nrm.clear(); col.clear(); idx.clear(); skirt_from = SIZE_MAX; }
+	std::vector<float> wpos, wnrm; // the water surface (voxel_water_mesher.cpp): chunk-relative, like pos
+	std::vector<int32_t> widx; // clockwise front faces pointing out of the water
+	void clear() { pos.clear(); nrm.clear(); col.clear(); idx.clear(); skirt_from = SIZE_MAX; wpos.clear(); wnrm.clear(); widx.clear(); }
 };
 
 // Folds every open edge of a chunk mesh (its border with the next chunk) `depth` into the surface, so a

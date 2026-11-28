@@ -4,12 +4,15 @@
 #include "noise.h"
 #include "voxel_chemistry.h"
 
+#include <godot_cpp/classes/camera3d.hpp>
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/physics_server3d.hpp>
 #include <godot_cpp/classes/rendering_server.hpp>
 #include <godot_cpp/classes/shader.hpp>
 #include <godot_cpp/classes/shader_material.hpp>
+#include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/time.hpp>
+#include <godot_cpp/classes/viewport.hpp>
 #include <godot_cpp/classes/world3d.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/godot.hpp>
@@ -260,7 +263,11 @@ void VoxelWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("untrack_fragment", "fragment"), &VoxelWorld::untrack_fragment);
 	ClassDB::bind_method(D_METHOD("is_fragment_tracked", "fragment"), &VoxelWorld::is_fragment_tracked);
 	ClassDB::bind_method(D_METHOD("get_fragment_material"), &VoxelWorld::get_fragment_material);
-	ClassDB::bind_method(D_METHOD("raycast", "origin", "direction", "max_distance"), &VoxelWorld::raycast);
+	ClassDB::bind_method(D_METHOD("raycast", "origin", "direction", "max_distance", "hit_liquid"), &VoxelWorld::raycast, DEFVAL(false));
+	ClassDB::bind_method(D_METHOD("is_in_liquid", "point"), &VoxelWorld::is_in_liquid);
+	ClassDB::bind_method(D_METHOD("get_liquid_level", "point"), &VoxelWorld::get_liquid_level);
+	ClassDB::bind_method(D_METHOD("get_water_id"), &VoxelWorld::get_water_id);
+	ClassDB::bind_method(D_METHOD("is_water_in_view"), &VoxelWorld::is_water_in_view);
 	ClassDB::bind_method(D_METHOD("get_density", "position"), &VoxelWorld::get_density);
 	ClassDB::bind_method(D_METHOD("add_element_sphere", "center", "radius", "values", "lifetime", "rate"), &VoxelWorld::add_element_sphere, DEFVAL(4.0));
 	ClassDB::bind_method(D_METHOD("add_element_box", "transform", "half_extents", "values", "lifetime", "rate"), &VoxelWorld::add_element_box, DEFVAL(4.0));
@@ -300,6 +307,9 @@ void VoxelWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_material", "material"), &VoxelWorld::set_material);
 	ClassDB::bind_method(D_METHOD("get_material"), &VoxelWorld::get_material);
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "material", PROPERTY_HINT_RESOURCE_TYPE, "Material"), "set_material", "get_material");
+	ClassDB::bind_method(D_METHOD("set_water_material", "material"), &VoxelWorld::set_water_material);
+	ClassDB::bind_method(D_METHOD("get_water_material"), &VoxelWorld::get_water_material);
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "water_material", PROPERTY_HINT_RESOURCE_TYPE, "Material"), "set_water_material", "get_water_material");
 	ClassDB::bind_method(D_METHOD("set_generator", "generator"), &VoxelWorld::set_generator);
 	ClassDB::bind_method(D_METHOD("get_generator"), &VoxelWorld::get_generator);
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "generator", PROPERTY_HINT_RESOURCE_TYPE, "VoxelGenerator"), "set_generator", "get_generator");
@@ -315,12 +325,18 @@ void VoxelWorld::_ready() {
 }
 
 void VoxelWorld::_notification(int what) {
+	if (what == NOTIFICATION_ENTER_TREE) {
+		RenderingServer::get_singleton()->connect("frame_pre_draw", callable_mp(this, &VoxelWorld::publish_water_in_view));
+	} else if (what == NOTIFICATION_EXIT_TREE) {
+		RenderingServer::get_singleton()->disconnect("frame_pre_draw", callable_mp(this, &VoxelWorld::publish_water_in_view));
+	}
 	if (what == NOTIFICATION_TRANSFORM_CHANGED || what == NOTIFICATION_VISIBILITY_CHANGED) {
 		if (!is_inside_tree()) return;
 		RenderingServer *rs = RenderingServer::get_singleton();
 		auto place = [&](dkv::WorldState::Chunk &c) {
 			Transform3D xf = st->chunk_transform(gx(), c);
 			if (c.instance.is_valid()) rs->instance_set_transform(c.instance, xf);
+			if (c.winstance.is_valid()) rs->instance_set_transform(c.winstance, xf);
 			if (c.body.is_valid()) PhysicsServer3D::get_singleton()->body_set_state(c.body, PhysicsServer3D::BODY_STATE_TRANSFORM, xf);
 		};
 		for (dkv::WorldState::Chunk &c : st->chunks) place(c);
@@ -415,6 +431,56 @@ void VoxelWorld::_process(double delta) {
 		st->shown = !st->shown;
 		dkv::refresh_visibility(*st);
 	}
+	push_water_camera();
+}
+
+void VoxelWorld::push_water_camera() {
+	dkv::WorldState::WaterCamera now;
+	if (const Camera3D *cam = is_inside_tree() ? get_viewport()->get_camera_3d() : nullptr) now.in = is_in_liquid(cam->get_global_position());
+	if (st->water_material.is_valid()) now.water_material = st->water_material->get_rid();
+	if (now == st->water_camera_pushed) return;
+	st->water_camera_pushed = now;
+	if (now.water_material.is_valid()) RenderingServer::get_singleton()->material_set_param(now.water_material, "water_camera_in", now.in);
+}
+
+bool VoxelWorld::is_water_in_view() {
+	const Camera3D *cam = !st->water_chunks.empty() && is_inside_tree() && is_visible_in_tree() ? get_viewport()->get_camera_3d() : nullptr;
+	if (!cam) return false;
+	const TypedArray<Plane> fr = cam->get_frustum(); // world space, normals out
+	Plane planes[6];
+	const int np = std::min((int)fr.size(), 6);
+	for (int i = 0; i < np; i++) planes[i] = fr[i];
+	const Transform3D g = gx();
+	auto seen = [&](const dkv::WorldState::Chunk &c) {
+		if (!c.winstance.is_valid() || !c.visible) return false;
+		const AABB b = st->chunk_transform(g, c).xform(c.waabb);
+		for (int i = 0; i < np; i++) { // outside a plane if even its corner deepest behind it is in front
+			const Vector3 &n = planes[i].normal;
+			const Vector3 p(n.x > 0 ? b.position.x : b.position.x + b.size.x, n.y > 0 ? b.position.y : b.position.y + b.size.y,
+					n.z > 0 ? b.position.z : b.position.z + b.size.z);
+			if (planes[i].distance_to(p) > 0.0f) return false;
+		}
+		return true;
+	};
+	for (const auto &[k, key] : st->water_chunks) { // the chunks with a water instance, near (level 0) and far
+		const dkv::WorldState::Chunk *c = nullptr;
+		if (k == 0) c = find_chunk(key.x, key.y, key.z);
+		else if (k <= (int)st->far.size()) {
+			auto it = st->far[k - 1].chunks.find(key);
+			if (it != st->far[k - 1].chunks.end()) c = &it->second;
+		}
+		if (c && seen(*c)) return true;
+	}
+	return false;
+}
+
+// ponytail: one flag on the material, so two worlds sharing a water material (or a second viewport) can switch the
+// copy off for each other; publish per viewport if that ever happens.
+void VoxelWorld::publish_water_in_view() {
+	if (st->water_material.is_null() || Engine::get_singleton()->is_editor_hint()) return; // never write meta into the saved .tres
+	const bool in_view = is_water_in_view();
+	if (!st->water_material->has_meta("water_in_view") || bool(st->water_material->get_meta("water_in_view")) != in_view)
+		st->water_material->set_meta("water_in_view", in_view);
 }
 
 Dictionary VoxelWorld::dig_sphere(Vector3 c, float r, int power) { return do_edit(dkv::SPHERE, dkv::ERASE, Transform3D(Basis(), c), Vector3(r, r, r), 0, power, 1, false); }
@@ -665,17 +731,30 @@ void VoxelWorld::process_fragments() {
 }
 
 // Marches the voxel field itself, so it works before (and beyond where) collision exists.
-Dictionary VoxelWorld::raycast(Vector3 origin, Vector3 dir, float max_dist) {
+Dictionary VoxelWorld::raycast(Vector3 origin, Vector3 dir, float max_dist, bool hit_liquid) {
 	ensure_volume();
 	Dictionary d;
 	if (!st->vol) return d;
 	Vector3 o = gx().xform_inv(origin), dl = gx().basis.xform_inv(dir);
-	dkv::RayHit h = st->vol->raycast({(float)o.x, (float)o.y, (float)o.z}, {(float)dl.x, (float)dl.y, (float)dl.z}, max_dist);
+	dkv::RayHit h = st->vol->raycast({(float)o.x, (float)o.y, (float)o.z}, {(float)dl.x, (float)dl.y, (float)dl.z}, max_dist, hit_liquid);
 	if (!h.hit) return d;
 	d["position"] = gx().xform(Vector3(h.pos.x, h.pos.y, h.pos.z));
 	d["normal"] = gx().basis.xform(Vector3(h.normal.x, h.normal.y, h.normal.z));
 	d["material"] = h.material;
 	return d;
+}
+bool VoxelWorld::is_in_liquid(Vector3 p) {
+	ensure_volume();
+	if (!st->vol) return false;
+	p = gx().xform_inv(p);
+	return st->vol->in_liquid({(float)p.x, (float)p.y, (float)p.z});
+}
+float VoxelWorld::get_liquid_level(Vector3 p) {
+	ensure_volume();
+	if (!st->vol) return NAN;
+	p = gx().xform_inv(p);
+	const float y = st->vol->liquid_level({(float)p.x, (float)p.y, (float)p.z});
+	return std::isnan(y) ? y : (float)gx().xform(Vector3(p.x, y, p.z)).y; // ponytail: assumes the world is not tilted
 }
 Vector3 VoxelWorld::get_world_size() const {
 	return st->vol ? Vector3(st->vol->bmax[0] - st->vol->bmin[0], st->vol->bmax[1] - st->vol->bmin[1], st->vol->bmax[2] - st->vol->bmin[2]) * (dkv::CHUNK * st->vol->cell) : Vector3();
@@ -743,7 +822,7 @@ Dictionary VoxelWorld::get_chemistry(Vector3 pos) {
 		return d;
 	}
 	// Outside the cube no viewer reaches this point, so it is at rest: the material's own rest values.
-	const dkv::chem::MaterialProps &p = st->chem->props.props[st->vol->get(cx, cy, cz).m];
+	const dkv::chem::MaterialProps &p = st->chem->props.props[mat_of(st->vol->get(cx, cy, cz))];
 	d["temperature"] = std::isnan(p.rest_temperature) ? st->chem->props.ambient : p.rest_temperature;
 	d["wetness"] = 0.0f;
 	d["fire_strength"] = 0.0f;
@@ -1018,6 +1097,8 @@ int VoxelWorld::get_pending_count() {
 Dictionary VoxelWorld::get_stats() {
 	Dictionary d;
 	d["triangles"] = st->stat_tris;
+	d["water_instances"] = (int)st->water_chunks.size();
+	d["water_triangles"] = st->stat_water_tris;
 	d["meshes"] = st->stat_meshes;
 	d["bodies"] = st->stat_bodies;
 	d["chunks"] = (int64_t)(st->vol ? st->vol->chunk_count() : 0);
@@ -1039,6 +1120,16 @@ void VoxelWorld::set_material(const Ref<Material> &m) {
 	for (dkv::WorldState::Chunk &c : st->chunks)
 		if (c.mesh.is_valid()) RenderingServer::get_singleton()->mesh_surface_set_material(c.mesh, 0, m.is_valid() ? m->get_rid() : RID());
 	dkv::apply_material_set(*st);
+}
+void VoxelWorld::set_water_material(const Ref<Material> &m) {
+	st->water_material = m;
+	RenderingServer *rs = RenderingServer::get_singleton();
+	const RID rid = m.is_valid() ? m->get_rid() : RID();
+	for (dkv::WorldState::Chunk &c : st->chunks)
+		if (c.wmesh.is_valid()) rs->mesh_surface_set_material(c.wmesh, 0, rid);
+	for (dkv::WorldState::FarLevel &L : st->far)
+		for (auto &[key, c] : L.chunks)
+			if (c.wmesh.is_valid()) rs->mesh_surface_set_material(c.wmesh, 0, rid);
 }
 void VoxelWorld::set_generator(const Ref<VoxelGenerator> &g) {
 	st->generator = g;

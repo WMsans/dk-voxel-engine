@@ -39,13 +39,21 @@ func rm_dir(path: String) -> void:
 
 
 ## Waits until every chunk under `aabb` (global) is loaded and meshed at its wanted LOD; with
-## `need_collision`, also until every chunk with a surface has a body.
-func await_ready(w: VoxelWorld, aabb: AABB, need_collision := true, frames := 3000) -> bool:
-	for i in frames:
+## `need_collision`, also until every chunk with a surface has a body. The generation workers run niced, so a busy
+## host slows them without slowing the frame count: this measures progress, not time. It gives up only when the
+## pending count has not dropped for `stall` seconds, which is what a hang looks like.
+func await_ready(w: VoxelWorld, aabb: AABB, need_collision := true, stall := 30.0) -> bool:
+	var last := w.get_pending_count()
+	var until := Time.get_ticks_msec() + int(stall * 1000.0)
+	while Time.get_ticks_msec() < until:
 		if w.is_area_ready(aabb, need_collision):
 			return true
 		await process_frame
-	return false
+		var n := w.get_pending_count()
+		if n < last:
+			last = n
+			until = Time.get_ticks_msec() + int(stall * 1000.0)
+	return w.is_area_ready(aabb, need_collision)
 
 
 ## A material set whose entry `id` is wood with the core selftest's values (ignites at 250 C, burns 3 s at
@@ -108,18 +116,199 @@ func await_chem(seconds: float, f: Callable) -> bool:
 	return f.call()
 
 
-## Waits until the world has applied everything it queued, so stats describe a settled world.
-func await_idle(w: VoxelWorld, frames := 3000) -> bool:
+## Waits until the world has applied everything it queued, so stats describe a settled world: three quiet frames
+## in a row. Progress, not time, for the reason in await_ready().
+func await_idle(w: VoxelWorld, stall := 30.0) -> bool:
 	var quiet := 0
-	for i in frames:
+	var last := w.get_pending_count()
+	var until := Time.get_ticks_msec() + int(stall * 1000.0)
+	while Time.get_ticks_msec() < until:
 		await process_frame
-		if w.get_pending_count() == 0:
+		var n := w.get_pending_count()
+		if n == 0:
 			quiet += 1
 			if quiet >= 3:
 				return true
 		else:
 			quiet = 0
+		if n < last:
+			last = n
+			until = Time.get_ticks_msec() + int(stall * 1000.0)
 	return false
+
+
+## A set of `n` plain defs where each id in `liquids` is liquid.
+func liquid_set(n: int, liquids: Array) -> VoxelMaterialSet:
+	var defs: Array[VoxelMaterialDef] = []
+	for i in n:
+		var d := VoxelMaterialDef.new()
+		d.liquid = i in liquids
+		defs.append(d)
+	var set := VoxelMaterialSet.new()
+	set.materials = defs
+	return set
+
+
+## Water Task 5: the liquid flag, water instances, the liquid queries, the camera uniforms and a save round trip.
+func water_checks() -> void:
+	var dir := "user://dkv_test_save_water"
+	rm_dir(dir)
+	var w := VoxelWorld.new()
+	w.bounds_size = Vector3i(4, 4, 4)
+	w.cell_size = 0.5
+	w.save_directory = dir
+	w.material_set = liquid_set(12, [9])
+	var wmat := ShaderMaterial.new()
+	w.water_material = wmat
+	var tmat := ShaderMaterial.new()
+	w.material = tmat
+	root.add_child(w)
+	check(w.get_water_id() == 9, "the liquid def's index is the water id")
+	var dup := VoxelWorld.new()
+	dup.material_set = liquid_set(12, [9, 11]) # a second liquid is reported and ignored
+	check(dup.get_water_id() == 9, "a second liquid def is ignored (water id %d)" % dup.get_water_id())
+	dup.free()
+	var floor_y := 4.0
+	w.build_box(Transform3D(Basis(), Vector3(16, 4, 16)), Vector3(14, 4, 14), 3) # slab, top y = 8
+	w.dig_box(Transform3D(Basis(), Vector3(16, 7, 16)), Vector3(4, 3, 4), 255) # pit, floor y = 4, walls to 8
+	var basin := Vector3(16, 5, 16)
+	var want_level := 6.25 # the water box's top: the top water sample (y 6.0) + half a cell
+	w.build_box(Transform3D(Basis(), basin), Vector3(3, 1.25, 3), 9)
+	var view := VoxelViewer.new()
+	view.position = Vector3(16, 12, 16)
+	root.add_child(view)
+	var cam := Camera3D.new()
+	cam.position = Vector3(16, 12, 16)
+	root.add_child(cam)
+	cam.make_current()
+	var area := AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))
+	check(await await_ready(w, area), "water area ready")
+	check(w.is_in_liquid(basin) and absf(w.get_liquid_level(basin) - want_level) < 1e-3,
+		"queries agree with placed water (in %s, level %.3f, want %.2f)" % [w.is_in_liquid(basin), w.get_liquid_level(basin), want_level])
+	check(not w.is_in_liquid(Vector3(16, 10, 16)) and is_nan(w.get_liquid_level(Vector3(16, 10, 16))), "dry air is not liquid")
+	# a ball dropped into the water falls through to the floor
+	var ball := RigidBody3D.new()
+	var cs := CollisionShape3D.new()
+	cs.shape = SphereShape3D.new() # radius 0.5
+	ball.add_child(cs)
+	ball.position = Vector3(16, 9, 16)
+	root.add_child(ball)
+	await settle(200)
+	check(absf(ball.position.y - (floor_y + 0.5)) < 0.05, "ball rests on the floor under the water (y = %.3f)" % ball.position.y)
+	ball.free()
+	var above := Vector3(16.3, 12, 16.1)
+	var hit := w.raycast(above, Vector3.DOWN, 30.0, true)
+	check(not hit.is_empty() and hit.material == 9, "hit_liquid raycast: %s" % hit)
+	check(w.raycast(above, Vector3.DOWN, 30.0).position.y < floor_y + 0.05, "default raycast ignores water")
+	var st := w.get_stats()
+	check(st.water_instances > 0 and st.water_triangles > 0, "water instances exist (%d, %d triangles)" % [st.water_instances, st.water_triangles])
+	# is_water_in_view gates the scene-colour copy: true looking down at the basin, false looking up, away from it
+	cam.look_at(Vector3(16, 0, 16.01))
+	var down := w.is_water_in_view()
+	cam.look_at(Vector3(16, 30, 16.01))
+	check(down and not w.is_water_in_view(), "water in view looking down at it (%s), not looking up" % down)
+	cam.rotation = Vector3.ZERO
+	# water_camera_in follows the active camera, pushed to the water material only (the terrain has no water code)
+	if DisplayServer.get_name() == "headless":
+		print("  skip  water camera uniforms (headless renderer stores no params; run without --headless)")
+	else:
+		await process_frame
+		var rs := RenderingServer
+		check(rs.material_get_param(wmat.get_rid(), "water_camera_in") == false, "camera in air: water_camera_in false")
+		cam.position = Vector3(16, 5, 16)
+		await process_frame
+		await process_frame
+		check(rs.material_get_param(wmat.get_rid(), "water_camera_in") == true, "camera in water: water_camera_in true")
+		check(rs.material_get_param(tmat.get_rid(), "water_camera_in") == null, "nothing pushed to the terrain material")
+	# Task 9: VoxelUnderwater switches the WorldEnvironment's fog and the effect while the camera is in water
+	var we := WorldEnvironment.new()
+	var env := Environment.new()
+	env.fog_enabled = true
+	env.fog_light_color = Color(0.7, 0.8, 0.92)
+	env.fog_density = 0.0004
+	env.fog_aerial_perspective = 0.6
+	env.fog_sky_affect = 0.0
+	env.fog_light_energy = 0.7 # off the under-water values, so the restore check sees them come back
+	env.fog_sun_scatter = 0.3
+	env.fog_height_density = 0.05
+	we.environment = env
+	root.add_child(we)
+	var uw := VoxelUnderwater.new()
+	uw.world = w
+	uw.effect = VoxelUnderwaterEffect.new()
+	root.add_child(uw)
+	var level := want_level
+	var flips := [0]
+	uw.underwater_changed.connect(func(_on: bool) -> void: flips[0] += 1)
+	var fog := func() -> Array: return VoxelUnderwater.FOG_FIELDS.map(func(f: StringName) -> Variant: return env.get(f))
+	var env_before: Array = fog.call()
+	wmat.shader = VoxelUnderwater.SHADER
+	for i in 7: # bob across the surface, ending above it
+		cam.position.y = level + (0.6 if i % 2 == 0 else -0.6)
+		await process_frame
+		await process_frame
+		check(uw.is_underwater == (i % 2 == 1), "underwater state at bob %d" % i)
+		check(uw.effect.enabled == uw.is_underwater and (env.fog_mode == Environment.FOG_MODE_DEPTH) == uw.is_underwater
+				and env.fog_sky_affect == (1.0 if uw.is_underwater else 0.0)
+				and is_equal_approx(env.fog_light_energy, 1.0 if uw.is_underwater else 0.7)
+				and is_equal_approx(env.fog_sun_scatter, 0.0 if uw.is_underwater else 0.3)
+				and is_equal_approx(env.fog_height_density, 0.0 if uw.is_underwater else 0.05)
+				and (not uw.is_underwater or is_equal_approx(uw.effect.water_level, level)), "effect, its level and water fog follow the state at bob %d" % i)
+		check(wmat.shader == (VoxelUnderwater.SHADER_UNDER if uw.is_underwater else VoxelUnderwater.SHADER), "unshaded water shader only while under water, bob %d" % i)
+	check(flips[0] == 6, "underwater_changed once per crossing (%d)" % flips[0])
+	check(fog.call() == env_before, "fog restored exactly after leaving the water (all %d fields)" % env_before.size())
+	# the water material replaced while under water: the old one gets its shader back, the new one is swapped
+	wmat.set_shader_parameter(&"ssr_steps", 7)
+	cam.position.y = level - 0.6
+	await process_frame
+	await process_frame
+	var wmat2 := ShaderMaterial.new()
+	wmat2.shader = VoxelUnderwater.SHADER
+	w.water_material = wmat2
+	await process_frame
+	await process_frame
+	check(wmat.shader == VoxelUnderwater.SHADER and wmat2.shader == VoxelUnderwater.SHADER_UNDER,
+			"water material replaced under water: the old one is restored, the new one swapped")
+	cam.position.y = level + 0.6
+	await process_frame
+	await process_frame
+	check(not uw.is_underwater and wmat.shader == VoxelUnderwater.SHADER and wmat2.shader == VoxelUnderwater.SHADER
+			and wmat.get_shader_parameter(&"ssr_steps") == 7, "after surfacing both materials are lit, parameters kept")
+	w.water_material = wmat
+	# stopping the node (process_mode disabled) under water leaves the water: fog and shader restored
+	cam.position.y = level - 0.6
+	await process_frame
+	await process_frame
+	uw.process_mode = Node.PROCESS_MODE_DISABLED
+	check(not uw.is_underwater and fog.call() == env_before and wmat.shader == VoxelUnderwater.SHADER, "disabling the node under water leaves the water")
+	uw.process_mode = Node.PROCESS_MODE_INHERIT
+	cam.position.y = level - 0.6
+	await process_frame
+	await process_frame
+	check(uw.is_underwater and fog.call() != env_before, "under water again before removing the node")
+	root.remove_child(uw)
+	check(fog.call() == env_before and not uw.effect.enabled and wmat.shader == VoxelUnderwater.SHADER,
+			"removing the node under water restores the fog and the water shader and disables the effect")
+	wmat.shader = null
+	uw.free()
+	we.free()
+	# save directory round trip: reset() writes the edited chunks and rebuilds from them
+	w.reset()
+	check(w.is_in_liquid(basin), "water survives a save round trip")
+	check(await await_ready(w, area), "reloaded water area ready")
+	check(w.get_stats().water_instances > 0, "reloaded water is drawn")
+	cam.look_at(Vector3(16, 0, 16.01))
+	check(w.is_water_in_view(), "reloaded water in view looking down at it")
+	# a set with no liquid: water id -1, water instances gone after the remesh
+	w.material_set = liquid_set(12, [])
+	check(w.get_water_id() == -1 and not w.is_in_liquid(basin), "no liquid in the set: water id -1, no water")
+	await await_idle(w)
+	check(await await_ready(w, area) and w.get_stats().water_instances == 0, "water instances gone (%d)" % w.get_stats().water_instances)
+	check(not w.is_water_in_view(), "no water in view once its instances are gone, looking down at the basin")
+	w.free()
+	view.free()
+	cam.free()
+	rm_dir(dir)
 
 
 ## Chemistry Task 9: the demo's materials.tres content, its four element tools, and the grab's fragment
@@ -128,9 +317,15 @@ func demo_checks() -> void:
 	# --- materials.tres ---
 	var demo: VoxelMaterialSet = load("res://demo/materials.tres")
 	var mats := demo.materials
-	check(mats.size() == 22 and mats.size() <= 32, "demo: 22 material ids, inside the shader's 32 slots (%d)" % mats.size())
-	if mats.size() < 22:
+	check(mats.size() == 23 and mats.size() <= 32, "demo: 23 material ids, inside the shader's 32 slots (%d)" % mats.size())
+	if mats.size() < 23:
 		return
+	var liquids := range(mats.size()).filter(func(i: int) -> bool: return mats[i].liquid)
+	check(liquids == [22], "demo: exactly one liquid def, Water at index 22 (%s)" % [liquids])
+	var water: VoxelMaterialDef = mats[22]
+	check(water.name == "Water" and water.hardness == 0 and water.chem_freeze_temperature_enabled
+			and is_equal_approx(water.chem_freeze_temperature, -1.0) and water.chem_frozen_material == 20
+			and is_equal_approx(water.chem_thermal_conductivity, mats[20].chem_thermal_conductivity), "demo: water freezes to Ice at -1 C")
 	var wood: VoxelMaterialDef = mats[19]
 	var ice: VoxelMaterialDef = mats[20]
 	var scorched: VoxelMaterialDef = mats[21]
@@ -155,8 +350,8 @@ func demo_checks() -> void:
 	var gold: VoxelMaterialDef = mats[5]
 	check(is_equal_approx(gold.chem_electrical_resistivity, 0.1) and is_equal_approx(gold.chem_thermal_conductivity, 3.0), "demo: gold conducts heat and charge")
 	check(ice.chem_rest_temperature_enabled and is_equal_approx(ice.chem_rest_temperature, -10.0) and ice.chem_melt_temperature_enabled
-			and is_equal_approx(ice.chem_melt_temperature, 0.0) and ice.chem_melted_material == -1
-			and is_equal_approx(ice.chem_thermal_conductivity, 1.0), "demo: ice rests at -10 C and melts away at 0")
+			and is_equal_approx(ice.chem_melt_temperature, 0.0) and ice.chem_melted_material == 22
+			and is_equal_approx(ice.chem_thermal_conductivity, 1.0), "demo: ice rests at -10 C and melts into water (22) at 0")
 	check(not scorched.chem_ignition_temperature_enabled and is_equal_approx(scorched.chem_thermal_conductivity, 0.0), "demo: scorched soil is inert")
 
 	# --- the four element tools, against the demo's own material set ---
@@ -1557,6 +1752,7 @@ func _initialize() -> void:
 	c13.free()
 	cv13.free()
 
+	await water_checks()
 	await demo_checks()
 
 	print("ALL GODOT TESTS PASSED" if failed == 0 else "FAILED (%d)" % failed)

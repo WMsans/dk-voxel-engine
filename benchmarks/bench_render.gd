@@ -6,6 +6,10 @@ extends SceneTree
 ##   full     the demo as shipped (the CelEffect compositor pass, SSAO, SSIL, glow, shadows)
 ##   no_post  without the CelEffect pass
 ##   minimal  no_post, and also without SSAO, SSIL, glow and sun shadows (each only if the scene enables it)
+##   dry      full without the water (see set_dry()): the pond is in these views
+## then the demo pond (main.gd's views): over it from the shore, grazing across it and toward the sun for the glint,
+## and under it across the bed, straight up and grazing up at the surface, each "full" and "dry" (the same view with
+## no water drawn, no scene copy and no underwater look); every row records its render scale and the lowest it hit,
 ## then flies an orbit around the spawn (streaming while rendering), then plays: walks while digging and
 ## bombing, lights the grove and circles a 6 m ring in it while it burns, and sprints in fly mode (see play()).
 ## VSync is off and max_fps is 0.
@@ -15,6 +19,9 @@ extends SceneTree
 const Lib := preload("res://benchmarks/bench_lib.gd")
 const MAIN := preload("res://demo/main.tscn")
 const FIRE_RING := 6.0 # the procedural fire phase's walk radius around the grove: 7 m/s at 7/6 rad/s
+
+const WATER_VIEWS: Array[String] = ["water shore", "water grazing", "water sun", "underwater across", "underwater up",
+		"underwater grazing"]
 
 var lib: Lib
 var frames_per := 300
@@ -73,6 +80,23 @@ func run_profile(profile: String) -> void:
 			apply_setting(main, setting)
 			await measure("%s view%d %s" % [profile, i, setting], world)
 		apply_setting(main, "full")
+		set_dry(main, true) # the demo pond is in these views too: as shipped without it, against a build with no water
+		await measure("%s view%d dry" % [profile, i], world)
+		set_dry(main, false)
+	# The pond (demo/main.gd's --shot views): shore, grazing and sun glint over it, then the three under it, each
+	# as shipped and dry (no water drawn, no scene copy, no underwater look), the same view without water.
+	var pv: Array = main.pond_views()
+	var water_views: Array = [pv[0], pv[2], pv[3]] + main.underwater_views()
+	for i in water_views.size():
+		var view: Array = water_views[i]
+		await place(world, player, cam, view[0], view[1])
+		# Diving switches shaders and fog: a first-frame hitch can drop DynamicResolution a step, and it holds 2 s
+		# before stepping back. Let it recover, so the row is the view's steady state.
+		await create_timer(2.5).timeout
+		for setting in ["full", "dry"]:
+			set_dry(main, setting == "dry")
+			await measure("%s %s %s" % [profile, WATER_VIEWS[i], setting], world)
+		set_dry(main, false)
 
 	# Orbit: streaming + rendering together, the closest thing to play.
 	var centre: Vector3 = main.spawn_position()
@@ -127,6 +151,7 @@ func play(main: Node, profile: String) -> void:
 		var ring_a := atan2(player.global_position.z - ring.z, player.global_position.x - ring.x)
 		var orbit_min := 0.0
 		var orbit_max := 0.0
+		var water_frames := 0 # frames with the demo pond in view
 		var t_end := Lib.now_ms() + 10000.0
 		var next_dig := 0.0
 		var next_bomb := 500.0
@@ -152,6 +177,7 @@ func play(main: Node, profile: String) -> void:
 				next_bomb = now + 1500.0
 				tools.throw_bomb()
 			await process_frame
+			water_frames += int(world.is_water_in_view())
 			if glide:
 				var d := Vector2(player.global_position.x - ring.x, player.global_position.z - ring.z).length()
 				orbit_min = d if orbit_min == 0.0 else minf(orbit_min, d)
@@ -168,7 +194,7 @@ func play(main: Node, profile: String) -> void:
 		var row := {"frames": times.size(), "fps_avg": 1000.0 / Lib.mean(times),
 				"frame_p50_ms": Lib.percentile(times, 50), "frame_p99_ms": Lib.percentile(times, 99),
 				"frame_max_ms": Lib.percentile(times, 100), "frames_over_16.7ms": over, "triangles": s.triangles, "bodies": s.bodies,
-				"render_scale": root.scaling_3d_scale}
+				"render_scale": root.scaling_3d_scale, "water_in_view_frames": water_frames}
 		if glide:
 			row["orbit_min_m"] = snappedf(orbit_min, 0.01)
 			row["orbit_max_m"] = snappedf(orbit_max, 0.01)
@@ -267,11 +293,29 @@ func apply_setting(main: Node, setting: String) -> void:
 		main.set_meta(&"bench_scene", [env.ssao_enabled, env.ssil_enabled, env.glow_enabled, sun.shadow_enabled])
 	var scene: Array = main.get_meta(&"bench_scene")
 	for e: CompositorEffect in we.compositor.compositor_effects:
-		e.enabled = post
+		# The underwater look is VoxelUnderwater's to switch: on only while the camera is in water.
+		e.enabled = post and (e is not VoxelUnderwaterEffect or (main.get_node("Underwater") as VoxelUnderwater).is_underwater)
 	env.ssao_enabled = fx and scene[0]
 	env.ssil_enabled = fx and scene[1]
 	env.glow_enabled = fx and scene[2]
 	sun.shadow_enabled = fx and scene[3]
+
+
+## Dry: the same view without water. The water mesh is collapsed off-screen, the scene copy is off and VoxelUnderwater
+## is stopped (air fog, no underwater effect). Off restores the water as shipped.
+func set_dry(main: Node, dry: bool) -> void:
+	var world: VoxelWorld = main.world
+	if not main.has_meta(&"bench_water"):
+		var none := ShaderMaterial.new()
+		none.shader = Shader.new()
+		none.shader.code = "shader_type spatial; render_mode unshaded; void vertex() { POSITION = vec4(2.0, 2.0, 2.0, 1.0); } void fragment() {}"
+		main.set_meta(&"bench_water", [world.water_material, none])
+	world.water_material = main.get_meta(&"bench_water")[1 if dry else 0]
+	for e: CompositorEffect in (main.get_node("WorldEnvironment") as WorldEnvironment).compositor.compositor_effects:
+		if e is VoxelSceneColorEffect:
+			e.enabled = not dry
+	# A disabled VoxelUnderwater leaves the water (air fog, no effect, the water shader restored).
+	(main.get_node("Underwater") as VoxelUnderwater).process_mode = Node.PROCESS_MODE_DISABLED if dry else Node.PROCESS_MODE_INHERIT
 
 
 func measure(key: String, world: VoxelWorld) -> void:
@@ -280,16 +324,18 @@ func measure(key: String, world: VoxelWorld) -> void:
 	var times := PackedFloat64Array()
 	var gpu := PackedFloat64Array()
 	var cpu := PackedFloat64Array()
+	var scale_min := root.scaling_3d_scale
 	var last := Lib.now_ms()
 	for f in frames_per:
 		await process_frame
 		var t := Lib.now_ms()
 		times.append(t - last)
 		last = t
+		scale_min = minf(scale_min, root.scaling_3d_scale)
 		gpu.append(RenderingServer.viewport_get_measured_render_time_gpu(vp_rid))
 		cpu.append(RenderingServer.viewport_get_measured_render_time_cpu(vp_rid))
 	var s := world.get_stats()
 	lib.record(key, {"fps_avg": 1000.0 / Lib.mean(times), "frame_p50_ms": Lib.percentile(times, 50),
 			"frame_p99_ms": Lib.percentile(times, 99), "gpu_ms": Lib.mean(gpu), "render_cpu_ms": Lib.mean(cpu),
-			"triangles": s.triangles, "render_scale": root.scaling_3d_scale, "draw_calls": RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME),
+			"triangles": s.triangles, "render_scale": root.scaling_3d_scale, "render_scale_min": scale_min, "draw_calls": RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME),
 			"primitives": RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME)})

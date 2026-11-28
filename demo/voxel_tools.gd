@@ -1,7 +1,7 @@
 class_name VoxelTools
 extends Node
 ## Dig/build/smooth/block/bomb tools aimed by `camera`. Put it under the body that carries the camera.
-##   LMB dig   RMB build   Q smooth   E sharp block   F bomb   wheel brush size   1-6 build material
+##   LMB dig   RMB build   Q smooth   E sharp block   F bomb   wheel brush size   1-6 build material   - water
 ##   7 fire  8 frost  9 splash  0 lightning, each one chemistry element at the aimed surface.
 ## Every removal (dig or bomb) is reported through `dug`; connect VoxelDebris.burst or game rules to it.
 
@@ -10,7 +10,7 @@ signal dug(result: Dictionary, at: Vector3, force: float, radius: float)
 @export var world: VoxelWorld
 @export var camera: Camera3D
 @export var bomb_scene: PackedScene ## root must be a VoxelBomb
-@export var build_materials: Array[int] = [7, 2, 3, 4, 8, 20] ## keys 1-6, the last Ice
+@export var build_materials: Array[int] = [7, 2, 3, 4, 8, 20, 22] ## keys 1-6 (the last Ice), then - for Water
 @export var dig_power := 1
 @export var reach := 14.0
 
@@ -39,8 +39,8 @@ func _unhandled_input(e: InputEvent) -> void:
 			KEY_8: frost()
 			KEY_9: splash()
 			KEY_0: lightning()
-			KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6:
-				var i: int = e.keycode - KEY_1
+			KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_MINUS:
+				var i: int = 6 if e.keycode == KEY_MINUS else e.keycode - KEY_1
 				if i < build_materials.size():
 					build_mat = build_materials[i]
 
@@ -107,5 +107,8 @@ func throw_bomb() -> void:
 	world.add_child(b)
 
 
+## The aimed surface, water included, so water can be dug at its surface and built on. Not from inside water: a
+## ray that starts in water stops where it starts.
 func _aim() -> Dictionary:
-	return world.raycast(camera.global_position, -camera.global_basis.z, reach)
+	var from := camera.global_position
+	return world.raycast(from, -camera.global_basis.z, reach, not world.is_in_liquid(from))

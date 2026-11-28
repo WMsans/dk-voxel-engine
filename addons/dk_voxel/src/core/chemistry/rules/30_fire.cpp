@@ -109,6 +109,9 @@ DKV_CHEM_RULE(fire) {
 	// ponytail: hot non-burning sources never ignite; give them an offer if lava or hot metal should.
 	sim.each_active([&](Sim::Cell &c) {
 		if (c.v[F_burn] > 0) return;
+		// Soak (20_wetness) wets a shore cell only on the tick after fire first activates it, so without this it
+		// would be lit for that one tick: long enough for a body or the snapshot to see flames at the shore.
+		if (sim.touches_water(c.x, c.y, c.z)) return;
 		const MaterialProps &p = c.p;
 		const float offer = c.v[F_fire_strength];
 		if (!ignites(p, offer, c.v[F_wetness], sim.absolute(c, F_temperature))) return;

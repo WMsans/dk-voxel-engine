@@ -1,9 +1,14 @@
-## The demo's cel look as one post-transparent compute effect: cel bands, outlines and scalloped leaf edges.
-## Add it to the Compositor of the WorldEnvironment or Camera3D. The scene must light the cel way (Lambert, no
-## specular, flat ambient, hard shadows) and mark leaves in roughness (voxel_terrain_cel.gdshader).
+## The demo's cel look as one pre-transparent compute effect: cel bands, outlines and scalloped leaf edges.
+## Before the transparent pass, so water and flames are drawn over the cel image untouched. Add it to the Compositor
+## of the WorldEnvironment or Camera3D. The scene must light the cel way (Lambert, no specular, flat ambient, hard
+## shadows) and mark leaves in roughness (voxel_terrain_cel.gdshader).
+##
+## Godot 4.7 copies the screen texture for hint_screen_texture after POST_SKY and before PRE_TRANSPARENT, so a
+## transparent shader reading it sees the image without the cel look (water reads its own copy instead).
 ##
 ## Two steps a frame: a half-resolution jump flood over leaf pixels (leaf_seed.glsl, whose first pass also
-## snapshots the lit image), then cel_outline.glsl, which reads the snapshot and writes the result back. Compute on the colour buffer instead of full-screen quads with
+## snapshots the lit image), then cel_outline.glsl, which reads the snapshot and writes the result back (and into
+## the water's scene copy, when `scene_color` is set and wants one this frame). Compute on the colour buffer instead of full-screen quads with
 ## hint_screen_texture: the screen texture comes with a blurred mip chain this look never reads, and that
 ## chain cost more than everything else here together.
 ##
@@ -29,6 +34,9 @@ const STEPS: Array[int] = [8, 4, 2, 1, 1]
 ## Leaves grow their scallops only over surfaces at least this many metres behind them, so lobes of one clump
 ## don't scallop over each other. Keep it at least depth_threshold so every scalloped edge gets its line.
 @export var depth_gap := 2.0
+## The water's scene copy, after this effect in the same Compositor: the cel pass writes its result into the copy as
+## well, which saves the copy its own full-screen read and write. Null = it copies by itself.
+@export var scene_color: VoxelSceneColorEffect
 
 var _rd: RenderingDevice
 var _seed_shader: RID
@@ -44,7 +52,7 @@ var _bump_px: float = ProjectSettings.get_setting("shader_globals/leaf_bump_px",
 
 
 func _init() -> void:
-	effect_callback_type = EFFECT_CALLBACK_TYPE_POST_TRANSPARENT
+	effect_callback_type = EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT
 	needs_normal_roughness = true
 	RenderingServer.call_on_render_thread(_init_rd)
 
@@ -101,9 +109,11 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 
 	# Cel + outline, from the snapshot into the colour buffer.
 	var line := outline_color.srgb_to_linear()
+	var copy := scene_color.provide_copy(render_data) if scene_color else RID()
 	var pc := PackedFloat32Array([line.r, line.g, line.b, line.a]).to_byte_array()
 	pc += PackedInt32Array([size.x, size.y]).to_byte_array()
 	pc += PackedFloat32Array([thickness, depth_threshold, color_threshold, _bump_px, proj.w.z, proj.z.z]).to_byte_array()
+	pc += PackedInt32Array([int(copy.is_valid())]).to_byte_array()
 	_dispatch(_cel_shader, _cel_pipeline, groups, pc, [
 		_uniform(RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, [_sampler, _copy]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_IMAGE, 1, [color]),
@@ -111,6 +121,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_uniform(RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 3, [_sampler, nr]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 4, [_sampler, _seed[STEPS.size() % 2]]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 5, [_sampler, RenderingServer.texture_get_rd_texture(ramp.get_rid())]),
+		_uniform(RenderingDevice.UNIFORM_TYPE_IMAGE, 6, [copy if copy.is_valid() else color]), # unwritten without a copy; a storage image already, so no layout clash
 	])
 
 

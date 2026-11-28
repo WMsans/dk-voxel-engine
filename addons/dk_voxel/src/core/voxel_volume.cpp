@@ -178,7 +178,7 @@ void Volume::fill_chunk(int cx, int cy, int cz, const Generator *g) {
 			Voxel tmp[512];
 			g->generate_block(origin, cell, tmp);
 			bool same = true;
-			for (int i = 1; i < 512 && same; i++) same = tmp[i].d == tmp[0].d && (tmp[i].m == tmp[0].m || tmp[0].d == 0);
+			for (int i = 1; i < 512 && same; i++) same = tmp[i].d == tmp[0].d && (tmp[i].m == tmp[0].m || (tmp[0].d == 0 && !((tmp[i].m | tmp[0].m) & LIQUID_BIT))); // air's material is free, its water is not
 			if (same) {
 				c->uniform[bi] = tmp[0];
 			} else {
@@ -311,6 +311,7 @@ EditResult Volume::edit(Shape shape, Mode mode, Vec3 c, Vec3 half, const float B
 	const float reach = mode == ERASE && expose_inner ? 2.0f : 1.0f;
 	std::vector<std::array<int, 3>> paint;
 	int cl[3] = {INT32_MAX, INT32_MAX, INT32_MAX}, ch[3] = {INT32_MIN, INT32_MIN, INT32_MIN}; // voxels actually written
+	bool dug = false; // the shape itself wrote something: a drain alone repaints nothing
 	auto grow = [&](int x, int y, int z) {
 		const int v[3] = {x, y, z};
 		for (int i = 0; i < 3; i++) {
@@ -326,37 +327,57 @@ EditResult Volume::edit(Shape shape, Mode mode, Vec3 c, Vec3 half, const float B
 				if (sd > reach) continue;
 				Voxel v = get_unlocked(x, y, z), nv = v;
 				uint8_t sh = sdf_to_density(sd);
+				if (mode == ERASE && sd < 0 && has_liquid_bit(v)) { // an erase drains whatever it covers, hard ground or not
+					Voxel *dst = writable(x, y, z);
+					if (!dst) continue; // endless: the chunk is not loaded
+					dst->m &= 0x7F; // no chg mark and nothing in `removed`: density and Hermite data are untouched
+					v = nv = *dst;
+					grow(x, y, z);
+					res.changed = true;
+				}
 				if (mode == BUILD) {
-					if (sh > v.d) nv = {sh, v.d >= 128 ? v.m : shape == MESH ? grid->material_at(Vec3(x * cell, y * cell, z * cell), material) : material};
-				} else if (hardness[v.m] > power) {
+					if (water_id >= 0 && material == water_id) { // fills air under the shape; terrain is not touched
+						if (sd < 0 && v.d < 128 && !(v.m & LIQUID_BIT)) nv.m |= LIQUID_BIT;
+					} else if (sh > v.d) {
+						nv = {sh, v.d >= 128 ? v.m : shape == MESH ? grid->material_at(Vec3(x * cell, y * cell, z * cell), material) : material};
+						if (has_liquid_bit(v) && nv.d < 128) nv.m |= LIQUID_BIT; // still air: the water stays
+					}
+				} else if (hardness[mat_of(v)] > power) {
 					continue;
 				} else if (mode == ERASE) {
 					if (255 - sh < v.d) {
 						nv.d = 255 - sh;
-						if (expose_inner) nv.m = inner[v.m];
-					} else if (expose_inner && v.d > 0 && inner[v.m] != v.m) {
+						if (expose_inner) nv.m = inner[mat_of(v)] | (v.m & LIQUID_BIT);
+					} else if (expose_inner && v.d > 0 && inner[mat_of(v)] != mat_of(v)) {
 						paint.push_back({x, y, z}); // solid near the cut: repainted below if the dig removed anything
 						continue;
 					}
 				} else if (sd < 0) {
 					float avg = (old_d(x, y, z) + old_d(x - 1, y, z) + old_d(x + 1, y, z) + old_d(x, y - 1, z) + old_d(x, y + 1, z) + old_d(x, y, z - 1) + old_d(x, y, z + 1)) / 7.0f;
 					nv.d = to_u8(v.d + (avg - v.d) * std::clamp(strength * std::min(-sd * 0.5f, 1.0f), 0.0f, 1.0f));
+					if (nv.d >= 128) nv.m &= 0x7F; // smoothed into solid: no water inside rock
 				}
 				if (nv == v) continue;
 				Voxel *dst = writable(x, y, z);
 				if (!dst) continue; // endless: the chunk is not loaded
-				if (nv.d < v.d) res.removed[v.m] += (v.d - nv.d) / 255.0f;
+				if (nv.d < v.d) res.removed[mat_of(v)] += (v.d - nv.d) / 255.0f;
 				*dst = nv;
+				if (mode == BUILD && water_id >= 0 && material == water_id) { // water fill: density and Hermite data are as they were
+					grow(x, y, z);
+					res.changed = true;
+					continue;
+				}
 				chg[ri(x, y, z)] = 1;
 				grow(x, y, z);
-				res.changed = true;
+				res.changed = dug = true;
 			}
 	if (!res.changed) return res;
-	for (const auto &p : paint) // no chg mark: density is unchanged, so its Hermite edges stay valid
-		if (Voxel *dst = writable(p[0], p[1], p[2])) {
-			dst->m = inner[dst->m];
-			grow(p[0], p[1], p[2]);
-		}
+	if (dug) // no chg mark on the repaint: density is unchanged, so its Hermite edges stay valid
+		for (const auto &p : paint)
+			if (Voxel *dst = writable(p[0], p[1], p[2])) {
+				dst->m = inner[mat_of(*dst)] | (dst->m & LIQUID_BIT);
+				grow(p[0], p[1], p[2]);
+			}
 
 	// Hermite data. Sharp edits store the exact crossing and analytic normal of every edge the shape now
 	// defines; everything else that was touched is erased so it falls back to the density field.
@@ -396,12 +417,14 @@ EditResult Volume::edit(Shape shape, Mode mode, Vec3 c, Vec3 half, const float B
 					hd[1] = (uint8_t)(int8_t)std::lround(n.x * 127);
 					hd[2] = (uint8_t)(int8_t)std::lround(n.y * 127);
 				}
-	// A chunk reads samples [16c - 2, 16c + 17], and a written voxel's Hermite edges belong to the cell before it
-	// too. Only chunks that read a voxel the edit wrote are remeshed: the scan box above is 2 cells bigger than
-	// the shape on every side, and remeshing from it would rebuild 2x2x2 chunks (and their collision) for most digs.
+	// A chunk's terrain reads samples [16c - 2, 16c + 17], its water [16c - MESH_PAD, 16c + 15 + MESH_PAD], and a
+	// written voxel's Hermite edges belong to the cell before it too. Only chunks that read a voxel the edit wrote
+	// are remeshed: the scan box above is 2 cells bigger than the shape on every side, and remeshing from it would
+	// rebuild 2x2x2 chunks (and their collision) for most digs.
+	const int pad = water_id >= 0 ? MESH_PAD : 2;
 	for (int i = 0; i < 3; i++) {
-		res.cmin[i] = floordiv(cl[i] - 1 - 3, CHUNK);
-		res.cmax[i] = floordiv(ch[i] + 2, CHUNK);
+		res.cmin[i] = floordiv(cl[i] - 2 - pad, CHUNK);
+		res.cmax[i] = floordiv(ch[i] + pad, CHUNK);
 		if (bounded) {
 			res.cmin[i] = std::max(res.cmin[i], bmin[i]);
 			res.cmax[i] = std::min(res.cmax[i], bmax[i] - 1);
@@ -417,15 +440,29 @@ EditResult Volume::apply_cells(const std::vector<chem::CellChange> &changes) {
 	std::unique_lock lk(mtx);
 	for (const chem::CellChange &c : changes) {
 		const Voxel v = get_unlocked(c.x, c.y, c.z);
-		if (v.d < 128 || v.m != c.from) continue; // stale: a dig or a build got here first
+		const bool water = is_water(v);
+		if (water ? c.from != water_id : v.d < 128 || mat_of(v) != c.from) continue; // stale: a dig or a build got here first
+		const bool to_water = water_id >= 0 && c.to == water_id;
+		if (water && to_water) continue;
 		Voxel *dst = writable(c.x, c.y, c.z); // marks the chunk modified
 		if (!dst) continue; // endless: the chunk is not loaded
 		const bool removed = c.to == chem::REMOVE;
-		if (removed) {
-			res.removed[v.m] += v.d / 255.0f;
+		bool moved = true; // the density changed, so the surface moved
+		if (water) { // freezing fills the voxel; a removal drains it (density and Hermite data untouched)
+			if (removed) {
+				dst->m = mat_of(v);
+				moved = false;
+			} else {
+				*dst = {255, (uint8_t)c.to};
+			}
+		} else if (to_water) { // melting leaves water standing where the solid was; no debris
+			*dst = {0, (uint8_t)(LIQUID_BIT | mat_of(v))};
+		} else if (removed) {
+			res.removed[mat_of(v)] += v.d / 255.0f;
 			dst->d = 0;
 		} else {
 			dst->m = (uint8_t)c.to;
+			moved = false;
 		}
 		const int p[3] = {c.x, c.y, c.z};
 		for (int i = 0; i < 3; i++) {
@@ -433,8 +470,8 @@ EditResult Volume::apply_cells(const std::vector<chem::CellChange> &changes) {
 			ch[i] = std::max(ch[i], p[i]);
 		}
 		// A material-only change keeps the density field, so the surface's Hermite edges stay exact, as edit()'s
-		// paint path does. Only removal moves the surface and must clear them.
-		if (removed)
+		// paint path does. Removal, freezing and melting move the surface and must clear them.
+		if (moved)
 			for (int a = 0; a < 3; a++) // the six edges of this voxel: the ones it starts, and the ones before it
 				for (int back = 0; back < 2; back++) {
 					int e[3] = {c.x, c.y, c.z};
@@ -444,9 +481,10 @@ EditResult Volume::apply_cells(const std::vector<chem::CellChange> &changes) {
 		res.changed = true;
 	}
 	if (!res.changed) return res;
+	const int pad = water_id >= 0 ? MESH_PAD : 2;
 	for (int i = 0; i < 3; i++) { // as edit(): a written voxel moves the mesh of the chunks that read it
-		res.cmin[i] = floordiv(cl[i] - 1 - 3, CHUNK);
-		res.cmax[i] = floordiv(ch[i] + 2, CHUNK);
+		res.cmin[i] = floordiv(cl[i] - 2 - pad, CHUNK);
+		res.cmax[i] = floordiv(ch[i] + pad, CHUNK);
 		if (bounded) {
 			res.cmin[i] = std::max(res.cmin[i], bmin[i]);
 			res.cmax[i] = std::min(res.cmax[i], bmax[i] - 1);
@@ -466,9 +504,9 @@ SdfGrid Volume::capture(const SdfGrid &shape, int power) const {
 			for (int x = 0; x < shape.n[0]; x++, k++) {
 				const Voxel v = get_unlocked(ox + x, oy + y, oz + z);
 				const float cut = shape.sd[k] / SdfGrid::SD_SCALE; // cells
-				const float solid = hardness[v.m] > power ? 1.0f : (127.5f - v.d) / 127.5f; // what the erase leaves stays out
+				const float solid = hardness[mat_of(v)] > power ? 1.0f : (127.5f - v.d) / 127.5f; // what the erase leaves stays out
 				out.sd[k] = (int8_t)std::clamp((int)std::lround(std::max(solid, cut) * SdfGrid::SD_SCALE), -127, 127);
-				out.mat[k] = expose_inner && cut > -2.0f ? inner[v.m] : v.m;
+				out.mat[k] = expose_inner && cut > -2.0f ? inner[mat_of(v)] : mat_of(v);
 			}
 	return out;
 }
@@ -524,17 +562,43 @@ float Volume::density_unlocked(Vec3 p) const {
 	return sum;
 }
 
-RayHit Volume::raycast(Vec3 o, Vec3 dir, float max_dist) const {
+RayHit Volume::raycast(Vec3 o, Vec3 dir, float max_dist, bool hit_liquid) const {
 	std::shared_lock lk(mtx);
-	return raycast_unlocked(o, dir, max_dist);
+	return raycast_unlocked(o, dir, max_dist, hit_liquid);
 }
 
-RayHit Volume::raycast_unlocked(Vec3 o, Vec3 dir, float max_dist) const {
+bool Volume::water_at_unlocked(Vec3 p) const {
+	return is_water(get_unlocked((int)std::lround(p.x / cell), (int)std::lround(p.y / cell), (int)std::lround(p.z / cell)));
+}
+
+bool Volume::in_liquid(Vec3 p) const {
+	std::shared_lock lk(mtx);
+	return water_at_unlocked(p);
+}
+
+float Volume::liquid_level(Vec3 p) const {
+	std::shared_lock lk(mtx);
+	if (!water_at_unlocked(p)) return std::nanf("");
+	const int x = (int)std::lround(p.x / cell), z = (int)std::lround(p.z / cell);
+	int j = (int)std::lround(p.y / cell);
+	while (is_water(get_unlocked(x, j + 1, z))) j++;
+	return (j + 0.5f) * cell;
+}
+
+RayHit Volume::raycast_unlocked(Vec3 o, Vec3 dir, float max_dist, bool hit_liquid) const {
 	RayHit r;
 	dir = dir.norm();
 	const float step = cell * 0.5f;
 	float prev = 0;
 	for (float t = 0; t <= max_dist; prev = t, t += step) {
+		if (hit_liquid && water_at_unlocked(o + dir * t)) {
+			r.hit = true;
+			r.pos = o + dir * t;
+			const Vec3 up = r.pos + Vec3(0, cell, 0);
+			r.normal = (!water_at_unlocked(up) && dir.y < 0) ? Vec3(0, 1, 0) : dir * -1.0f;
+			r.material = water_id;
+			return r;
+		}
 		if (density_unlocked(o + dir * t) < 127.5f) continue;
 		float a = prev, b = t;
 		for (int i = 0; i < 8; i++) {
@@ -552,7 +616,7 @@ RayHit Volume::raycast_unlocked(Vec3 o, Vec3 dir, float max_dist) const {
 			Voxel v = get_unlocked(x + (c & 1), y + ((c >> 1) & 1), z + (c >> 2));
 			if (v.d >= best.d) best = v;
 		}
-		r.material = best.m;
+		r.material = mat_of(best);
 		return r;
 	}
 	return r;

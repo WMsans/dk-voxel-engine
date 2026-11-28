@@ -96,8 +96,13 @@ bool active(WorldState &st, int k, ChunkKey key) {
 	return true;
 }
 
+// c.visible is the chunk's visibility whether or not it has instances yet: a new instance starts with it.
 void show(WorldState::Chunk &c, bool v) {
-	if (c.instance.is_valid() && v != c.visible) RenderingServer::get_singleton()->instance_set_visible(c.instance, c.visible = v);
+	if (v == c.visible) return;
+	c.visible = v;
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (c.instance.is_valid()) rs->instance_set_visible(c.instance, v);
+	if (c.winstance.is_valid()) rs->instance_set_visible(c.winstance, v);
 }
 
 // Draws the subtree of a level-k chunk: the chunk itself, or its children where it is split. Chunks below one
@@ -211,7 +216,7 @@ int visibility_errors(WorldState &st) {
 	const int K = (int)st.far.size();
 	int bad = 0;
 	auto check = [&](int k, const WorldState::Chunk &c) {
-		if (!c.instance.is_valid()) return;
+		if (!c.instance.is_valid() && !c.winstance.is_valid()) return;
 		bool want = st.shown && !children_meshed(st, k, c.key);
 		ChunkKey key = c.key;
 		for (int l = k; want && l < K; l++) {
@@ -264,6 +269,7 @@ bool stream_far(WorldState &st) {
 						if (!fresh) continue;
 						WorldState::Chunk &nc = it->second;
 						nc.key = key;
+						nc.level = (int8_t)k;
 						nc.offset = ctr - Vector3(0.5f, 0.5f, 0.5f) * s;
 						nc.gen_queued = true;
 						WorldState::Job j;

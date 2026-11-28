@@ -1,8 +1,8 @@
 // The simulation core: sparse per-cell field deviations, elements and zones. Godot-free (see selftest.cpp).
 //
-// Only solid voxels (density >= 128) hold state. A cell is active while any field's |deviation| is at or
-// above that field's epsilon, and a chunk with no active cells frees its storage. Rules only ever see the
-// copied voxels of a tick, never the Volume.
+// Solid voxels (density >= 128) and water voxels hold state; a water cell has water_id's material and props.
+// A cell is active while any field's |deviation| is at or above that field's epsilon, and a chunk with no
+// active cells frees its storage. Rules only ever see the copied voxels of a tick, never the Volume.
 #pragma once
 #include "chem_registry.gen.h"
 #include "core/chemistry/chem.h"
@@ -49,8 +49,8 @@ public:
 
 	explicit Sim(float cell);
 
-	// A whole body (a torn fragment): one state for the piece, exchanging with the solid cells inside its
-	// sphere. `v` is absolute, like an element's target.
+	// A whole body (a torn fragment): one state for the piece, exchanging with the cells (solid or water)
+	// inside its sphere. `v` is absolute, like an element's target.
 	struct Body {
 		uint8_t material;
 		Vec3 center;
@@ -61,6 +61,11 @@ public:
 
 	MaterialProps props[256];
 	World world;
+	int water_id = -1; // the material set's liquid (Volume::water_id); -1 = none
+	bool holds_state(Voxel v) const { return v.d >= 128 || (water_id >= 0 && has_liquid_bit(v)); }
+	uint8_t material_of(Voxel v) const { return water_id >= 0 && has_liquid_bit(v) ? (uint8_t)water_id : mat_of(v); } // chemistry material
+	bool water_at(int x, int y, int z) const { return water_id >= 0 && has_liquid_bit(voxel_at(x, y, z)); }
+	bool touches_water(int x, int y, int z) const; // the cell or one of its 6 neighbours is water
 
 	// `id` > 0 inserts under the caller's id: the Godot side hands element ids out on the main thread, so
 	// add_element() there can return before this thread applies the op. 0 = take the next id.
@@ -101,7 +106,7 @@ public:
 				const int x = k.x * CHUNK + (idx & 15), y = k.y * CHUNK + ((idx >> 4) & 15), z = k.z * CHUNK + (idx >> 8);
 				if (!in_zone(x, y, z)) continue;
 				if (!skipped.empty() && skipped.count(key(x, y, z))) continue;
-				const uint8_t m = sm->vox[idx].m;
+				const uint8_t m = material_of(sm->vox[idx]);
 				Cell cell{x, y, z, m, &c.v[idx][0], &c.dv[idx], props[m]};
 				f(cell);
 			}
@@ -110,9 +115,9 @@ public:
 
 	float absolute(const Cell &c, FieldId f) const;
 	void set_absolute(Cell &c, FieldId f, float a);
-	// Null when air or the chunk was not copied this tick. The returned Cell is valid until the next call.
+	// Null when dry air or the chunk was not copied this tick. The returned Cell is valid until the next call.
 	Cell *neighbor(const Cell &c, int dx, int dy, int dz);
-	void activate(int x, int y, int z); // marks a solid cell active, creating its storage
+	void activate(int x, int y, int z); // marks a cell that holds state active, creating its storage
 	void transition(const Cell &c, int16_t to);
 	float field(int x, int y, int z, FieldId f) const; // deviation, 0 if no storage (tests, snapshot)
 	size_t chunk_count() const;
@@ -164,7 +169,7 @@ private:
 
 	const Sample *sample(const ChunkKey &k) const;
 	Voxel voxel_at(int x, int y, int z) const;
-	Cell *cell_at(int x, int y, int z); // null when the voxel is air (or its chunk was not copied)
+	Cell *cell_at(int x, int y, int z); // null when the voxel holds no state (dry air, or its chunk was not copied)
 	static int local(int x, int y, int z) { return (x & 15) | ((y & 15) << 4) | ((z & 15) << 8); }
 	static uint64_t key(int x, int y, int z);
 

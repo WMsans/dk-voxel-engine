@@ -1,0 +1,14 @@
+[remap]
+
+importer="glsl"
+type="RDShaderFile"
+uid="uid://birycbkywvpm3"
+path="res://.godot/imported/scene_color.glsl-aa2c3d89030ff43db00b623ca841a118.res"
+
+[deps]
+
+source_file="res://addons/dk_voxel/water/scene_color.glsl"
+dest_files=["res://.godot/imported/scene_color.glsl-aa2c3d89030ff43db00b623ca841a118.res"]
+
+[params]
+

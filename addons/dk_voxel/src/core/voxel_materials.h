@@ -52,6 +52,7 @@ class VoxelMaterialDef : public Resource {
 	float freeze_temperature = 0.0f;
 	bool freeze_temperature_enabled = false;
 	int frozen_material = -1;
+	bool liquid = false; // the set's water: its index is the world's water id (at most one per set)
 
 public:
 	void set_name(const String &p_name) { name = p_name; emit_changed(); }
@@ -105,6 +106,8 @@ public:
 	float get_metallic() const { return metallic; }
 	void set_emission(float p_emission) { emission = p_emission; emit_changed(); }
 	float get_emission() const { return emission; }
+	void set_liquid(bool v) { liquid = v; emit_changed(); }
+	bool get_liquid() const { return liquid; }
 	void set_hardness(int p_hardness) { hardness = CLAMP(p_hardness, 0, 255); emit_changed(); }
 	int get_hardness() const { return hardness; }
 	void set_inner_material(int p_id) { inner_material = CLAMP(p_id, -1, 255); emit_changed(); }
@@ -144,7 +147,9 @@ namespace dkv {
 // Def for a material id: entry `id` if the set has one, else entry 0 (a non-empty set), else a default grey
 // zero-hardness def.
 Ref<VoxelMaterialDef> material_def(const Ref<VoxelMaterialSet> &set, int id);
-// Copies the set's hardness and inner-material tables, and the world's expose_inner flag, into the volume.
+// Copies the set's hardness and inner-material tables, and the world's expose_inner flag, into the volume. Sets the
+// water id (the first liquid def; a second is reported and ignored) on every volume and the Sim, remeshing all
+// loaded chunks when it changed.
 void apply_material_rules(WorldState &st);
 // Copies the set's chemistry properties into the chemistry Sim's props (through ChemState: the Sim is the
 // chemistry thread's). Inert defaults for every entry, as if no set named chemistry at all.
