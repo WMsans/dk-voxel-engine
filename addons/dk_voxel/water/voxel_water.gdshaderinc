@@ -24,7 +24,10 @@
 
 #include "res://addons/dk_voxel/water/water_waves.gdshaderinc"
 
-uniform vec3 water_color : source_color = vec3(0.13, 0.20, 0.27);
+uniform vec3 water_color : source_color = vec3(0.06, 0.28, 0.36);
+// Absorption of what is seen through the water, per channel and per metre (red dies first): the bed takes the water's
+// colour with depth instead of showing through it as if the water were a faint grey tint.
+uniform vec3 absorption = vec3(0.30, 0.10, 0.07);
 uniform float refraction_intensity = 2.0;
 // Top faces fade in over this much water depth below the surface (metres), so shores have no line.
 uniform float shore_fade_depth = 0.75;
@@ -218,7 +221,7 @@ void fragment() {
 			vec3 bed_w = (INV_VIEW_MATRIX * vec4(bed, 1.0)).xyz;
 			caustic += caustic_w * (water_caustic(bed_w.xz, TIME) - 0.5);
 		}
-		vec3 scene = texture(scene_color_tex, uv).rgb;
+		vec3 scene = texture(scene_color_tex, uv).rgb * exp(-absorption * max(t, 0.0));
 		// From below: past the critical angle (refract gives 0) the surface mirrors the fogged water below, the
 		// water colour, whatever is above it. Inside, the copy's sky is under the water fog (VoxelUnderwater fogs
 		// the sky), so the sky gradient along the refracted ray is drawn instead: Snell's window.

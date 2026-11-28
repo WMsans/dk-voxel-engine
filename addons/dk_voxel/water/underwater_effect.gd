@@ -13,15 +13,15 @@
 class_name VoxelUnderwaterEffect
 extends CompositorEffect
 
-## Multiplies the image (linear, before tonemapping).
-@export var tint := Color(0.80 * 0.85, 0.87 * 0.85, 0.97 * 0.85)
-## Strength of the screen-uv wobble; 1 = 0.00035 of the screen at most.
+## Multiplies the image (linear, before tonemapping): water eats the warm end, leaving a deep cyan cast.
+@export var tint := Color(0.34 * 0.85, 0.62 * 0.85, 0.74 * 0.85)
+## Strength of the screen-uv wobble; 1 = 0.0008 of the screen at most, per octave.
 @export var wobble := 2.0
 
 # Set by VoxelUnderwater each frame while underwater.
 var water_level := 0.0 # world y of the camera's water
 var wave_speed := 1.0 # the water material's
-var fog_density := 1.0 / 48.0 # k of the water fog 1 - e^(-(k d)^2)
+var fog_density := 1.0 / 16.0 # k of the water fog 1 - e^(-(k d)^2)
 var time := 0.0 # seconds
 var normal_tex: Texture2D # the water's wave normal map; null = no caustics
 

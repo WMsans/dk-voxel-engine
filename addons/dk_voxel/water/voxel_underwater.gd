@@ -29,9 +29,9 @@ const SHADER_UNDER := preload("res://addons/dk_voxel/water/voxel_water_under.gds
 @export var environment: Environment
 @export var effect: VoxelUnderwaterEffect
 ## The dark water colour the fog goes to.
-@export var fog_color := Color(0.13, 0.20, 0.27)
-## k in the fog 1 - e^(-(k d)^2), d in metres: 1/48 is Unbound's (63 % fog at 48 m).
-@export var fog_density := 1.0 / 48.0
+@export var fog_color := Color(0.06, 0.28, 0.36)
+## k in the fog 1 - e^(-(k d)^2), d in metres: 1/16 is 63 % fog at 16 m, close to a pond's visibility.
+@export var fog_density := 1.0 / 16.0
 
 var is_underwater := false
 var _env: Environment # the environment switched to water fog, while underwater

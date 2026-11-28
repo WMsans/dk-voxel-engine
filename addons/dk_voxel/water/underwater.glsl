@@ -57,7 +57,9 @@ void main() {
 		return;
 	}
 	vec2 uv = (vec2(p) + 0.5) / vec2(pc.size);
-	uv += 0.00035 * pc.wobble * sin((uv.x + uv.y) * 25.0 + 3.0 * pc.time);
+	// Two octaves: one slow swell over the frame plus a faster one that reads as ripple.
+	uv += 0.0008 * pc.wobble * (sin((uv.x + uv.y) * 25.0 + 3.0 * pc.time)
+			+ 0.6 * sin((uv.x * 2.3 - uv.y * 1.7) * 11.0 + 2.2 * pc.time));
 	vec4 col = textureLod(src, uv, 0.0);
 
 	// Caustics on what lies below the water level (not the sky), from this pixel's own depth. Faded by the fog in
@@ -75,7 +77,7 @@ void main() {
 			vec3 nrm = cross(dx, dy);
 			float up = dot(nrm, nrm) > 0.0 ? abs(normalize(nrm).y) : 1.0;
 			float kd = pc.fog_density * length(wp - pc.cam_pos.xyz);
-			col.rgb *= 1.0 + (water_caustic(wp.xz, pc.time, lod) - 0.5) * exp(-kd * kd) * smoothstep(0.3, 0.7, up);
+			col.rgb *= 1.0 + (water_caustic(wp.xz, pc.time, lod) - 0.5) * 1.6 * exp(-kd * kd) * smoothstep(0.3, 0.7, up);
 		}
 	}
 	imageStore(dst, p, col * vec4(pc.tint.rgb, 1.0));
