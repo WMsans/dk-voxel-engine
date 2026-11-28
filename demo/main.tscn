@@ -43,7 +43,6 @@ sky = SubResource("Sky_demo")
 ambient_light_source = 2
 ambient_light_color = Color(0.46, 0.52, 0.66, 1)
 ambient_light_energy = 0.75
-reflected_light_source = 1
 tonemap_mode = 4
 ssao_enabled = true
 ssao_radius = 1.6

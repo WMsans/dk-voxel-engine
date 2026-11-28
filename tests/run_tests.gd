@@ -321,9 +321,13 @@ func demo_checks() -> void:
 	var main_env := (main_scene.get_node("WorldEnvironment") as WorldEnvironment).environment
 	check(not terrain.shader.code.contains("specular_disabled") and sun_light.light_specular > 0.0
 			and main_env.reflected_light_source != Environment.REFLECTION_SOURCE_DISABLED, "demo: without the cel look the terrain has specular")
-	main_scene.light_for_cel()
+	var cel: CelEffect = (main_scene.get_node("WorldEnvironment") as WorldEnvironment).compositor.compositor_effects[0]
+	main_scene.light_for_cel(cel)
 	check(terrain.shader.code.contains("specular_disabled") and sun_light.light_specular == 0.0
-			and main_env.reflected_light_source == Environment.REFLECTION_SOURCE_DISABLED, "demo: the cel look lights without specular")
+			and main_env.reflected_light_source != Environment.REFLECTION_SOURCE_DISABLED, "demo: the cel look drops direct specular, keeps reflections")
+	cel.reflections = false
+	main_scene.light_for_cel(cel)
+	check(main_env.reflected_light_source == Environment.REFLECTION_SOURCE_DISABLED, "demo: CelEffect.reflections off drops the reflections too")
 	main_scene.free()
 
 	# --- materials.tres ---

@@ -40,6 +40,9 @@ const STEPS: Array[int] = [8, 4, 2, 1, 1]
 ## The water's scene copy, after this effect in the same Compositor: the cel pass writes its result into the copy as
 ## well, which saves the copy its own full-screen read and write. Null = it copies by itself.
 @export var scene_color: VoxelSceneColorEffect
+## Keep the sky reflections on smooth materials under the cel look; off = flat cel light, nothing view-dependent.
+## Read at start by demo/main.gd's light_for_cel().
+@export var reflections := true
 
 var _rd: RenderingDevice
 var _seed_shader: RID

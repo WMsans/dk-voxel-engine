@@ -54,8 +54,9 @@ func _ready() -> void:
 		elif a.begins_with("--profile="):
 			profile = a.trim_prefix("--profile=")
 	level.level_path = LEVEL_PATH
-	if ($WorldEnvironment as WorldEnvironment).compositor.compositor_effects.any(func(e: CompositorEffect) -> bool: return e is CelEffect and e.enabled):
-		light_for_cel()
+	for e in ($WorldEnvironment as WorldEnvironment).compositor.compositor_effects:
+		if e is CelEffect and e.enabled:
+			light_for_cel(e)
 	(world.material as ShaderMaterial).set_shader_parameter(&"leaf_material", LEAVES) # cel shader's scallop marker
 	tools.dug.connect(debris.burst)
 	grab.torn.connect(debris.burst)
@@ -69,13 +70,14 @@ func _ready() -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
-## The cel look (CelEffect) needs view-independent light: Lambert terrain without specular (which also marks the
-## leaves for the scallop pass), no sun highlight, no reflections. The scene itself lights for PBR, so the roughness
-## maps show, and this runs only while the effect is on.
-func light_for_cel() -> void:
+## The cel look (CelEffect) wants view-independent direct light: Lambert terrain without specular (which also marks
+## the leaves for the scallop pass) and no sun highlight. Sky reflections stay unless the effect's `reflections` is
+## off. The scene itself lights for PBR, and this runs only while the effect is on.
+func light_for_cel(cel: CelEffect) -> void:
 	(($World as VoxelWorld).material as ShaderMaterial).shader = preload("res://demo/cel/voxel_terrain_cel.gdshader")
 	($Sun as DirectionalLight3D).light_specular = 0.0
-	($WorldEnvironment as WorldEnvironment).environment.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+	if not cel.reflections:
+		($WorldEnvironment as WorldEnvironment).environment.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 
 
 func _new_world(world_seed: int) -> void:
