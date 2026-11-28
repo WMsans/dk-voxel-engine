@@ -6,7 +6,7 @@
 [ext_resource type="Script" uid="uid://d35teojhu51ei" path="res://demo/player.gd" id="3_player"]
 [ext_resource type="Script" uid="uid://nc5uhbtmsxbw" path="res://demo/hud.gd" id="4_hud"]
 [ext_resource type="VoxelMaterialSet" uid="uid://d1tvfsxrck1cn" path="res://demo/materials.tres" id="5_mats"]
-[ext_resource type="Shader" uid="uid://wwytu2krken8" path="res://demo/cel/voxel_terrain_cel.gdshader" id="6_shader"]
+[ext_resource type="Shader" uid="uid://btm5lbw3oouf8" path="res://addons/dk_voxel/voxel_terrain.gdshader" id="6_shader"]
 [ext_resource type="PackedScene" path="res://demo/bomb.tscn" id="7_bomb"]
 [ext_resource type="Script" uid="uid://ct5o6ierttuf" path="res://demo/cel/cel_effect.gd" id="10_cel"]
 [ext_resource type="Script" uid="uid://ckcsn6i6nvtqr" path="res://demo/voxel_tools.gd" id="11_tools"]
@@ -14,9 +14,9 @@
 [ext_resource type="Script" uid="uid://bqbxtjuv1xrj6" path="res://demo/voxel_grab.gd" id="13_grab"]
 [ext_resource type="Script" uid="uid://cef8tuujsuq7q" path="res://demo/voxel_flames.gd" id="14_flames"]
 [ext_resource type="Material" path="res://demo/water_material.tres" id="15_water"]
-[ext_resource type="Script" path="res://addons/dk_voxel/water/scene_color_effect.gd" id="16_scene_color"]
-[ext_resource type="Script" path="res://addons/dk_voxel/water/underwater_effect.gd" id="17_underwater_fx"]
-[ext_resource type="Script" path="res://addons/dk_voxel/water/voxel_underwater.gd" id="18_underwater"]
+[ext_resource type="Script" uid="uid://df3sj4txwnqqu" path="res://addons/dk_voxel/water/scene_color_effect.gd" id="16_scene_color"]
+[ext_resource type="Script" uid="uid://gjy57t31lqj0" path="res://addons/dk_voxel/water/underwater_effect.gd" id="17_underwater_fx"]
+[ext_resource type="Script" uid="uid://c1tog066sqmyk" path="res://addons/dk_voxel/water/voxel_underwater.gd" id="18_underwater"]
 [ext_resource type="ArrayMesh" path="res://demo/shards/shard_0.res" id="s0"]
 [ext_resource type="ArrayMesh" path="res://demo/shards/shard_1.res" id="s1"]
 [ext_resource type="ArrayMesh" path="res://demo/shards/shard_2.res" id="s2"]
@@ -41,13 +41,13 @@ sky_material = SubResource("ProceduralSkyMaterial_sky")
 background_mode = 2
 sky = SubResource("Sky_demo")
 ambient_light_source = 2
-ambient_light_color = Color(0.45, 0.45, 0.45, 1)
-ambient_light_energy = 0.7
+ambient_light_color = Color(0.46, 0.52, 0.66, 1)
+ambient_light_energy = 0.75
 reflected_light_source = 1
 tonemap_mode = 4
 ssao_enabled = true
 ssao_radius = 1.6
-ssao_intensity = 2.2
+ssao_intensity = 1.1
 glow_enabled = true
 glow_intensity = 0.6
 glow_bloom = 0.05
@@ -65,6 +65,8 @@ resource_local_to_scene = false
 resource_name = ""
 enabled = true
 effect_callback_type = 3
+access_resolved_color = false
+access_resolved_depth = false
 needs_motion_vectors = false
 needs_normal_roughness = false
 script = ExtResource("16_scene_color")
@@ -75,6 +77,8 @@ resource_local_to_scene = false
 resource_name = ""
 enabled = true
 effect_callback_type = 3
+access_resolved_color = false
+access_resolved_depth = false
 needs_motion_vectors = false
 needs_normal_roughness = false
 script = ExtResource("10_cel")
@@ -98,16 +102,33 @@ compositor_effects = Array[CompositorEffect]([SubResource("CompositorEffect_cel"
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_terrain"]
 render_priority = 0
 shader = ExtResource("6_shader")
-shader_parameter/leaf_material = -1
 shader_parameter/color_a = PackedColorArray(0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1)
 shader_parameter/color_b = PackedColorArray(0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1)
 shader_parameter/params = PackedVector4Array(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 shader_parameter/normal_strength = 1.0
 shader_parameter/rim = 0.35
+shader_parameter/object_space = false
+shader_parameter/chem_origin = Vector3(0, 0, 0)
+shader_parameter/chem_size = 0.0
 
 [sub_resource type="CapsuleShape3D" id="CapsuleShape3D_player"]
 radius = 0.4
 height = 1.7
+
+[sub_resource type="Gradient" id="Gradient_flame"]
+offsets = PackedFloat32Array(0, 0.4, 1)
+colors = PackedColorArray(1, 0.9, 0.4, 1, 1, 0.45, 0.1, 0.8, 0.2, 0.06, 0.02, 0)
+
+[sub_resource type="GradientTexture1D" id="GradientTexture1D_flame"]
+gradient = SubResource("Gradient_flame")
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_flame"]
+gravity = Vector3(0, 0.8, 0)
+damping_min = 0.5
+damping_max = 1.0
+scale_min = 0.6
+scale_max = 1.1
+color_ramp = SubResource("GradientTexture1D_flame")
 
 [sub_resource type="Gradient" id="Gradient_flame_lick"]
 offsets = PackedFloat32Array(0, 0.5, 1)
@@ -115,8 +136,6 @@ colors = PackedColorArray(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0)
 
 [sub_resource type="GradientTexture2D" id="GradientTexture2D_flame_lick"]
 gradient = SubResource("Gradient_flame_lick")
-width = 64
-height = 64
 fill = 1
 fill_from = Vector2(0.5, 0.5)
 fill_to = Vector2(0.5, 0)
@@ -134,21 +153,6 @@ billboard_mode = 1
 material = SubResource("StandardMaterial3D_flame")
 size = Vector2(0.35, 0.35)
 
-[sub_resource type="Gradient" id="Gradient_flame"]
-offsets = PackedFloat32Array(0, 0.4, 1)
-colors = PackedColorArray(1, 0.9, 0.4, 1, 1, 0.45, 0.1, 0.8, 0.2, 0.06, 0.02, 0)
-
-[sub_resource type="GradientTexture1D" id="GradientTexture1D_flame"]
-gradient = SubResource("Gradient_flame")
-
-[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_flame"]
-gravity = Vector3(0, 0.8, 0)
-damping_min = 0.5
-damping_max = 1.0
-scale_min = 0.6
-scale_max = 1.1
-color_ramp = SubResource("GradientTexture1D_flame")
-
 [node name="Main" type="Node3D" unique_id=1780926282]
 script = ExtResource("1_main")
 
@@ -160,7 +164,6 @@ compositor = SubResource("Compositor_cel")
 transform = Transform3D(0.8191522, 0.38379726, -0.42625028, 0, 0.743145, 0.6691304, 0.5735762, -0.5481196, 0.60874885, 0, 0, 0)
 light_color = Color(1, 0.94, 0.82, 1)
 light_energy = 1.3
-light_specular = 0.0
 shadow_enabled = true
 shadow_bias = 0.04
 shadow_normal_bias = 1.4
@@ -168,10 +171,10 @@ directional_shadow_max_distance = 160.0
 
 [node name="World" type="VoxelWorld" parent="." unique_id=1571118196]
 material = SubResource("ShaderMaterial_terrain")
-material_set = ExtResource("5_mats")
 water_material = ExtResource("15_water")
+material_set = ExtResource("5_mats")
 
-[node name="Underwater" type="Node" parent="." node_paths=PackedStringArray("world")]
+[node name="Underwater" type="Node" parent="." unique_id=873659263 node_paths=PackedStringArray("world")]
 script = ExtResource("18_underwater")
 world = NodePath("../World")
 effect = SubResource("CompositorEffect_underwater")
@@ -215,15 +218,15 @@ world = NodePath("../../World")
 tools = NodePath("../Tools")
 camera = NodePath("../Camera3D")
 
-[node name="Flames" type="GPUParticles3D" parent="." node_paths=PackedStringArray("world", "camera")]
-script = ExtResource("14_flames")
-world = NodePath("../World")
-camera = NodePath("../Player/Camera3D")
+[node name="Flames" type="GPUParticles3D" parent="." unique_id=231825680 node_paths=PackedStringArray("world", "camera")]
 emitting = false
 amount = 576
 lifetime = 0.6
 process_material = SubResource("ParticleProcessMaterial_flame")
 draw_pass_1 = SubResource("QuadMesh_flame")
+script = ExtResource("14_flames")
+world = NodePath("../World")
+camera = NodePath("../Player/Camera3D")
 
 [node name="HUD" type="CanvasLayer" parent="." unique_id=1328889621 node_paths=PackedStringArray("world")]
 script = ExtResource("4_hud")

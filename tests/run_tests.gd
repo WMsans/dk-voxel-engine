@@ -314,6 +314,18 @@ func water_checks() -> void:
 ## Chemistry Task 9: the demo's materials.tres content, its four element tools, and the grab's fragment
 ## tracking (a torn chunk burns out and is dropped; a fused one is untracked).
 func demo_checks() -> void:
+	# --- main.tscn's light: PBR as shipped (the roughness maps need specular), the cel rig only for CelEffect ---
+	var main_scene: Node = load("res://demo/main.tscn").instantiate()
+	var terrain := (main_scene.get_node("World") as VoxelWorld).material as ShaderMaterial
+	var sun_light := main_scene.get_node("Sun") as DirectionalLight3D
+	var main_env := (main_scene.get_node("WorldEnvironment") as WorldEnvironment).environment
+	check(not terrain.shader.code.contains("specular_disabled") and sun_light.light_specular > 0.0
+			and main_env.reflected_light_source != Environment.REFLECTION_SOURCE_DISABLED, "demo: without the cel look the terrain has specular")
+	main_scene.light_for_cel()
+	check(terrain.shader.code.contains("specular_disabled") and sun_light.light_specular == 0.0
+			and main_env.reflected_light_source == Environment.REFLECTION_SOURCE_DISABLED, "demo: the cel look lights without specular")
+	main_scene.free()
+
 	# --- materials.tres ---
 	var demo: VoxelMaterialSet = load("res://demo/materials.tres")
 	var mats := demo.materials

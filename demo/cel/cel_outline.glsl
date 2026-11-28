@@ -48,9 +48,10 @@ float roughness(ivec2 c) {
 	return (w > 0.5 ? 1.0 - w : w) / (127.0 / 255.0);
 }
 
-// voxel_terrain_cel.gdshader marks leaves with roughness 0.25 + 0.5 * bump profile; everything else is 1.0.
+// voxel_terrain_cel.gdshader marks leaves with roughness 0.92 + 0.08 * bump profile, and keeps every material
+// under 0.9, so one threshold finds them and the profile still shapes each scallop.
 bool is_leaf(ivec2 c) {
-	return abs(roughness(c) - 0.5) < 0.26;
+	return roughness(c) > 0.91;
 }
 
 float depth(ivec2 c) {
@@ -89,7 +90,7 @@ ivec2 leaf_source(ivec2 c) {
 	if (!(d < p.leaf_bump_px + 1.0) || !is_leaf(s)) {
 		return c;
 	}
-	float profile = clamp((roughness(s) - 0.25) / 0.5, 0.0, 1.0);
+	float profile = clamp((roughness(s) - 0.92) / 0.08, 0.0, 1.0);
 	if (d >= p.leaf_bump_px * profile) {
 		return c;
 	}

@@ -1,7 +1,8 @@
 ## The demo's cel look as one pre-transparent compute effect: cel bands, outlines and scalloped leaf edges.
 ## Before the transparent pass, so water and flames are drawn over the cel image untouched. Add it to the Compositor
 ## of the WorldEnvironment or Camera3D. The scene must light the cel way (Lambert, no specular, flat ambient, hard
-## shadows) and mark leaves in roughness (voxel_terrain_cel.gdshader).
+## shadows) and mark leaves in roughness (voxel_terrain_cel.gdshader); demo/main.gd's light_for_cel() does that
+## at start when this effect is enabled, otherwise the demo keeps its PBR light.
 ##
 ## Godot 4.7 copies the screen texture for hint_screen_texture after POST_SKY and before PRE_TRANSPARENT, so a
 ## transparent shader reading it sees the image without the cel look (water reads its own copy instead).
@@ -22,7 +23,9 @@ extends CompositorEffect
 const STEPS: Array[int] = [8, 4, 2, 1, 1]
 
 ## Luminance (x) to banded colour. Keep its gradient on constant interpolation for hard steps; tint the dark
-## stops for coloured shadows.
+## stops for coloured shadows. The demo's stops are packed from 0.05 to 0.3 because that is where its terrain
+## lands (0.1 lit only by the sky fill, 0.35 in sun): too few stops there and the shadow side flattens to one
+## band; place a change in the light rig or the sun/sky balance and they need re-placing.
 @export var ramp: Texture2D = preload("res://demo/cel/cel_ramp.tres")
 @export var outline_color := Color(0.05, 0.05, 0.08, 1.0)
 ## Line width in screen pixels.
@@ -59,6 +62,8 @@ func _init() -> void:
 
 func _init_rd() -> void:
 	_rd = RenderingServer.get_rendering_device()
+	if not _rd:
+		return # headless: no RenderingDevice, and every other method checks _rd
 	_seed_shader = _rd.shader_create_from_spirv(load("res://demo/cel/leaf_seed.glsl").get_spirv())
 	_seed_pipeline = _rd.compute_pipeline_create(_seed_shader)
 	_cel_shader = _rd.shader_create_from_spirv(load("res://demo/cel/cel_outline.glsl").get_spirv())

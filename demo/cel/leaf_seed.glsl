@@ -1,7 +1,7 @@
 #[compute]
 #version 450
 
-// Jump flood over leaf pixels (roughness 0.25..0.75, see voxel_terrain_cel.gdshader), on a half-resolution
+// Jump flood over leaf pixels (roughness above 0.91, see voxel_terrain_cel.gdshader), on a half-resolution
 // grid: cell h stands for full-resolution pixels 2h .. 2h + 1. The flood is bound by memory traffic, so a
 // quarter of the pixels is most of the saving; seeds stay exact full-resolution leaf pixels, so
 // cel_outline.glsl still measures each pixel's distance to its seed exactly.
@@ -47,12 +47,13 @@ ivec2 clamp_px(ivec2 c) {
 	return clamp(c, ivec2(0), p.size - 1);
 }
 
+// The leaves' marker band is 0.92..1, every other surface stays under 0.9 (voxel_terrain_cel.gdshader).
 bool is_leaf(ivec2 c) {
 	// Raw buffer: Godot stores roughness * 127/255, mirrored (1 - w) for dynamic
 	// instances. Spatial shaders get this decoded for them; compute doesn't.
 	float w = texelFetch(nr_tex, clamp_px(c), 0).w;
 	float r = (w > 0.5 ? 1.0 - w : w) / (127.0 / 255.0);
-	return abs(r - 0.5) < 0.26;
+	return r > 0.91;
 }
 
 // View distance in metres from the reverse-Z depth buffer (0 = far plane, sky).

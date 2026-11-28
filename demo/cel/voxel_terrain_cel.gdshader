@@ -1,6 +1,7 @@
 // voxel_terrain.gdshader for the cel look (CelEffect).
-// Lambert and no specular, so the cel ramp sees view-independent light. Every surface writes roughness 1.0
-// except the leaves, which write leaf.gdshader's marker 0.25 + 0.5 * bump profile for the scallop pass.
+// Lambert and no specular, so the cel ramp sees view-independent light. Roughness and metallic come from the
+// material set, except for the leaves, which take the top of the roughness range as their marker (the scallop
+// pass reads it out of the normal-roughness buffer, see cel_outline.glsl).
 shader_type spatial;
 render_mode diffuse_lambert, specular_disabled;
 
@@ -28,10 +29,14 @@ float leaf_profile(vec3 world, float view_z, mat4 proj, vec2 viewport) {
 	return mix(lattice_bumps(world, s0), lattice_bumps(world, 2.0 * s0), fract(level));
 }
 
+// Godot packs roughness into 7 bits of the normal-roughness buffer (roughness * 127/255), so the leaf marker
+// only has ~10 steps to carry the bump profile: the scallop radii are quantized to 2 px at leaf_bump_px 20.
+// Everything else is capped below the marker band; materials authored at 0.95..1.0 lose at most 0.05.
+#define LEAF_ROUGHNESS 0.92
+#define LEAF_ROUGHNESS_SPAN 0.08
 #define VOXEL_FRAGMENT_HOOK \
 	bool leaf = (t < 0.5 ? ia : ib) == leaf_material; \
-	ROUGHNESS = leaf ? 0.25 + 0.5 * leaf_profile(vpos, -VERTEX.z, PROJECTION_MATRIX, VIEWPORT_SIZE) : 1.0; \
-	METALLIC = 0.0; \
+	ROUGHNESS = leaf ? LEAF_ROUGHNESS + LEAF_ROUGHNESS_SPAN * leaf_profile(vpos, -VERTEX.z, PROJECTION_MATRIX, VIEWPORT_SIZE) : min(ROUGHNESS, 0.9); \
 	RIM = 0.0;
 
 #include "res://addons/dk_voxel/voxel_terrain.gdshaderinc"
