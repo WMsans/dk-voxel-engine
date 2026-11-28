@@ -1,8 +1,8 @@
 ## The demo's cel look as one pre-transparent compute effect: cel bands, outlines and scalloped leaf edges.
 ## Before the transparent pass, so water and flames are drawn over the cel image untouched. Add it to the Compositor
 ## of the WorldEnvironment or Camera3D. The scene must light the cel way (Lambert, no specular, flat ambient, hard
-## shadows) and mark leaves in roughness (voxel_terrain_cel.gdshader); demo/main.gd's light_for_cel() does that
-## at start when this effect is enabled, otherwise the demo keeps its PBR light.
+## shadows) and mark leaves in roughness (voxel_terrain_cel.gdshader): light() does both, and the demo's
+## WorldEnvironment (cel_environment.gd) calls it at start while this effect is enabled.
 ##
 ## Godot 4.7 copies the screen texture for hint_screen_texture after POST_SKY and before PRE_TRANSPARENT, so a
 ## transparent shader reading it sees the image without the cel look (water reads its own copy instead).
@@ -41,8 +41,9 @@ const STEPS: Array[int] = [8, 4, 2, 1, 1]
 ## well, which saves the copy its own full-screen read and write. Null = it copies by itself.
 @export var scene_color: VoxelSceneColorEffect
 ## Keep the sky reflections on smooth materials under the cel look; off = flat cel light, nothing view-dependent.
-## Read at start by demo/main.gd's light_for_cel().
 @export var reflections := true
+## The material id whose voxels are leaves, scalloped by this pass (-1 = none).
+@export var leaf_material := -1
 
 var _rd: RenderingDevice
 var _seed_shader: RID
@@ -72,6 +73,16 @@ func _init_rd() -> void:
 	_cel_shader = _rd.shader_create_from_spirv(load("res://demo/cel/cel_outline.glsl").get_spirv())
 	_cel_pipeline = _rd.compute_pipeline_create(_cel_shader)
 	_sampler = _rd.sampler_create(RDSamplerState.new()) # nearest: every read is a texelFetch
+
+
+## Lights the scene for this look: the terrain on voxel_terrain_cel.gdshader (Lambert, no specular, leaves marked
+## in roughness), no sun highlight, and no reflections unless `reflections`. Without it the scene keeps its PBR light.
+func light(terrain: ShaderMaterial, sun: Light3D, env: Environment) -> void:
+	terrain.shader = preload("res://demo/cel/voxel_terrain_cel.gdshader")
+	terrain.set_shader_parameter(&"leaf_material", leaf_material)
+	sun.light_specular = 0.0
+	if not reflections:
+		env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 
 
 func _notification(what: int) -> void:

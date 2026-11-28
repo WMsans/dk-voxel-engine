@@ -7,7 +7,7 @@ extends SceneTree
 ##   no_post  without the CelEffect pass
 ##   minimal  no_post, and also without SSAO, SSIL, glow and sun shadows (each only if the scene enables it)
 ##   dry      full without the water (see set_dry()): the pond is in these views
-## then the demo pond (main.gd's views): over it from the shore, grazing across it and toward the sun for the glint,
+## then the demo pond (beauty_shot.gd's views): over it from the shore, grazing across it and toward the sun for the glint,
 ## and under it across the bed, straight up and grazing up at the surface, each "full" and "dry" (the same view with
 ## no water drawn, no scene copy and no underwater look); every row records its render scale and the lowest it hit,
 ## then flies an orbit around the spawn (streaming while rendering), then plays: walks while digging and
@@ -83,10 +83,11 @@ func run_profile(profile: String) -> void:
 		set_dry(main, true) # the demo pond is in these views too: as shipped without it, against a build with no water
 		await measure("%s view%d dry" % [profile, i], world)
 		set_dry(main, false)
-	# The pond (demo/main.gd's --shot views): shore, grazing and sun glint over it, then the three under it, each
+	# The pond (demo/beauty_shot.gd's --shot views): shore, grazing and sun glint over it, then the three under it, each
 	# as shipped and dry (no water drawn, no scene copy, no underwater look), the same view without water.
-	var pv: Array = main.pond_views()
-	var water_views: Array = [pv[0], pv[2], pv[3]] + main.underwater_views()
+	var shots: BeautyShot = main.get_node("BeautyShot")
+	var pv: Array = shots.pond_views()
+	var water_views: Array = [pv[0], pv[2], pv[3]] + shots.underwater_views()
 	for i in water_views.size():
 		var view: Array = water_views[i]
 		await place(world, player, cam, view[0], view[1])

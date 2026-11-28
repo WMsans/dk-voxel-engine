@@ -5,7 +5,7 @@
 shader_type spatial;
 render_mode diffuse_lambert, specular_disabled;
 
-// The material id whose voxels are leaves; demo/world.gd sets it from its LEAVES constant.
+// The material id whose voxels are leaves; CelEffect.light() sets it from its leaf_material.
 uniform int leaf_material = -1;
 // Bump radius in screen pixels, shared with cel_outline.glsl (CelEffect reads the project setting).
 global uniform float leaf_bump_px;

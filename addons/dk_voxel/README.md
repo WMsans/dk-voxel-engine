@@ -15,9 +15,10 @@ The demo's scripts are separate pieces you can copy into a game one at a time. E
 `VoxelWorld` (or nothing) and is wired up in `demo/main.tscn` / `demo/main.gd`:
 `voxel_tools.gd` (dig/build/smooth/bomb tools, `dug` signal), `voxel_debris.gd` (fragments from an edit
 result), `bomb.gd` + `bomb.tscn`, `player.gd` (fly/walk body, no voxel code), `voxel_util.gd` (ground
-raycast, `wait_ready`, glb stamping, shader `prewarm`), `beauty_shot.gd`, `dynamic_resolution.gd` (render
-scale that holds 60 fps), `cel/` (`CelEffect`, the cel/outline/leaf compositor pass). `main.gd` is the
-demo game itself: profiles, spawning, gold, the ruins and trees.
+raycast, `wait_ready`, glb stamping, shader `prewarm`), `beauty_shot.gd` (`--shot` views), `hud.gd` (stats,
+controls, gold), `dynamic_resolution.gd` (render scale that holds 60 fps), `cel/` (`CelEffect`, the
+cel/outline/leaf compositor pass and its light; `cel_environment.gd` applies it). `main.gd` builds the demo
+world: profiles, spawning, the ruins, hut, pond and trees.
 
 ## Using it
 

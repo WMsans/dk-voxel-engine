@@ -17,6 +17,8 @@
 [ext_resource type="Script" uid="uid://df3sj4txwnqqu" path="res://addons/dk_voxel/water/scene_color_effect.gd" id="16_scene_color"]
 [ext_resource type="Script" uid="uid://gjy57t31lqj0" path="res://addons/dk_voxel/water/underwater_effect.gd" id="17_underwater_fx"]
 [ext_resource type="Script" uid="uid://c1tog066sqmyk" path="res://addons/dk_voxel/water/voxel_underwater.gd" id="18_underwater"]
+[ext_resource type="Script" path="res://demo/cel/cel_environment.gd" id="19_cel_env"]
+[ext_resource type="Script" path="res://demo/beauty_shot.gd" id="20_shot"]
 [ext_resource type="ArrayMesh" path="res://demo/shards/shard_0.res" id="s0"]
 [ext_resource type="ArrayMesh" path="res://demo/shards/shard_1.res" id="s1"]
 [ext_resource type="ArrayMesh" path="res://demo/shards/shard_2.res" id="s2"]
@@ -81,6 +83,7 @@ access_resolved_depth = false
 needs_motion_vectors = false
 needs_normal_roughness = false
 script = ExtResource("10_cel")
+leaf_material = 18
 outline_color = Color(0.219, 0.219, 0.3, 1)
 thickness = 2.0
 depth_threshold = 2.0
@@ -155,9 +158,12 @@ size = Vector2(0.35, 0.35)
 [node name="Main" type="Node3D" unique_id=1780926282]
 script = ExtResource("1_main")
 
-[node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=1399757200]
+[node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=1399757200 node_paths=PackedStringArray("world", "sun")]
 environment = SubResource("Environment_demo")
 compositor = SubResource("Compositor_cel")
+script = ExtResource("19_cel_env")
+world = NodePath("../World")
+sun = NodePath("../Sun")
 
 [node name="Sun" type="DirectionalLight3D" parent="." unique_id=1912506566]
 transform = Transform3D(0.8191522, 0.38379726, -0.42625028, 0, 0.743145, 0.6691304, 0.5735762, -0.5481196, 0.60874885, 0, 0, 0)
@@ -227,9 +233,13 @@ script = ExtResource("14_flames")
 world = NodePath("../World")
 camera = NodePath("../Player/Camera3D")
 
-[node name="HUD" type="CanvasLayer" parent="." unique_id=1328889621 node_paths=PackedStringArray("world")]
+[node name="HUD" type="CanvasLayer" parent="." unique_id=1328889621 node_paths=PackedStringArray("world", "player", "tools", "grab", "demo")]
 script = ExtResource("4_hud")
 world = NodePath("../World")
+player = NodePath("../Player")
+tools = NodePath("../Player/Tools")
+grab = NodePath("../Player/Grab")
+demo = NodePath("..")
 
 [node name="Status" type="Label" parent="HUD" unique_id=941977135]
 offset_left = 12.0
@@ -251,3 +261,12 @@ vertical_alignment = 1
 
 [node name="DynamicResolution" type="Node" parent="." unique_id=902114537]
 script = ExtResource("12_drs")
+
+[node name="BeautyShot" type="Node" parent="." node_paths=PackedStringArray("demo", "sun", "hud")]
+script = ExtResource("20_shot")
+demo = NodePath("..")
+sun = NodePath("../Sun")
+hud = NodePath("../HUD")
+
+[connection signal="dug" from="Player/Tools" to="Debris" method="burst"]
+[connection signal="torn" from="Player/Grab" to="Debris" method="burst"]
