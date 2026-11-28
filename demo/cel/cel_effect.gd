@@ -1,7 +1,8 @@
 ## The demo's cel look as one pre-transparent compute effect: cel bands, outlines and scalloped leaf edges.
 ## Before the transparent pass, so water and flames are drawn over the cel image untouched. Add it to the Compositor
 ## of the WorldEnvironment or Camera3D. The scene must light the cel way (Lambert, no specular, flat ambient, hard
-## shadows) and mark leaves in roughness (voxel_terrain_cel.gdshader).
+## shadows) and mark leaves in roughness (voxel_terrain_cel.gdshader): light() does both, and the demo's
+## WorldEnvironment (cel_environment.gd) calls it at start while this effect is enabled.
 ##
 ## Godot 4.7 copies the screen texture for hint_screen_texture after POST_SKY and before PRE_TRANSPARENT, so a
 ## transparent shader reading it sees the image without the cel look (water reads its own copy instead).
@@ -22,7 +23,9 @@ extends CompositorEffect
 const STEPS: Array[int] = [8, 4, 2, 1, 1]
 
 ## Luminance (x) to banded colour. Keep its gradient on constant interpolation for hard steps; tint the dark
-## stops for coloured shadows.
+## stops for coloured shadows. The demo's stops are packed from 0.05 to 0.3 because that is where its terrain
+## lands (0.1 lit only by the sky fill, 0.35 in sun): too few stops there and the shadow side flattens to one
+## band; place a change in the light rig or the sun/sky balance and they need re-placing.
 @export var ramp: Texture2D = preload("res://demo/cel/cel_ramp.tres")
 @export var outline_color := Color(0.05, 0.05, 0.08, 1.0)
 ## Line width in screen pixels.
@@ -37,6 +40,10 @@ const STEPS: Array[int] = [8, 4, 2, 1, 1]
 ## The water's scene copy, after this effect in the same Compositor: the cel pass writes its result into the copy as
 ## well, which saves the copy its own full-screen read and write. Null = it copies by itself.
 @export var scene_color: VoxelSceneColorEffect
+## Keep the sky reflections on smooth materials under the cel look; off = flat cel light, nothing view-dependent.
+@export var reflections := true
+## The material id whose voxels are leaves, scalloped by this pass (-1 = none).
+@export var leaf_material := -1
 
 var _rd: RenderingDevice
 var _seed_shader: RID
@@ -59,11 +66,23 @@ func _init() -> void:
 
 func _init_rd() -> void:
 	_rd = RenderingServer.get_rendering_device()
+	if not _rd:
+		return # headless: no RenderingDevice, and every other method checks _rd
 	_seed_shader = _rd.shader_create_from_spirv(load("res://demo/cel/leaf_seed.glsl").get_spirv())
 	_seed_pipeline = _rd.compute_pipeline_create(_seed_shader)
 	_cel_shader = _rd.shader_create_from_spirv(load("res://demo/cel/cel_outline.glsl").get_spirv())
 	_cel_pipeline = _rd.compute_pipeline_create(_cel_shader)
 	_sampler = _rd.sampler_create(RDSamplerState.new()) # nearest: every read is a texelFetch
+
+
+## Lights the scene for this look: the terrain on voxel_terrain_cel.gdshader (Lambert, no specular, leaves marked
+## in roughness), no sun highlight, and no reflections unless `reflections`. Without it the scene keeps its PBR light.
+func light(terrain: ShaderMaterial, sun: Light3D, env: Environment) -> void:
+	terrain.shader = preload("res://demo/cel/voxel_terrain_cel.gdshader")
+	terrain.set_shader_parameter(&"leaf_material", leaf_material)
+	sun.light_specular = 0.0
+	if not reflections:
+		env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 
 
 func _notification(what: int) -> void:

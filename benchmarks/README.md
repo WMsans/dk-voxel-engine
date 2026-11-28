@@ -20,7 +20,7 @@ Each run prints a table and writes `benchmarks/results/<core|render>_<time>.json
   it), then an orbit with streaming, then `play`: walking while digging at the tools' rate and bombing
   every 1.5 s, lighting the grove with the fire tool's element and circling a 6 m ring inside it while it
   burns, and a fly-mode sprint, with `frames_over_16.7ms`. Between the views and the orbit it measures the demo
-  pond (the `--shot` views from `main.gd`): shore, grazing and sun glint over it, and across, up and grazing up
+  pond (the `--shot` views from `beauty_shot.gd`): shore, grazing and sun glint over it, and across, up and grazing up
   under it, each `full` and `dry` (no water drawn, no scene copy, no underwater look). The fixed views get a
   `dry` row too, since the pond is in them. The demo's `DynamicResolution` stays active, so
   every row records the `render_scale` it ran at, and `render_scale_min`, the lowest during its frames. VSync is off. A tiling window manager can override the
