@@ -39,13 +39,21 @@ func rm_dir(path: String) -> void:
 
 
 ## Waits until every chunk under `aabb` (global) is loaded and meshed at its wanted LOD; with
-## `need_collision`, also until every chunk with a surface has a body.
-func await_ready(w: VoxelWorld, aabb: AABB, need_collision := true, frames := 3000) -> bool:
-	for i in frames:
+## `need_collision`, also until every chunk with a surface has a body. The generation workers run niced, so a busy
+## host slows them without slowing the frame count: this measures progress, not time. It gives up only when the
+## pending count has not dropped for `stall` seconds, which is what a hang looks like.
+func await_ready(w: VoxelWorld, aabb: AABB, need_collision := true, stall := 30.0) -> bool:
+	var last := w.get_pending_count()
+	var until := Time.get_ticks_msec() + int(stall * 1000.0)
+	while Time.get_ticks_msec() < until:
 		if w.is_area_ready(aabb, need_collision):
 			return true
 		await process_frame
-	return false
+		var n := w.get_pending_count()
+		if n < last:
+			last = n
+			until = Time.get_ticks_msec() + int(stall * 1000.0)
+	return w.is_area_ready(aabb, need_collision)
 
 
 ## A material set whose entry `id` is wood with the core selftest's values (ignites at 250 C, burns 3 s at
@@ -108,17 +116,24 @@ func await_chem(seconds: float, f: Callable) -> bool:
 	return f.call()
 
 
-## Waits until the world has applied everything it queued, so stats describe a settled world.
-func await_idle(w: VoxelWorld, frames := 3000) -> bool:
+## Waits until the world has applied everything it queued, so stats describe a settled world: three quiet frames
+## in a row. Progress, not time, for the reason in await_ready().
+func await_idle(w: VoxelWorld, stall := 30.0) -> bool:
 	var quiet := 0
-	for i in frames:
+	var last := w.get_pending_count()
+	var until := Time.get_ticks_msec() + int(stall * 1000.0)
+	while Time.get_ticks_msec() < until:
 		await process_frame
-		if w.get_pending_count() == 0:
+		var n := w.get_pending_count()
+		if n == 0:
 			quiet += 1
 			if quiet >= 3:
 				return true
 		else:
 			quiet = 0
+		if n < last:
+			last = n
+			until = Time.get_ticks_msec() + int(stall * 1000.0)
 	return false
 
 
