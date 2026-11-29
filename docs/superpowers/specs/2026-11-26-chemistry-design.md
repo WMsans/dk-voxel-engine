@@ -221,6 +221,9 @@ world.remove_element(id)
 
 ### Fragments
 
+> Superseded: pieces are live voxel objects with per-cell chemistry and contact passes now — see
+> `2026-11-28-live-fragments-design.md` (`docs/superpowers/specs/`). The one-state body below is gone.
+
 - A `VoxelFragment` gets one state for the whole piece: temperature, wetness, charge, burn. Its chemical
   properties are those of its dominant material by volume (my call: a mostly-stone chunk with a little grass does
   not burn).
