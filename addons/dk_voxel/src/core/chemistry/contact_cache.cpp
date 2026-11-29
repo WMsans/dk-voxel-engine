@@ -54,8 +54,8 @@ struct GridView {
 	float cell = 0.5f;
 
 	Voxel get(int x, int y, int z) const {
-		if (is_terrain) return terrain->get(x, y, z);
-		if ((unsigned)x >= (unsigned)size[0] || (unsigned)y >= (unsigned)size[1] || (unsigned)z >= (unsigned)size[2])
+		if (is_terrain) return terrain ? terrain->get(x, y, z) : Voxel{};
+		if (!vox || (unsigned)x >= (unsigned)size[0] || (unsigned)y >= (unsigned)size[1] || (unsigned)z >= (unsigned)size[2])
 			return Voxel{};
 		return vox[(size_t)x + (size_t)size[0] * ((size_t)y + (size_t)size[1] * (size_t)z)];
 	}
@@ -137,6 +137,8 @@ void box_to_cells(const ContactBody &S, Vec3 wlo, Vec3 whi, int lo[3], int hi[3]
 
 void scan_side(const ContactBody &S, const GridView &sv, const ContactBody &T, const GridView &tv, Vec3 tlo, Vec3 thi,
 		bool s_is_a, std::vector<ContactEntry> &raw) {
+	if (S.is_terrain && (!S.terrain || !S.terrain->vol)) return;
+	if (!S.is_terrain && !sv.vox) return;
 	int lo[3], hi[3];
 	box_to_cells(S, tlo, thi, lo, hi);
 	if (lo[0] > hi[0] || lo[1] > hi[1] || lo[2] > hi[2]) return;
@@ -222,11 +224,14 @@ const std::vector<ContactEntry> &ContactCache::list(const ContactBody &a, const 
 		if (valid) {
 			if (a.is_terrain) {
 				const Volume *vol = a.terrain ? a.terrain->vol : nullptr;
-				if (!vol) valid = false;
-				for (const ChunkStamp &cs : r.terrain_stamps) {
-					if (vol->chunk_stamp(cs.key.x, cs.key.y, cs.key.z) != cs.stamp) {
-						valid = false;
-						break;
+				if (!vol) {
+					valid = false;
+				} else {
+					for (const ChunkStamp &cs : r.terrain_stamps) {
+						if (vol->chunk_stamp(cs.key.x, cs.key.y, cs.key.z) != cs.stamp) {
+							valid = false;
+							break;
+						}
 					}
 				}
 			} else {

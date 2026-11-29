@@ -4013,6 +4013,64 @@ int main() {
 					CHECK(got_map == want_map, "ContactCache odd rotation (%.0f, %.0f) mismatch: got %zu want %zu",
 							ang.first, ang.second, got_map.size(), want_map.size());
 				}
+
+				// ContactCache::list with is_terrain == true and terrain == nullptr (or terrain->vol == nullptr)
+				// must not dereference null on either a cache hit (with non-empty terrain_stamps) or a rebuild.
+				{
+					Volume terr(1, 1, 1, cell);
+					terr.edit(BOX, BUILD, {4, 1.0f, 4}, {3, 1.0f, 3}, ID, 3, 0, 1, false);
+					auto frag = cube(2.0f, cell, 1);
+					Pose pf;
+					place(frag, pf, 2.0f, 4.0f, 4.0f);
+					std::vector<Voxel> vf;
+					int sf[3] = {};
+					frag->copy(vf, sf);
+					chem::TerrainChunkCache tc;
+					tc.begin_tick(terr);
+
+					chem::ContactBody tb{};
+					tb.id = 0;
+					tb.is_terrain = true;
+					tb.terrain = &tc;
+					tb.world_lo = {0, 0, 0};
+					tb.world_hi = {8, 8, 8};
+					tb.local_lo = {0, 0, 0};
+					tb.local_hi = {-1, -1, -1};
+					tb.cell = cell;
+
+					chem::ContactBody fb{};
+					fb.id = 1;
+					fb.is_terrain = false;
+					fb.vox = vf.data();
+					fb.size[0] = sf[0]; fb.size[1] = sf[1]; fb.size[2] = sf[2];
+					fb.vp = vpose(*frag, pf);
+					Vec3 flo, fhi;
+					world_aabb(*frag, pf, flo, fhi);
+					fb.world_lo = flo - Vec3(cell, cell, cell);
+					fb.world_hi = fhi + Vec3(cell, cell, cell);
+					const FragmentCore::Bounds fbnd = frag->bounds();
+					fb.local_lo = Vec3(fbnd.lo[0] * cell, fbnd.lo[1] * cell, fbnd.lo[2] * cell);
+					fb.local_hi = Vec3(fbnd.hi[0] * cell, fbnd.hi[1] * cell, fbnd.hi[2] * cell);
+					fb.version = fbnd.version;
+					fb.cell = cell;
+
+					chem::ContactCache tcache;
+					const auto &built = tcache.list(tb, fb);
+					CHECK(!built.empty() && tcache.builds() == 1, "terrain ContactBody test built %zu entries", built.size());
+
+					tb.terrain = nullptr;
+					const auto &after_null = tcache.list(tb, fb);
+					CHECK(after_null.empty() && tcache.builds() == 2,
+							"terrain == nullptr did not safely invalidate and rebuild (%zu entries, %zu builds)",
+							after_null.size(), tcache.builds());
+
+					chem::TerrainChunkCache empty_tc; // vol == nullptr
+					tb.terrain = &empty_tc;
+					const auto &after_null_vol = tcache.list(tb, fb);
+					CHECK(after_null_vol.empty() && tcache.builds() == 3,
+							"terrain->vol == nullptr did not safely invalidate and rebuild (%zu entries, %zu builds)",
+							after_null_vol.size(), tcache.builds());
+				}
 			}
 
 			// 10 welded cubes moved rigidly 50 ticks (0.2 m a tick, 5 degrees a tick, 300 m from the origin):
