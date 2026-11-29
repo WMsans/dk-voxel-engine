@@ -232,6 +232,22 @@ public:
 	void activate(int x, int y, int z); // marks a cell that holds state active, creating its storage
 	void transition(const Cell &c, int16_t to);
 	float field(int x, int y, int z, FieldId f) const; // deviation, 0 if no storage (tests, snapshot)
+	// Pointer to active cell's field deviations, or nullptr when at rest.
+	const float *stored(int x, int y, int z) const {
+		if (bounded) {
+			if (!flat_fields || !in_grid(x, y, z)) return nullptr;
+			const size_t idx = flat_idx(x, y, z);
+			return flat_fields->is_active[idx] ? &flat_fields->v[idx * FIELD_COUNT] : nullptr;
+		}
+		auto it = storage.find(ChunkKey(floordiv(x, CHUNK), floordiv(y, CHUNK), floordiv(z, CHUNK)));
+		if (it == storage.end()) return nullptr;
+		const int idx = local(x, y, z);
+		return it->second->is_active.test(idx) ? it->second->v[idx] : nullptr;
+	}
+	const Voxel *flat_voxels() const { return flat_vox.data(); }
+	const int *grid_size() const { return size_; }
+	size_t grid_cells() const { return total_; }
+	Voxel voxel(int x, int y, int z) const { return voxel_at(x, y, z); }
 	size_t chunk_count() const;
 	size_t active_count() const;
 	size_t bytes() const;

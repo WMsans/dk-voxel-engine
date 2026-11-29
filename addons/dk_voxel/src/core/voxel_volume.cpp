@@ -12,6 +12,7 @@ namespace dkv {
 struct Volume::Chunk {
 	std::unique_ptr<Block> b[8]; // null = uniform block
 	Voxel uniform[8];
+	uint64_t stamp = 0;
 	uint16_t water_cells = 0; // voxels with has_liquid_bit(v)
 	bool modified = false; // edited since it was generated or loaded
 	void track_water(Voxel old_v, Voxel new_v) {
@@ -29,7 +30,11 @@ Volume::Volume(int chunks_x, int chunks_y, int chunks_z, float cell_size) :
 	for (int i = 0; i < 256; i++) inner[i] = (uint8_t)i;
 	for (int z = 0; z < chunks_z; z++)
 		for (int y = 0; y < chunks_y; y++)
-			for (int x = 0; x < chunks_x; x++) chunks.emplace(ChunkKey(x, y, z), std::make_unique<Chunk>());
+			for (int x = 0; x < chunks_x; x++) {
+				auto c = std::make_unique<Chunk>();
+				c->stamp = ++next_stamp_;
+				chunks.emplace(ChunkKey(x, y, z), std::move(c));
+			}
 }
 
 Volume::~Volume() = default;
@@ -68,6 +73,12 @@ const Block *Volume::block_at(int bx, int by, int bz, Voxel &uniform) const {
 bool Volume::has_chunk(int cx, int cy, int cz) const {
 	std::shared_lock lk(mtx);
 	return chunks.find(ChunkKey(cx, cy, cz)) != chunks.end();
+}
+
+uint64_t Volume::chunk_stamp(int cx, int cy, int cz) const {
+	std::shared_lock lk(mtx);
+	const Chunk *c = chunk_at(cx, cy, cz);
+	return c ? c->stamp : 0;
 }
 
 bool Volume::neighbors_ready(int cx, int cy, int cz) const {
@@ -161,6 +172,7 @@ bool Volume::deserialize_chunk(int cx, int cy, int cz, const uint8_t *data, size
 	}
 	if (at != size) return false; // trailing bytes: not our layout
 	std::unique_lock lk(mtx);
+	c->stamp = ++next_stamp_;
 	chunks[ChunkKey(cx, cy, cz)] = std::move(c); // replaces; not modified
 	return true;
 }
@@ -168,7 +180,9 @@ bool Volume::deserialize_chunk(int cx, int cy, int cz, const uint8_t *data, size
 void Volume::remove_chunks(const std::vector<ChunkKey> &keys) {
 	if (keys.empty()) return;
 	std::unique_lock lk(mtx);
-	for (const ChunkKey &k : keys) chunks.erase(k);
+	for (const ChunkKey &k : keys) {
+		if (chunks.erase(k)) ++next_stamp_;
+	}
 }
 
 bool Volume::is_modified(int cx, int cy, int cz) const {
@@ -208,6 +222,7 @@ void Volume::fill_chunk(int cx, int cy, int cz, const Generator *g) {
 		}
 	}
 	std::unique_lock lk(mtx);
+	c->stamp = ++next_stamp_;
 	chunks[ChunkKey(cx, cy, cz)] = std::move(c); // replaces an existing chunk
 }
 
@@ -240,6 +255,7 @@ Voxel *Volume::writable(int x, int y, int z, Chunk **chunk_out) {
 		std::fill_n(c->b[bi]->v, 512, c->uniform[bi]);
 	}
 	c->modified = true;
+	c->stamp = ++next_stamp_;
 	if (chunk_out) *chunk_out = c;
 	return &c->b[bi]->v[vidx(x, y, z)];
 }

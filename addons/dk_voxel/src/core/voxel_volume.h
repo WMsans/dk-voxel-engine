@@ -33,6 +33,7 @@ public:
 
 	bool in_bounds(int cx, int cy, int cz) const; // always true when endless
 	bool has_chunk(int cx, int cy, int cz) const;
+	uint64_t chunk_stamp(int cx, int cy, int cz) const; // 0 when missing; grows on fill, edit, apply_cells, removal
 	bool neighbors_ready(int cx, int cy, int cz) const; // chunk + 26 neighbours present, or outside bounds
 	std::vector<ChunkKey> loaded_chunks() const;
 	std::vector<ChunkKey> water_chunks() const; // chunks holding at least one water voxel; empty when water_id < 0
@@ -82,6 +83,7 @@ public:
 private:
 	struct Chunk; // defined in voxel_volume.cpp
 	std::unordered_map<ChunkKey, std::unique_ptr<Chunk>, ChunkKeyHash> chunks;
+	uint64_t next_stamp_ = 0; // monotonic per-volume stamp counter, mutated under mtx
 	mutable std::shared_mutex mtx; // ponytail: one global lock; per-chunk locks if workers contend.
 
 	// The unlocked queries: the caller holds mtx (shared or unique), so a traversal of many voxels
