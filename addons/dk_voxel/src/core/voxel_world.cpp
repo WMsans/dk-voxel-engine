@@ -1320,7 +1320,9 @@ void VoxelWorld::update_chemistry_texture() {
 }
 
 void VoxelWorld::apply_chem_changes() {
-	if (!st->vol || st->chem->pending.empty()) return;
+	// Either queue alone must drain: a lone fragment burning on inert terrain produces no terrain transitions, and
+	// this is the only place `frag_pending` is consumed.
+	if (!st->vol || (st->chem->pending.empty() && st->chem->frag_pending.empty())) return;
 	dkv::ChemState &chem = *st->chem;
 	// Fragment transitions first: a small fire must not wait behind a large terrain batch. Each queue is
 	// bounded (one gather of terrain, one queued transition per fragment cell), so neither grows without limit.

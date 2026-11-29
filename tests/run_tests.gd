@@ -856,6 +856,38 @@ func fragment_chem_checks() -> void:
 	w10.free()
 	v10.free()
 
+	# A lone burning fragment on inert terrain: terrain chemistry produces no transitions, so the fragment
+	# queue must still drain (the guard used to return on the empty terrain queue).
+	var w11 := VoxelWorld.new()
+	w11.bounds_size = Vector3i(4, 4, 4)
+	w11.cell_size = 0.5
+	w11.material_set = wood_set(1)
+	root.add_child(w11)
+	w11.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3) # inert ground, top y = 2
+	w11.build_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(0.5, 0.5, 0.5), 1) # wood, clear of the ground
+	var v11 := VoxelViewer.new()
+	v11.position = Vector3(16, 8, 16)
+	root.add_child(v11)
+	check(await await_ready(w11, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the lone fragment is ready")
+	var f11: VoxelFragment = w11.tear_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(0.5, 0.5, 0.5), 0)
+	check(f11 != null, "fragchem: the lone fragment was torn")
+	if f11 != null:
+		var b11 := Node3D.new()
+		b11.position = f11.get_center()
+		root.add_child(b11)
+		w11.track_fragment(f11, b11)
+		var start11 := f11.get_volume()
+		var gone11: Array = []
+		w11.fragment_burned_out.connect(func(_f: VoxelFragment) -> void: gone11.append(true))
+		# The element stays inside the fragment, so no terrain cell is heated and terrain chemistry stays quiet.
+		w11.add_element_sphere(Vector3(15.5, 3, 16), 0.5, {"temperature": 600.0, "fire_strength": 1.0}, 6.0)
+		check(await await_chem(8.0, func() -> bool: return f11.is_burning()), "fragchem: the lone fragment catches fire")
+		check(await await_chem(12.0, func() -> bool: return f11.get_volume() < start11 - 0.2), "fragchem: the lone fragment loses volume with no terrain chemistry (%.2f of %.2f)" % [f11.get_volume(), start11])
+		check(await await_chem(12.0, func() -> bool: return not gone11.is_empty()), "fragchem: the lone fragment burns out (%d)" % gone11.size())
+		b11.queue_free()
+	w11.free()
+	v11.free()
+
 
 ## Live fragments Task 2: carving, splitting, box collision, tear_box, signals and the worker jobs.
 func fragment_checks() -> void:
