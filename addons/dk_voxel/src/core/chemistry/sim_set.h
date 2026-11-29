@@ -22,6 +22,8 @@ public:
 	const Sim *fragment(int id) const;
 	std::vector<int> fragment_ids() const;
 	bool pose(int id, Pose &out) const;
+	// The fragment's pose in its core's volume frame (its origin added), so a cell centre is (x + 0.5) * cell.
+	bool frag_volume_pose(int id, Pose &out) const;
 	void set_rules(const MaterialProps table[256], const World &w, int water_id); // terrain and all fragments
 	void set_flood(Vec3 up, float height);                                      // terrain-volume space
 	void clear_flood();
@@ -40,7 +42,15 @@ private:
 		size_t cap = 0;
 		bool begun = false;
 		bool seed_pending = false; // a deferred contact write is waiting in the Sim's seeds
+		// The world AABB of the solid samples, cached until the pose or the core's bounds version changes: the
+		// at-rest tick must not scan every sample twice for pieces that never move or change.
+		Vec3 aabb_lo, aabb_hi;
+		Pose aabb_pose;
+		uint64_t aabb_version = 0;
+		bool aabb_valid = false;
 	};
+
+	bool frag_aabb(Frag &f, Vec3 &lo, Vec3 &hi);
 
 	void begin_fragment(Frag &f, float dt);
 	void contact_pass(const Volume &vol, const std::vector<Zone> &zones, float dt);

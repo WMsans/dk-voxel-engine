@@ -253,7 +253,7 @@ void ChemState::fill_snapshot(uint64_t g, const std::vector<chem::Zone> &zn, con
 		const chem::Sim *fs = sim->fragment(id);
 		if (!fs) continue;
 		Pose p;
-		if (!sim->pose(id, p)) continue;
+		if (!sim->frag_volume_pose(id, p)) continue;
 		// A fragment Sim cell's index is its core sample's index; the core sample's local metres are the pose's.
 		std::unordered_map<uint64_t, chem::SeedCell> &out = scratch.fragment_cells[id];
 		fs->each_stored([&](int x, int y, int z, const float *v) {
@@ -262,7 +262,9 @@ void ChemState::fill_snapshot(uint64_t g, const std::vector<chem::Zone> &zn, con
 			for (int f = 0; f < chem::FIELD_COUNT; f++) sc.v[f] = v[f];
 			out[chem::cell_key(x, y, z)] = sc;
 			if (v[chem::F_burn] > 0) {
-				const Vec3 w = p.to(Vec3(x * cell, y * cell, z * cell));
+				// The sample sits on its cell's corner, so the cell's centre is half a cell further; the volume
+				// pose already carries the core's origin.
+				const Vec3 w = p.to(Vec3((x + 0.5f) * cell, (y + 0.5f) * cell, (z + 0.5f) * cell));
 				scratch.burning.push_back(Vector3(w.x, w.y, w.z));
 			}
 		});

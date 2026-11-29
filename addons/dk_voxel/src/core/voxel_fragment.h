@@ -40,8 +40,8 @@ public:
 	Ref<ArrayMesh> mesh;
 	std::shared_ptr<dkv::FragmentCore> core; // the live voxels; null only for a fragment torn before this task
 	dkv::Vec3 com; // current centre of mass, local
-	std::vector<dkv::LocalBox> boxes; // local, current; empty = uncarved, use the hull
-	bool carved = false; // a successful dig happened: collision is boxes from now on
+	std::vector<dkv::LocalBox> boxes; // local, current; empty until the first remesh after a change
+	bool carved = false; // a change happened (dig, split or chemistry): collision is boxes from now on
 	uint64_t id = 0; // the world's fragment id, for the worker jobs
 	uint64_t version = 0; // bumped by every dig; a stale mesh result is dropped
 	uint64_t look_ms = 0; // the last per-vertex chemistry refresh, msec
@@ -76,7 +76,7 @@ public:
 	dkv::Pose pose() const;
 	// The current centre of mass in the local frame, for a game's body settings.
 	Vector3 get_center_of_mass() const;
-	// The merged collision boxes in the local frame; empty while uncarved.
+	// The merged collision boxes in the local frame; empty until the piece has been remeshed after a change.
 	TypedArray<AABB> get_collision_boxes() const;
 	// The density at a global point, 0..1; 0 when untracked.
 	float get_density(Vector3 global_pos) const;

@@ -31,6 +31,8 @@ public:
 
 	struct Bounds {
 		int lo[3], hi[3];
+		// Bumped by every rebuild: SimSet caches the world AABB keyed on it, so a dig invalidates that cache.
+		uint64_t version = 0;
 	}; // inclusive solid sample bounds; lo > hi when empty
 	// Mutex-guarded copy: dig()/split() write it on the main thread, SimSet reads it on its own.
 	Bounds bounds() const;

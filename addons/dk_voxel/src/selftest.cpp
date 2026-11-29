@@ -2748,6 +2748,46 @@ int main() {
 			CHECK(outside == 0, "%d cells outside the sphere were heated", outside);
 		}
 
+		{ // cache: the world AABB a fragment's element culling reads follows its pose and the core's version
+			const float cell = 0.5f;
+			chem::Sim tmp(cell);
+			props(tmp, -1);
+			chem::MaterialProps tab[256];
+			copy_table(tmp, tab);
+			tab[1].thermal_conductivity = 0; // isolate the element: it is the only heat
+			chem::SimSet set(cell);
+			set.set_rules(tab, tmp.world, -1);
+			auto a = cube(1.0f, cell, 1);
+			auto b = cube(1.0f, cell, 1);
+			Pose pa, pb;
+			place(a, pa, 0, 0, 0);
+			place(b, pb, 0, 100, 0);
+			set.put(1, a, pa, {});
+			set.put(2, b, pb, {});
+			set.terrain().add_element(heat_element({0, 0, 0}, 600, 100.0f));
+			Volume terrain(1, 1, 1, cell);
+			std::vector<chem::Zone> z{{{50, 0, 0}, 200}}; // covers both pieces
+			set.tick(terrain, z, 0.1f, out, fout);
+			out.clear();
+			fout.clear();
+			const int far_stepped = set.stepped_fragments();
+			set.move(2, pa); // the far piece comes to the element: a cached box that ignored the pose would miss it
+			set.tick(terrain, z, 0.1f, out, fout);
+			out.clear();
+			fout.clear();
+			const int near_stepped = set.stepped_fragments();
+			printf("  cache: %d stepped with one piece in reach, %d after moving the other into it\n", far_stepped, near_stepped);
+			CHECK(far_stepped == 1, "%d fragments stepped with one in the element's reach", far_stepped);
+			CHECK(near_stepped == 2, "a fragment moved into the element's reach stepped %d", near_stepped);
+			const uint64_t v0 = a->bounds().version;
+			const auto solid_a = solid_cells(*a);
+			const auto &corner = solid_a.front();
+			a->dig(BOX, a->sample_pos(corner[0], corner[1], corner[2]), {0.1f, 0.1f, 0.1f}, ID, 255, false);
+			const uint64_t v1 = a->bounds().version;
+			printf("  cache: bounds version %llu -> %llu after a dig\n", (unsigned long long)v0, (unsigned long long)v1);
+			CHECK(v1 > v0, "a dig left the cached bounds' version at %llu", (unsigned long long)v1);
+		}
+
 		{ // water: melting into the water id removes the cell, and water/flood keep a fragment's fire above
 			const float cell = 0.5f;
 			{

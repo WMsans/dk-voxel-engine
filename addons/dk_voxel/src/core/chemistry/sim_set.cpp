@@ -191,6 +191,13 @@ bool world_aabb(const FragmentCore &f, const Pose &p, Vec3 &lo, Vec3 &hi) {
 	return hi.x >= lo.x;
 }
 
+bool same_pose(const Pose &a, const Pose &b) {
+	if (a.t.x != b.t.x || a.t.y != b.t.y || a.t.z != b.t.z) return false;
+	for (int i = 0; i < 9; i++)
+		if (a.b[i] != b.b[i]) return false;
+	return true;
+}
+
 } // namespace
 
 SimSet::SimSet(float cell) : cell_(cell), terrain_(cell) {}
@@ -208,6 +215,7 @@ void SimSet::put(int id, std::shared_ptr<FragmentCore> core, const Pose &pose, s
 	f.cap = 0;
 	f.begun = false;
 	f.seed_pending = false;
+	f.aabb_valid = false;
 	if (!f.seed.empty()) f.sim->seed(f.seed);
 }
 
@@ -235,6 +243,29 @@ bool SimSet::pose(int id, Pose &out) const {
 	if (it == frags_.end()) return false;
 	out = it->second.pose;
 	return true;
+}
+
+bool SimSet::frag_volume_pose(int id, Pose &out) const {
+	auto it = frags_.find(id);
+	if (it == frags_.end() || !it->second.core) return false;
+	out = volume_pose(it->second.pose, it->second.core->origin);
+	return true;
+}
+
+bool SimSet::frag_aabb(Frag &f, Vec3 &lo, Vec3 &hi) {
+	const uint64_t v = f.core->bounds().version;
+	if (f.aabb_valid && f.aabb_version == v && same_pose(f.aabb_pose, f.pose)) {
+		lo = f.aabb_lo;
+		hi = f.aabb_hi;
+		return hi.x >= lo.x;
+	}
+	const bool has = world_aabb(*f.core, f.pose, f.aabb_lo, f.aabb_hi);
+	f.aabb_pose = f.pose;
+	f.aabb_version = v;
+	f.aabb_valid = true;
+	lo = f.aabb_lo;
+	hi = f.aabb_hi;
+	return has;
 }
 
 void SimSet::set_rules(const MaterialProps table[256], const World &w, int water_id) {
@@ -294,7 +325,7 @@ void SimSet::tick(const Volume &vol, const std::vector<Zone> &zones, float dt, s
 			f.zones.push_back(l);
 		}
 		Vec3 lo, hi;
-		const bool has = world_aabb(*f.core, f.pose, lo, hi);
+		const bool has = frag_aabb(f, lo, hi);
 		for (const auto &ekv : terrain_.all_elements()) {
 			const Element &e = ekv.second;
 			const float R = e.shape == SPHERE ? e.half.x : e.shape == CYLINDER ? std::sqrt(e.half.x * e.half.x + e.half.y * e.half.y) : e.half.len();
@@ -411,7 +442,7 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 		b.index = (int)bodies.size();
 		b.zones = &f.zones;
 		Vec3 lo, hi;
-		if (world_aabb(*f.core, f.pose, lo, hi)) {
+		if (frag_aabb(f, lo, hi)) {
 			const float m = cell_;
 			b.lo = Vec3(lo.x - m, lo.y - m, lo.z - m);
 			b.hi = Vec3(hi.x + m, hi.y + m, hi.z + m);

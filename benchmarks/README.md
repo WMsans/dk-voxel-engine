@@ -115,14 +115,14 @@ The `dry` rows (water hidden) read 0.2–0.4 ms below the old `full` but are not
 
 ## Live fragments
 
-`core_2026-11-29T04-08-30`, `T04-09-28`, `T04-10-26` and `render_2026-11-29T04-14-31`, `T04-22-18`, `T04-30-05`, on
+`core_2026-11-29T05-21-41`, `T05-22-58`, `T05-24-07` and `render_2026-11-29T05-29-38`, `T05-33-50`, `T05-37-55`, on
 the Mac mini (Macmini9,1): Apple M1, 8 cores, 8 GB, macOS 26.4.1, Godot 4.7.2 `template_debug`, **headless**. This
 machine cannot open a window, so `bench_render.gd` ran headless too: no renderer, frames paced at ~6.9 ms, and a
 2 ms main-thread difference cannot be read out of them. Its frame rows therefore print `met_frame = headless`
 rather than claiming a pass from noise (their `added` values are negative, i.e. inside that noise); every other
-number below is measured. Two more render runs aborted before this phase, in the existing fire walk's ring check
-(`the fire walk left its 6 m ring, 5.73-6.59 m` and `5.77-6.63 m`, against its 6 ± 0.5 m band): a drift check on
-the fire phase, not on fragments, that trips about twice in five runs on this machine.
+number below is measured. Earlier render runs (before the at-rest fix) aborted twice in five, before this phase,
+in the existing fire walk's ring check (`the fire walk left its 6 m ring, 5.73-6.59 m` and `5.77-6.63 m`, against
+its 6 ± 0.5 m band): a drift check on the fire phase, not on fragments. These six runs all completed.
 
 The phase, in both benches: 300 pieces of about 2 m torn from a wooden block, each tracked to its own node under
 one `RigidBody3D` — the pieces as one compound, its shapes built from `get_collision_boxes()` (the mesh's hull
@@ -136,52 +136,62 @@ design's (`docs/superpowers/specs/2026-11-28-live-fragments-design.md`).
 
 | case | target | run 1 | run 2 | run 3 | |
 |---|---|---|---|---|---|
-| 300 at rest: added main thread, a frame | ≤ 0.2 ms | 2.52 | 2.52 | 2.52 | missed |
-| 300 at rest: the tick | ≤ 1 ms | 4.72 | 4.86 | 4.87 | missed |
-| 30 burning, body moving: added p99 | ≤ 2 ms | 3.02 | 2.99 | 3.05 | missed |
-| 30 burning, body moving: the tick | ≤ 50 ms | 55.0 | 55.3 | 55.5 | missed |
-| 10 carves a second: added p99 | ≤ 2 ms | 2.86 | 2.85 | 2.85 | missed |
-| 10 carves a second: hole in mesh and collision, p95 | ≤ 100 ms | 2.85 | 2.87 | 2.83 | met |
-| rain over all 300: the tick | ≤ 100 ms | 9321 | 9325 | 9335 | missed |
+| 300 at rest: added main thread, a frame | ≤ 0.2 ms | 0.039 | 0.039 | 0.040 | met |
+| 300 at rest: the tick (p95) | ≤ 1 ms | 1.20 | 1.10 | 1.06 | missed |
+| 30 burning, body moving: added p99 | ≤ 2 ms | 0.68 | 0.67 | 0.67 | met |
+| 30 burning, body moving: the tick | ≤ 50 ms | 48.0 | 50.9 | 54.5 | missed |
+| 10 carves a second: added p99 | ≤ 2 ms | 0.52 | 0.50 | 0.51 | met |
+| 10 carves a second: hole in mesh and collision, p95 | ≤ 100 ms | 0.63 | 0.63 | 0.63 | met |
+| rain over all 300: the tick | ≤ 100 ms | 9377 | 9375 | 9374 | missed |
+
+The at-rest tick row is the p95 of 8 ticks; its p50 was 0.57, 0.57 and 0.54 ms, so the median is inside the 1 ms
+target and the 95th percentile misses it by a fifth. The burning tick crossed 50 ms in two of the three runs (the
+first sat at 48.0), so it stays marked missed. Before the at-rest fix (`2c4b63f`) the same rows read 2.52 ms a
+frame, 4.72-4.87 ms a tick at rest, 2.99-3.05 ms added p99 and 55.0-55.5 ms a tick while burning, 2.85-2.86 ms
+added p99 for the carves and a 2.83-2.87 ms carve hole.
 
 `bench_render.gd`, headless, level / procedural:
 
 | case | target | run 1 | run 2 | run 3 | |
 |---|---|---|---|---|---|
-| 30 burning, body moving: added p99 | ≤ 2 ms | -1.09 / -0.90 | -0.88 / -0.63 | -1.10 / -1.02 | headless |
-| 30 burning, body moving: the tick | ≤ 50 ms | 182 / 766 | 184 / 775 | 185 / 777 | missed |
-| 10 carves a second: added p99 | ≤ 2 ms | -1.59 / -1.20 | -1.18 / -0.53 | -1.16 / -1.04 | headless |
-| 10 carves a second: hole in mesh and collision, p95 | ≤ 100 ms | 3.82 / 3.69 | 3.58 / 3.62 | 3.60 / 3.40 | met |
+| 30 burning, body moving: added p99 | ≤ 2 ms | -0.99 / -0.28 | -0.48 / -0.11 | -0.25 / -0.03 | headless |
+| 30 burning, body moving: the tick | ≤ 50 ms | 188 / 769 | 187 / 778 | 188 / 773 | missed |
+| 10 carves a second: added p99 | ≤ 2 ms | -0.53 / -0.54 | -0.12 / 0.18 | -0.29 / -0.52 | headless |
+| 10 carves a second: hole in mesh and collision, p95 | ≤ 100 ms | 2.20 / 1.26 | 1.07 / 1.14 | 0.99 / 1.19 | met |
 
-What each row also shows in the JSON: `stepped` 0 at rest and 48 with 30 pieces burning (the fire's elements and
-contacts woke others), 300 under the rain; `burning_at_end` 30, so all 30 were still burning when the window
-closed; 30 carves in 3 s, no splits, and the carved pieces' merged boxes at 6 or more each, so the hole is in the
-collision too; `chem_bytes` 8 388 608 B under the rain, which is the snapshot cube (128³ RGBA8) around the
-viewer, not the cell state — that is per active chunk, 99 KB per 16³ chunk.
+What each row also shows in the JSON: `stepped` 0 at rest, 48 in the bounded world and 62 in the procedural scene
+with 30 pieces burning (the fire's elements and contacts woke others), 300 under the rain; `burning_at_end` 30, so
+all 30 were still burning when the window closed; 29-30 carves in 3 s, no splits, and the carved pieces' merged
+boxes at 5 or more each, so the hole is in the collision too; `chem_bytes` 8 388 608 B under the rain, which is the
+snapshot cube (128³ RGBA8) around the viewer, not the cell state — that is per active chunk, 99 KB per 16³ chunk.
 
-The tick rows also record `tick_period_ms`, the wall time between ticks, which is what a game sees: 128 ms at
-rest, 175-177 ms burning and 9.45 s under the rain, against the 100 ms a 10 Hz `chemistry_rate` asks for. So the
-layer does not keep up in any of these cases, and the tick cost below is only part of the reason.
+The tick rows also record `tick_period_ms`, the wall time between ticks, which is what a game sees: 125 ms at
+rest, 166-171 ms burning in the bounded world, 304 and 876 ms in the level and procedural scenes, and 9.46-9.48 s
+under the rain, against the 100 ms a 10 Hz `chemistry_rate` asks for. So the layer does not keep up in any of
+these cases, and the tick cost below is only part of the reason.
 
 Where it goes, from a profiled build (timers inside `SimSet::tick`, `process_fragments` and the chemistry
 thread's loop `run()`, no code change kept):
 
-- At rest the frame's 2.5 ms is `VoxelWorld::process_fragments` re-deriving every piece's mean state from its
-  snapshot cells every frame: a fresh `std::vector<SeedCell>` per piece per frame, a `Volume` get per cell, and
-  `dominant_material` (a 256-slot dictionary scan) per piece per frame. `stepped` is 0 in that row: nothing is
-  active, and the 2.5 ms is spent anyway.
-- At rest the tick's 4.7 ms is per-piece setup that likewise runs whether or not anything is active:
-  `world_aabb` scans every sample of every piece's bound box to find its solid extent, once in the tick's setup
-  and again when the contact pass builds its bodies.
+- At rest the frame's 2.5 ms was `VoxelWorld::process_fragments` re-deriving every piece's mean state from its
+  snapshot cells every frame, cells or none: a fresh `std::vector<SeedCell>` per piece per frame, a `Volume` get
+  per cell, and `dominant_material` (a 256-slot dictionary scan) per piece per frame. It now runs only on a frame
+  whose snapshot holds cells for the piece, plus one rest fill on the frame they go quiet: 0.04 ms.
+- At rest the tick's 4.7 ms was per-piece setup that ran whether or not anything was active: `world_aabb` scanned
+  every sample of every piece's bound box to find its solid extent, once in the tick's setup and again when the
+  contact pass built its bodies. That scan is now cached in the piece's record and recomputed only when its pose
+  or the core's bounds version changes, which is what took the tick to 0.54-1.20 ms. The residue is the per-piece
+  tick setup itself (zone conversion, the bounds cache check, the distance sort over 300 pieces), which only a
+  change to how pieces are visited would remove.
 - 30 burning adds the contact pass on top (every piece is paired with the terrain body as well, and each active
-  surface cell is mapped across) plus the 30 pieces' own rules: 51–55 ms a tick.
+  surface cell is mapped across) plus the 30 pieces' own rules: 45-55 ms a tick.
 - The 9.3 s rain tick is `Sim::copy_voxels`: it copies every chunk an element's bounds touch, plus its six
   neighbours, for every stepped piece, every tick. One 44×12×44 m rain box is hundreds of chunks of 4096
   samples, so 300 pieces copy gigabytes per tick. That case waits for ticks rather than counting frames, since one tick
   takes seconds.
-- The same 30 pieces cost 182-185 ms a tick in the level scene and 766-777 in the procedural one, against 55 in
+- The same 30 pieces cost 187-188 ms a tick in the level scene and 769-778 in the procedural one, against 45-55 in
   the bounded world. Those runs keep 3.4 M triangles and ~250 bodies streaming and simulated on the same eight cores,
   and the scene's own terrain state sits in the same zone; the bounded world has neither.
 
-So every miss is engine cost in the per-piece paths, not a benchmark artefact: the bounded-world runs hold only
-the pieces in the zone and the numbers still come out an order of magnitude over target.
+So every remaining miss is engine cost in the per-piece paths, not a benchmark artefact: the bounded-world runs
+hold only the pieces in the zone and the rain tick is still 90 times its target.

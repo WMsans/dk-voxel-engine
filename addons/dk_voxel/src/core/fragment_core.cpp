@@ -132,6 +132,7 @@ void FragmentCore::rebuild_bounds() {
 						nb.hi[a] = std::max(nb.hi[a], v[a]);
 					}
 	std::unique_lock lk(mtx);
+	nb.version = b.version + 1;
 	b = nb;
 }
 

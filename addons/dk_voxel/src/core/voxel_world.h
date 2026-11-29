@@ -32,6 +32,7 @@ class VoxelWorld : public Node3D {
 		int body = 0;
 		dkv::Pose last_pose; // the pose last handed to the chemistry thread
 		bool pose_valid = false;
+		bool chem_live = false; // the last snapshot had cell state for it
 	};
 	std::vector<FragmentTrack> tracks;
 	// A fragment remesh in flight: the parent and its new pieces, and the dig result to announce when it lands.
@@ -156,6 +157,9 @@ public:
 	// state comes back on the fragment. Tracking the same fragment again replaces the old body.
 	void track_fragment(const Ref<VoxelFragment> &fragment, Node3D *node);
 	void untrack_fragment(const Ref<VoxelFragment> &fragment);
+	// Drops a piece without fusing it: untracked, its chemistry removed and its fragment/host gone. The game owns
+	// the body from then on. Fusing is merge_fragment, which drops the piece itself.
+	void release_fragment(const Ref<VoxelFragment> &fragment);
 	// True while the world follows the fragment's body (for a game's own bookkeeping and for tests).
 	bool is_fragment_tracked(const Ref<VoxelFragment> &fragment) const;
 	// The terrain material with its texture projection in object space, for meshes of fragments on moving

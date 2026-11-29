@@ -9,6 +9,7 @@
 #include <godot_cpp/variant/vector3.hpp>
 #include <godot_cpp/variant/vector3i.hpp>
 
+#include <atomic>
 #include <condition_variable>
 #include <cmath>
 #include <cstdint>
@@ -132,8 +133,8 @@ struct ChemState {
 	bool drain_chunk_have = false; // an applied slice has set the chunk extent
 	bool drain_changed = false; // apply_cells changed the volume
 	float drain_removed[256] = {};
-	int last_stepped = 0; // fragments the last tick stepped, for get_stats()
-	double tick_ms = 0.0; // the last tick's thread time, for get_stats()
+	std::atomic<int> last_stepped{0}; // fragments the last tick stepped, for get_stats()
+	std::atomic<double> tick_ms{0.0}; // the last tick's thread time, for get_stats()
 
 private:
 	struct Op {

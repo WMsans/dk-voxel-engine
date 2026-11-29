@@ -141,9 +141,11 @@ for f in world.get_fragments_in(bomb_box): # a bomb: the terrain and the loose p
 ```
 
 Coordinates are global. A dig returns `changed`, `removed` (per material id, m³), `volume` and `empty` (no
-solid cell left); hardness and inner materials behave as on terrain. There is no fragment build or smooth yet:
-welding is how players add. `fragment_changed(fragment, result)` fires once the new mesh and its collision boxes
-are both ready, after an edit or after a chemistry batch with `result["chemistry"] == true`. Call
+solid cell left); hardness and inner materials behave as on terrain. A tracked body's scale is ignored: the
+piece is carved and placed by the node's position and rotation only, so scale the mesh, not the body. There is no
+fragment build or smooth yet: welding is how players add. `fragment_changed(fragment, result)` fires once the new
+mesh and its collision boxes are both ready, after an edit or after a chemistry batch with
+`result["chemistry"] == true`. Call
 `fragment.update_body(body)` there and set the body's mesh: it rewrites the body's shapes from the fragment in one
 off-space pass, so no physics step sees the body half-rewritten. A piece welded into a tk_build assembly needs
 `BondServer.refresh_parts(parts)` from the game after that, which re-copies the parts' shapes into the assembly.
@@ -161,15 +163,16 @@ a hole, 155 for a 4 m ball, about 30 µs to compute. Round pieces therefore get 
 mesh.
 
 `merge_fragment(fragment, transform)` builds the live volume back into the terrain at any position and rotation,
-keeping its materials and its cells' chemical state (call `untrack_fragment` first). `demo/voxel_grab.gd` is the
+keeping its materials and its cells' chemical state (it untracks the piece itself). `demo/voxel_grab.gd` is the
 full carry, throw, carve, split and fuse loop; `demo/bomb.gd` carves the loose pieces a blast reaches;
 `demo/voxel_tools.gd` carves whichever the crosshair hits.
 
 What it does not do, all deliberate: a round piece's collision is stepped boxes under a smooth mesh; `BondServer`
 (tk_build) has no anchor, so an assembly cannot be anchored to the world yet; there is no networking — every
-change to a piece goes through one per-fragment cell-change list, the single place a later sync would listen; and
-a tracked piece's chemistry storage is per active chunk (99 KB per 16³ chunk of 0.5 m cells), which is why a piece
-up to about 2 m radius fits one.
+change to a piece goes through one per-fragment cell-change list, the single place a later sync would listen; a
+piece released with `release_fragment` keeps its voxels and volume but loses its chemistry, so the game frees its
+body itself; and a tracked piece's chemistry storage is per active chunk (99 KB per 16³ chunk of 0.5 m cells),
+which is why a piece up to about 2 m radius fits one.
 
 ### Reacting to the world
 
@@ -253,8 +256,11 @@ smoke, as `demo/voxel_flames.gd` uses it. `chemistry_enabled` turns the layer of
 
 A torn piece is chemistry of its own: one small volume per tracked piece with its own `Sim`, so every cell of it
 heats, wets, burns, carries charge and crosses phase thresholds with the same rule files the terrain uses.
-`track_fragment(fragment, node)` is all it takes; `untrack_fragment` (or freeing the node) stops it. A piece
-outside every viewer's `chemistry_distance` is skipped for a bounds check and nothing else.
+`track_fragment(fragment, node)` is all it takes; `untrack_fragment` (or freeing the node) stops it, and
+`release_fragment(fragment)` despawns a piece: it untracks it and drops its chemistry, so its fire stops and
+`get_stats()` no longer counts it. A piece outside every viewer's `chemistry_distance` has none of its cells
+stepped, but it still pays its per-piece tick setup (the bounds and zone conversion the at-rest figures in
+`benchmarks/README.md` measure).
 
 Heat, fire and charge cross between touching pieces and between pieces and terrain: flush faces couple at any
 relative rotation or grid offset, and surfaces one cell (0.5 m) apart never conduct. What crosses is declared in
@@ -272,7 +278,7 @@ answers correctly around each of them; only the shader's state cube follows the 
 world.track_fragment(chunk, body)
 chunk.update_body(body)
 print(chunk.get_chemistry(flame_tip), chunk.is_burning())
-# later: world.untrack_fragment(chunk); world.merge_fragment(chunk, body.global_transform)
+# later: world.merge_fragment(chunk, body.global_transform)   # it untracks the piece itself
 ```
 
 `merge_fragment` writes the piece's live per-cell state into the cells it builds, so a burning chunk fused into a

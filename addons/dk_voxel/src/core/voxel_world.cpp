@@ -268,15 +268,20 @@ void VoxelWorld::queue_fragment_job(const Ref<VoxelFragment> &parent, const Dict
 	j.fragment_version = parent->version;
 	j.urgent = true;
 	j.prio = -1e6f;
-	j.cores.push_back(parent->core);
+	// One worker mesh per core, so the piece list the worker sees and the one the result is applied to must be
+	// the same list: a null-core piece is dropped here and never indexed on the way back.
+	std::vector<Ref<VoxelFragment>> live;
+	live.reserve(pieces.size());
 	for (const Ref<VoxelFragment> &p : pieces)
-		if (p.is_valid() && p->core) j.cores.push_back(p->core);
+		if (p.is_valid() && p->core) live.push_back(p);
+	j.cores.push_back(parent->core);
+	for (const Ref<VoxelFragment> &p : live) j.cores.push_back(p->core);
 	{
 		std::lock_guard lk(st->qm);
 		st->jobs.push(std::move(j));
 	}
 	st->qcv.notify_all();
-	frag_jobs.push_back({st->generation, parent->id, parent->version, parent, pieces, result});
+	frag_jobs.push_back({st->generation, parent->id, parent->version, parent, live, result});
 }
 
 void VoxelWorld::apply_fragment(dkv::WorldState::Result &r) {
@@ -289,7 +294,10 @@ void VoxelWorld::apply_fragment(dkv::WorldState::Result &r) {
 		const Dictionary result = j.result;
 		if (parent.is_valid() && parent->version == j.version && !r.frag_meshes.empty()) {
 			parent->set_mesh_data(r.frag_meshes[0]);
-			if (!r.frag_boxes.empty()) parent->boxes = r.frag_boxes[0];
+			if (!r.frag_boxes.empty()) {
+				parent->boxes = r.frag_boxes[0];
+				parent->carved = true; // a chemistry batch can open a hole too: collision follows the boxes
+			}
 		}
 		for (size_t k = 0; k < pieces.size(); k++) {
 			if (!pieces[k].is_valid()) continue;
@@ -419,6 +427,7 @@ void VoxelWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("merge_fragment", "fragment", "transform"), &VoxelWorld::merge_fragment);
 	ClassDB::bind_method(D_METHOD("track_fragment", "fragment", "node"), &VoxelWorld::track_fragment);
 	ClassDB::bind_method(D_METHOD("untrack_fragment", "fragment"), &VoxelWorld::untrack_fragment);
+	ClassDB::bind_method(D_METHOD("release_fragment", "fragment"), &VoxelWorld::release_fragment);
 	ClassDB::bind_method(D_METHOD("is_fragment_tracked", "fragment"), &VoxelWorld::is_fragment_tracked);
 	ClassDB::bind_method(D_METHOD("get_fragment_material"), &VoxelWorld::get_fragment_material);
 	ClassDB::bind_method(D_METHOD("raycast", "origin", "direction", "max_distance", "hit_liquid"), &VoxelWorld::raycast, DEFVAL(false));
@@ -932,6 +941,15 @@ void VoxelWorld::untrack_fragment(const Ref<VoxelFragment> &f) {
 		}
 }
 
+void VoxelWorld::release_fragment(const Ref<VoxelFragment> &f) {
+	if (f.is_null()) return;
+	untrack_fragment(f);
+	st->chem->remove_fragment((int)f->id);
+	st->frag_refs.erase(f->id);
+	st->frag_dirty.erase(f->id);
+	st->frag_chem_ms.erase(f->id);
+}
+
 bool VoxelWorld::is_fragment_tracked(const Ref<VoxelFragment> &f) const {
 	for (const FragmentTrack &t : tracks)
 		if (t.fragment == f) return true;
@@ -972,12 +990,17 @@ void VoxelWorld::process_fragments() {
 		}
 		auto it = snap.fragment_cells.find((int)f->id);
 		const bool live = it != snap.fragment_cells.end() && !it->second.empty();
-		if (it != snap.fragment_cells.end()) {
+		// A piece at rest holds no cell state (the sim frees it), so its mean is only re-derived on the frame its
+		// cells go quiet: re-deriving it every frame is the at-rest cost the design forbids.
+		if (live) {
 			std::vector<dkv::chem::SeedCell> seeds;
 			seeds.reserve(it->second.size());
 			for (const auto &kv : it->second) seeds.push_back(kv.second);
 			fill_fragment_state(*f, seeds, *st->chem);
+		} else if (t.chem_live) {
+			fill_fragment_state(*f, {}, *st->chem); // one rest fill: its last cell state is gone
 		}
+		t.chem_live = live;
 		// The look: a fragment whose cells hold state rewrites its CUSTOM0 bytes at 2 Hz, and one that just went
 		// quiet gets one last write so its last heat does not stay pinned on the mesh.
 		if ((live || f->look_live) && now - f->look_ms >= CHEM_REMESH_MS) {
@@ -1016,10 +1039,19 @@ VoxelWorld::FragSplit VoxelWorld::split_fragment(VoxelFragment &f) {
 						  : gx().xform(Vector3(pp.to(piece->com).x, pp.to(piece->com).y, pp.to(piece->com).z));
 		// The piece inherits the parent's state, cell by cell, from the snapshot that split it.
 		std::vector<dkv::chem::SeedCell> seeds;
-		if (parent_cells != st->chem->latest.fragment_cells.end()) {
-			const std::array<int, 3> off = sp.offsets[i];
+		const std::array<int, 3> off = sp.offsets[i];
+		const bool stepped = parent_cells != st->chem->latest.fragment_cells.end() && !parent_cells->second.empty();
+		if (stepped) {
 			for (const auto &kv : parent_cells->second) {
 				const dkv::chem::SeedCell &sc = kv.second;
+				dkv::chem::SeedCell t;
+				t.x = sc.x - off[0]; t.y = sc.y - off[1]; t.z = sc.z - off[2];
+				for (int field = 0; field < dkv::chem::FIELD_COUNT; field++) t.v[field] = sc.v[field];
+				seeds.push_back(t);
+			}
+		} else {
+			// Not stepped yet: the cells the parent was born with are its state (as merge_fragment does).
+			for (const dkv::chem::SeedCell &sc : f.chem_seed) {
 				dkv::chem::SeedCell t;
 				t.x = sc.x - off[0]; t.y = sc.y - off[1]; t.z = sc.z - off[2];
 				for (int field = 0; field < dkv::chem::FIELD_COUNT; field++) t.v[field] = sc.v[field];
@@ -1061,14 +1093,7 @@ bool VoxelWorld::apply_fragment_chem(VoxelFragment &f) {
 }
 
 void VoxelWorld::burn_out(VoxelFragment &f) {
-	const uint64_t id = f.id;
-	untrack_fragment(Ref<VoxelFragment>(&f));
-	st->chem->remove_fragment((int)id);
-	st->frag_refs.erase(id);
-	st->frag_dirty.erase(id);
-	st->frag_chem_ms.erase(id);
-	f.node = ObjectID();
-	f.world = nullptr;
+	release_fragment(Ref<VoxelFragment>(&f));
 	f.volume = 0.0f;
 	f.materials.clear();
 	f.burning = false;
@@ -1522,8 +1547,8 @@ Dictionary VoxelWorld::get_stats() {
 	d["skirted_meshes"] = skirted;
 	d["pending"] = get_pending_count();
 	d["fragments"] = (int64_t)st->frag_refs.size();
-	d["fragments_stepped"] = st->chem->last_stepped;
-	d["chem_tick_ms"] = st->chem->tick_ms;
+	d["fragments_stepped"] = st->chem->last_stepped.load();
+	d["chem_tick_ms"] = st->chem->tick_ms.load();
 	d["chem_bytes"] = (int64_t)st->chem->latest.tex.size();
 	d["mesh_ms"] = st->stat_jobs ? st->stat_ms / st->stat_jobs : 0.0;
 	d["threads"] = (int)st->workers.size();
