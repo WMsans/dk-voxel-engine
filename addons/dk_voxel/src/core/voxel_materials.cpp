@@ -103,8 +103,8 @@ void dkv::apply_material_rules(WorldState &st) {
 			if (def->get_inner_material() >= 0) st.vol->inner[i] = (uint8_t)def->get_inner_material();
 		}
 	// Tracked fragments hold the same rules, so a dig into one obeys the set it was torn under.
-	for (const std::shared_ptr<dkv::FragmentCore> &c : st.cores)
-		if (c) c->copy_rules(*st.vol);
+	for (const auto &kv : st.frag_refs)
+		if (kv.second.is_valid() && kv.second->core) kv.second->core->copy_rules(*st.vol);
 }
 
 void dkv::apply_material_set(WorldState &st) {

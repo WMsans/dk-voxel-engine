@@ -33,6 +33,14 @@ extern const int RULE_COUNT;
 
 constexpr int16_t REMOVE = -1;
 
+// A cell's hash key, shared by the Sim's storage and the snapshot's sparse cells.
+inline uint64_t cell_key(int x, int y, int z) {
+	const uint64_t ox = (uint64_t)(uint32_t)(x + (1 << 20)) & 0x1fffff;
+	const uint64_t oy = (uint64_t)(uint32_t)(y + (1 << 20)) & 0x1fffff;
+	const uint64_t oz = (uint64_t)(uint32_t)(z + (1 << 20)) & 0x1fffff;
+	return ox | oy << 21 | oz << 42;
+}
+
 // Inert defaults: a material set that names no properties behaves exactly as it did before chemistry.
 struct MaterialProps {
 	float heat_capacity = 1, thermal_conductivity = 0, electrical_resistivity = INFINITY;

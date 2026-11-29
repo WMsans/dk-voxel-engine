@@ -2,6 +2,7 @@
 // voxel_world.h can stay a thin public API and the .cpp files can work on one state object.
 #pragma once
 #include "fragment_core.h"
+#include "voxel_fragment.h"
 #include "voxel_volume.h"
 
 #include <godot_cpp/classes/global_constants.hpp>
@@ -114,8 +115,11 @@ struct WorldState {
 	// destructor below is out of line, where voxel_chemistry.h is included.
 	std::unique_ptr<ChemState> chem;
 	bool chemistry_enabled = true;
+	float flood_height = NAN; // global y of the water plane; NAN = none
 	std::vector<Chunk> chunks; // bounded: one per chunk in the bounds, indexed as in the Volume
-	std::vector<std::shared_ptr<dkv::FragmentCore>> cores; // tracked fragments' live cores (material rules reach them)
+	std::unordered_map<uint64_t, Ref<VoxelFragment>> frag_refs; // every live fragment by id, tracked or not
+	std::unordered_map<uint64_t, bool> frag_dirty; // chemistry changed this fragment's cells, a remesh is owed
+	std::unordered_map<uint64_t, uint64_t> frag_chem_ms; // the last chemistry remesh of each fragment
 	std::unordered_map<ChunkKey, int32_t, ChunkKeyHash> chunk_lookup; // endless: key -> index in chunks
 	std::unordered_map<ChunkKey, StoredChunk, ChunkKeyHash> store; // endless: unloaded edits
 	String save_directory; // empty = edits never reach disk; the unload store differs, the path is the same

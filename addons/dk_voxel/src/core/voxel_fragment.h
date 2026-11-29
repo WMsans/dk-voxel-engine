@@ -1,6 +1,7 @@
 // A torn voxel fragment: a live FragmentCore in its own local frame, the mesh and collision boxes the main
 // thread shows, and the tracked body node it follows. The core is Godot-free; this class is the Godot side.
 #pragma once
+#include "core/chemistry/sim.h"
 #include "fragment_core.h"
 
 #include <godot_cpp/classes/array_mesh.hpp>
@@ -34,6 +35,7 @@ public:
 	dkv::Vec3 pivot; // centre of mass, volume space, when torn
 	Vector3 center; // centre of mass, global, when torn
 	float volume = 0; // m^3, current
+	float initial_volume = 0; // m^3 at tear/split: when a fire is down to two fifths of it, the rest is stranded
 	Dictionary materials; // material id -> m^3, current
 	Ref<ArrayMesh> mesh;
 	std::shared_ptr<dkv::FragmentCore> core; // the live voxels; null only for a fragment torn before this task
@@ -45,6 +47,10 @@ public:
 	// Chemical state of the whole piece, updated from each snapshot; absolute, like a body's.
 	float temperature = 0.0f, wetness = 0.0f, charge = 0.0f, fire_strength = 0.0f, burn = 0.0f;
 	bool burning = false;
+	bool ever_burning = false; // a fire has been seen: the cleanup may finish a stranded piece
+	// The snapshot cells the fragment was born with (tear or split), so a merge before its first tick still
+	// carries the state. The live per-cell state is in the world's snapshot after that.
+	std::vector<dkv::chem::SeedCell> chem_seed;
 
 	// The body this fragment follows, and the world it was torn from. Empty/null when untracked.
 	ObjectID node;
@@ -61,6 +67,8 @@ public:
 	float get_charge() const { return charge; }
 	bool is_burning() const { return burning; }
 	Color get_chem_color() const;
+	// The fields at a global point, with the same keys as VoxelWorld.get_chemistry.
+	Dictionary get_chemistry(Vector3 global_pos) const;
 
 	// Local -> world-volume space, orthonormalized (a body's scale is ignored). Identity when untracked.
 	dkv::Pose pose() const;

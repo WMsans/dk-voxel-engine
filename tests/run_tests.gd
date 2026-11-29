@@ -98,6 +98,46 @@ func fire_set() -> VoxelMaterialSet:
 	return set
 
 
+## Wood and grass that burn for 10 s and 5 s: the two-viewer and moved-world checks need the fires to overlap.
+func slow_fire_set() -> VoxelMaterialSet:
+	var defs: Array[VoxelMaterialDef] = []
+	for i in 3:
+		var d := VoxelMaterialDef.new()
+		if i == 1:
+			d.chem_ignition_temperature = 250.0
+			d.chem_burn_duration = 10.0
+			d.chem_burn_temperature = 700.0
+			d.chem_fire_spread = 1.0
+			d.chem_thermal_conductivity = 0.5
+		elif i == 2:
+			d.chem_ignition_temperature = 200.0
+			d.chem_burn_duration = 5.0
+			d.chem_burn_temperature = 500.0
+			d.chem_fire_spread = 0.9
+			d.chem_thermal_conductivity = 0.5
+		defs.append(d)
+	var set := VoxelMaterialSet.new()
+	set.materials = defs
+	return set
+
+
+## Wood that burns for 2 s: the late-torn check needs a known remaining burn.
+func short_fire_set() -> VoxelMaterialSet:
+	var defs: Array[VoxelMaterialDef] = []
+	for i in 2:
+		var d := VoxelMaterialDef.new()
+		if i == 1:
+			d.chem_ignition_temperature = 250.0
+			d.chem_burn_duration = 1.5
+			d.chem_burn_temperature = 700.0
+			d.chem_fire_spread = 1.0
+			d.chem_thermal_conductivity = 0.5
+		defs.append(d)
+	var set := VoxelMaterialSet.new()
+	set.materials = defs
+	return set
+
+
 ## Chemistry ticks on its own thread in real time, so a wait for it is in seconds, not frames: headless runs
 ## _process far faster than the 60 fps the brief's frame budgets assume.
 func await_seconds(seconds: float) -> void:
@@ -462,7 +502,7 @@ func demo_checks() -> void:
 	gw.fragment_burned_out.connect(func(f: VoxelFragment) -> void: gone.append(f))
 	if burning_chunk:
 		var body: RigidBody3D = ggrab._held.body
-		check(await await_chem(5.0, func() -> bool: return not ggrab.is_holding()), "demo: a held chunk that burns out is dropped")
+		check(await await_chem(9.0, func() -> bool: return not ggrab.is_holding()), "demo: a held chunk that burns out is dropped")
 		check(not is_instance_valid(body), "demo: the burned-out chunk's body is freed")
 		gone.clear()
 
@@ -501,6 +541,320 @@ func demo_checks() -> void:
 	gw.free()
 	gwroot.free()
 	gview.free()
+
+
+## Live fragments Task 5: per-cell chemistry in tracked fragments, co-op queries and flood_height.
+func fragment_chem_checks() -> void:
+	# A wooden fragment lit at one end loses volume, announces chemistry edits, then burns out once.
+	var w1 := VoxelWorld.new()
+	w1.bounds_size = Vector3i(4, 4, 4)
+	w1.cell_size = 0.5
+	w1.material_set = wood_set(1)
+	root.add_child(w1)
+	w1.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3) # ground, top y = 2
+	w1.build_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(1, 1, 1), 1) # wooden block
+	var v1 := VoxelViewer.new()
+	v1.position = Vector3(16, 8, 16)
+	root.add_child(v1)
+	check(await await_ready(w1, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the block is ready")
+	w1.add_element_sphere(Vector3(15, 3, 16), 1.0, {"temperature": 600.0, "fire_strength": 1.0}, 5.0)
+	check(await await_chem(8.0, func() -> bool: return w1.get_chemistry(Vector3(15, 3, 16)).burning), "fragchem: the block end caught fire")
+	var f1: VoxelFragment = w1.tear_sphere(Vector3(15, 3, 16), 1.5, 0)
+	check(f1 != null and f1.is_burning(), "fragchem: the torn piece is burning")
+	if f1 != null:
+		var b1 := Node3D.new()
+		b1.position = f1.get_center()
+		root.add_child(b1)
+		var start1 := f1.get_volume()
+		var chem1 := [0]
+		var all1 := [0]
+		var gone1: Array = []
+		w1.fragment_changed.connect(func(_f: VoxelFragment, r: Dictionary) -> void:
+			all1[0] += 1
+			if r.get("chemistry", false): chem1[0] += 1)
+		w1.fragment_burned_out.connect(func(f: VoxelFragment) -> void: gone1.append(f))
+		w1.track_fragment(f1, b1)
+		var lost1 := await await_chem(12.0, func() -> bool: return f1.get_volume() < start1 - 0.2)
+		check(lost1, "fragchem: the burning piece loses volume (%.2f of %.2f)" % [f1.get_volume(), start1])
+		check(await await_chem(5.0, func() -> bool: return all1[0] > 0), "fragchem: fragment_changed fires for the chemistry remesh")
+		check(chem1[0] > 0, "fragchem: fragment_changed carries chemistry = true (%d of %d)" % [chem1[0], all1[0]])
+		var out1 := await await_chem(8.0, func() -> bool: return not gone1.is_empty())
+		check(out1 and gone1.size() == 1 and gone1[0] == f1, "fragchem: fragment_burned_out fires once at the end (%d)" % gone1.size())
+		b1.queue_free()
+	w1.free()
+	v1.free()
+
+	# Burning through the middle splits the fragment, and the piece is still burning once tracked.
+	var w2 := VoxelWorld.new()
+	w2.bounds_size = Vector3i(4, 4, 4)
+	w2.cell_size = 0.5
+	w2.material_set = wood_set(1)
+	root.add_child(w2)
+	w2.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	w2.build_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(3, 1, 0.5), 1)
+	var v2 := VoxelViewer.new()
+	v2.position = Vector3(16, 8, 16)
+	root.add_child(v2)
+	check(await await_ready(w2, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the wall is ready")
+	var f2: VoxelFragment = w2.tear_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(3, 1, 0.5), 0)
+	check(f2 != null, "fragchem: the wall slab was torn")
+	if f2 != null:
+		var b2 := Node3D.new()
+		b2.position = f2.get_center()
+		root.add_child(b2)
+		var pieces2: Array = []
+		w2.fragment_split.connect(func(_f: VoxelFragment, ps: Array) -> void: pieces2.append_array(ps))
+		w2.track_fragment(f2, b2)
+		w2.add_element_sphere(Vector3(16, 3, 16), 1.0, {"temperature": 600.0, "fire_strength": 1.0}, 8.0)
+		check(await await_chem(8.0, func() -> bool: return f2.is_burning()), "fragchem: the middle of the slab caught fire")
+		f2.dig_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(0.25, 2.0, 1.0), 0, false)
+		var split2 := await await_chem(8.0, func() -> bool: return not pieces2.is_empty())
+		check(split2, "fragchem: burning through the middle fires fragment_split (%d)" % pieces2.size())
+		var burning2 := false
+		for p in pieces2:
+			var piece: VoxelFragment = p
+			var bp := Node3D.new()
+			bp.position = piece.get_center()
+			root.add_child(bp)
+			w2.track_fragment(piece, bp)
+			if piece.is_burning():
+				burning2 = true
+			bp.queue_free()
+		check(burning2, "fragchem: a split piece is still burning once tracked")
+		b2.queue_free()
+	w2.free()
+	v2.free()
+
+	# A piece torn 1 s before burn-out is out within 1.5 s: it keeps the remaining burn, not a fresh one.
+	var w3 := VoxelWorld.new()
+	w3.bounds_size = Vector3i(4, 4, 4)
+	w3.cell_size = 0.5
+	w3.material_set = short_fire_set()
+	root.add_child(w3)
+	w3.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	w3.build_box(Transform3D(Basis(), Vector3(16, 5, 16)), Vector3(2, 2, 0.5), 1)
+	var v3 := VoxelViewer.new()
+	v3.position = Vector3(16, 10, 16)
+	root.add_child(v3)
+	check(await await_ready(w3, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the burn-out wall is ready")
+	w3.add_element_sphere(Vector3(16, 5, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 5.0)
+	check(await await_chem(8.0, func() -> bool: return w3.get_chemistry(Vector3(16, 5, 16)).burning), "fragchem: the wall caught fire")
+	await await_seconds(0.5) # about 1 s of the 1.5 s burn left
+	var f3: VoxelFragment = w3.tear_sphere(Vector3(16, 5, 16), 1.2, 0)
+	check(f3 != null and f3.is_burning(), "fragchem: the late-torn piece is still burning")
+	if f3 != null:
+		var b3 := Node3D.new()
+		b3.position = f3.get_center()
+		root.add_child(b3)
+		var gone3: Array = []
+		w3.fragment_burned_out.connect(func(f: VoxelFragment) -> void: gone3.append(f))
+		w3.track_fragment(f3, b3)
+		var out3 := await await_chem(1.5, func() -> bool: return not gone3.is_empty())
+		check(out3, "fragchem: the late-torn piece burns out within 1.5 s")
+		b3.queue_free()
+	w3.free()
+	v3.free()
+
+	# Untrack then track on another node resumes the fire where it was.
+	var w4 := VoxelWorld.new()
+	w4.bounds_size = Vector3i(4, 4, 4)
+	w4.cell_size = 0.5
+	w4.material_set = fire_set()
+	root.add_child(w4)
+	w4.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	w4.build_box(Transform3D(Basis(), Vector3(16, 5, 16)), Vector3(2, 2, 0.5), 1)
+	var v4 := VoxelViewer.new()
+	v4.position = Vector3(16, 10, 16)
+	root.add_child(v4)
+	check(await await_ready(w4, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the re-track wall is ready")
+	w4.add_element_sphere(Vector3(16, 5, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 5.0)
+	check(await await_chem(8.0, func() -> bool: return w4.get_chemistry(Vector3(16, 5, 16)).burning), "fragchem: the re-track wall caught fire")
+	var f4: VoxelFragment = w4.tear_sphere(Vector3(16, 5, 16), 1.2, 0)
+	if f4 != null:
+		var b4a := Node3D.new()
+		b4a.position = f4.get_center()
+		root.add_child(b4a)
+		w4.track_fragment(f4, b4a)
+		await await_seconds(0.4)
+		var before4 := f4.get_volume()
+		w4.untrack_fragment(f4)
+		var b4b := Node3D.new()
+		b4b.position = f4.get_center() + Vector3(0.5, 0, 0)
+		root.add_child(b4b)
+		w4.track_fragment(f4, b4b)
+		check(f4.is_burning(), "fragchem: the re-tracked piece is still burning")
+		check(f4.get_volume() <= before4 + 0.01, "fragchem: re-tracking did not restart the burn (%.2f -> %.2f)" % [before4, f4.get_volume()])
+		var gone4: Array = []
+		w4.fragment_burned_out.connect(func(f: VoxelFragment) -> void: gone4.append(f))
+		check(await await_chem(6.0, func() -> bool: return not gone4.is_empty()), "fragchem: the re-tracked piece burns out")
+		b4a.queue_free()
+		b4b.queue_free()
+	w4.free()
+	v4.free()
+
+	# Two viewers 200 m apart: the queries and a torn fragment's state are right at both fires.
+	var w5 := VoxelWorld.new()
+	w5.bounds_size = Vector3i(104, 2, 4)
+	w5.cell_size = 2.0
+	w5.material_set = slow_fire_set()
+	root.add_child(w5)
+	for x in [4.0, 204.0]:
+		w5.build_box(Transform3D(Basis(), Vector3(x, 1, 16)), Vector3(4, 1, 4), 3) # ground, top y = 2
+		w5.build_box(Transform3D(Basis(), Vector3(x, 3.5, 16)), Vector3(1.5, 1.5, 1.5), 1) # wood block
+	var v5a := VoxelViewer.new()
+	v5a.position = Vector3(4, 9, 16)
+	root.add_child(v5a)
+	var v5b := VoxelViewer.new()
+	v5b.position = Vector3(204, 9, 16)
+	root.add_child(v5b)
+	check(await await_ready(w5, AABB(Vector3(0, 0, 8), Vector3(208, 12, 24)), false, 60.0), "fragchem: the two-fire area is ready")
+	w5.add_element_sphere(Vector3(4, 3.5, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0, "burn": 10.0}, 20.0)
+	w5.add_element_sphere(Vector3(204, 3.5, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0, "burn": 10.0}, 20.0)
+	var both5 := await await_chem(10.0, func() -> bool:
+		return w5.get_chemistry(Vector3(4, 3.5, 16)).burning and w5.get_chemistry(Vector3(204, 3.5, 16)).burning)
+	check(both5, "fragchem: both fires burn 200 m apart")
+	check(w5.get_burning_points(AABB(Vector3(0, 0, 8), Vector3(8, 12, 16)), 32).size() > 0, "fragchem: burning points at the first fire")
+	check(w5.get_burning_points(AABB(Vector3(200, 0, 8), Vector3(8, 12, 16)), 32).size() > 0, "fragchem: burning points at the second fire")
+	var f5: VoxelFragment = w5.tear_sphere(Vector3(4, 3.5, 16), 3.0, 0)
+	check(f5 != null and f5.is_burning(), "fragchem: the far-fire fragment is burning")
+	if f5 != null:
+		var b5 := Node3D.new()
+		b5.position = f5.get_center()
+		root.add_child(b5)
+		w5.track_fragment(f5, b5)
+		check(await await_chem(3.0, func() -> bool: return f5.get_temperature() > 250.0), "fragchem: the far-fire fragment carries its heat (%.0f)" % f5.get_temperature())
+		b5.queue_free()
+	w5.free()
+	v5a.free()
+	v5b.free()
+
+	# flood_height: a global water plane puts a burning wall out, and NAN disables it.
+	var w6 := VoxelWorld.new()
+	w6.bounds_size = Vector3i(4, 4, 4)
+	w6.cell_size = 0.5
+	w6.material_set = fire_set()
+	root.add_child(w6)
+	w6.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	w6.build_box(Transform3D(Basis(), Vector3(16, 4, 16)), Vector3(2, 1, 0.5), 1)
+	var v6 := VoxelViewer.new()
+	v6.position = Vector3(16, 10, 16)
+	root.add_child(v6)
+	check(await await_ready(w6, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the flood wall is ready")
+	w6.add_element_sphere(Vector3(16, 4, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 6.0)
+	check(await await_chem(8.0, func() -> bool: return w6.get_chemistry(Vector3(16, 4, 16)).burning), "fragchem: the flood wall caught fire")
+	w6.flood_height = 6.0
+	check(await await_chem(7.0, func() -> bool: return not w6.get_chemistry(Vector3(16, 4, 16)).burning), "fragchem: flood_height puts the wall out")
+	w6.flood_height = NAN
+	w6.add_element_sphere(Vector3(16, 4, 16), 1.0, {"temperature": 600.0, "fire_strength": 1.0}, 6.0)
+	check(await await_chem(6.0, func() -> bool: return w6.get_chemistry(Vector3(16, 4, 16)).burning), "fragchem: NAN flood_height disables the water plane")
+	w6.free()
+	v6.free()
+
+	# The same on a world moved by (0, 30, 0): flood_height is still a global y.
+	var w7 := VoxelWorld.new()
+	w7.bounds_size = Vector3i(4, 4, 4)
+	w7.cell_size = 0.5
+	w7.material_set = fire_set()
+	w7.position = Vector3(0, 30, 0)
+	root.add_child(w7)
+	w7.build_box(Transform3D(Basis(), Vector3(16, 31, 16)), Vector3(14, 1, 14), 3)
+	w7.build_box(Transform3D(Basis(), Vector3(16, 34, 16)), Vector3(2, 1, 0.5), 1)
+	var v7 := VoxelViewer.new()
+	v7.position = Vector3(16, 40, 16)
+	root.add_child(v7)
+	check(await await_ready(w7, AABB(Vector3(8, 30, 8), Vector3(16, 16, 16))), "fragchem: the moved flood wall is ready")
+	w7.add_element_sphere(Vector3(16, 34, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 20.0)
+	check(await await_chem(6.0, func() -> bool: return w7.get_chemistry(Vector3(16, 34, 16)).burning), "fragchem: the moved wall caught fire")
+	w7.flood_height = 36.0
+	check(await await_chem(8.0, func() -> bool: return not w7.get_chemistry(Vector3(16, 34, 16)).burning), "fragchem: a moved world's flood_height is a global y")
+	w7.free()
+	v7.free()
+
+	# Freeing a tracked burning node, and reset() inside fragment_burned_out, are quiet.
+	var w8 := VoxelWorld.new()
+	w8.bounds_size = Vector3i(4, 4, 4)
+	w8.cell_size = 0.5
+	w8.material_set = fire_set()
+	root.add_child(w8)
+	w8.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	w8.build_box(Transform3D(Basis(), Vector3(16, 5, 16)), Vector3(2, 2, 0.5), 1)
+	var v8 := VoxelViewer.new()
+	v8.position = Vector3(16, 10, 16)
+	root.add_child(v8)
+	check(await await_ready(w8, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the freed-node wall is ready")
+	w8.add_element_sphere(Vector3(16, 5, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 5.0)
+	check(await await_chem(8.0, func() -> bool: return w8.get_chemistry(Vector3(16, 5, 16)).burning), "fragchem: the freed-node wall caught fire")
+	var f8: VoxelFragment = w8.tear_sphere(Vector3(16, 5, 16), 1.2, 0)
+	if f8 != null:
+		var b8 := Node3D.new()
+		b8.position = f8.get_center()
+		root.add_child(b8)
+		var gone8: Array = []
+		w8.fragment_burned_out.connect(func(_f: VoxelFragment) -> void: gone8.append(true))
+		w8.track_fragment(f8, b8)
+		b8.queue_free()
+		await await_seconds(1.0)
+		check(not is_instance_valid(b8) and gone8.is_empty(), "fragchem: a freed burning body is dropped quietly")
+	w8.free()
+	v8.free()
+
+	var w9 := VoxelWorld.new()
+	w9.bounds_size = Vector3i(4, 4, 4)
+	w9.cell_size = 0.5
+	w9.material_set = fire_set()
+	root.add_child(w9)
+	w9.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	w9.build_box(Transform3D(Basis(), Vector3(16, 5, 16)), Vector3(2, 2, 0.5), 1)
+	var v9 := VoxelViewer.new()
+	v9.position = Vector3(16, 10, 16)
+	root.add_child(v9)
+	check(await await_ready(w9, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the reset-handler wall is ready")
+	w9.add_element_sphere(Vector3(16, 5, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 5.0)
+	check(await await_chem(8.0, func() -> bool: return w9.get_chemistry(Vector3(16, 5, 16)).burning), "fragchem: the reset-handler wall caught fire")
+	var f9: VoxelFragment = w9.tear_sphere(Vector3(16, 5, 16), 1.2, 0)
+	if f9 != null:
+		var b9 := Node3D.new()
+		b9.position = f9.get_center()
+		root.add_child(b9)
+		var resets9 := [0]
+		w9.fragment_burned_out.connect(func(_f: VoxelFragment) -> void:
+			resets9[0] += 1
+			w9.reset())
+		w9.track_fragment(f9, b9)
+		check(await await_chem(8.0, func() -> bool: return resets9[0] >= 1), "fragchem: reset() inside fragment_burned_out is quiet")
+		await await_seconds(0.5)
+		check(resets9[0] == 1, "fragchem: the reset handler emits once (%d)" % resets9[0])
+		b9.queue_free()
+	w9.free()
+	v9.free()
+
+	# Merging a half-burning fragment leaves the burning half burning and the other half at rest.
+	var w10 := VoxelWorld.new()
+	w10.bounds_size = Vector3i(4, 4, 4)
+	w10.cell_size = 0.5
+	w10.material_set = fire_set()
+	root.add_child(w10)
+	w10.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	w10.build_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(2, 0.5, 0.5), 1)
+	var v10 := VoxelViewer.new()
+	v10.position = Vector3(16, 8, 16)
+	root.add_child(v10)
+	check(await await_ready(w10, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the merge wall is ready")
+	var f10: VoxelFragment = w10.tear_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(2, 0.5, 0.5), 0)
+	if f10 != null:
+		var b10 := Node3D.new()
+		b10.position = f10.get_center()
+		root.add_child(b10)
+		w10.track_fragment(f10, b10)
+		w10.add_element_sphere(Vector3(14.5, 3, 16), 0.6, {"temperature": 600.0, "fire_strength": 1.0}, 6.0)
+		check(await await_chem(8.0, func() -> bool: return f10.get_chemistry(Vector3(14.5, 3.25, 16)).burning), "fragchem: one end of the fragment is burning")
+		w10.merge_fragment(f10, b10.global_transform)
+		var lit10 := await await_chem(2.0, func() -> bool: return w10.get_chemistry(Vector3(14.5, 3.25, 16)).burning)
+		check(lit10, "fragchem: the merged burning half keeps burning")
+		check(not w10.get_chemistry(Vector3(17.5, 3.25, 16)).burning, "fragchem: the merged unlit half is at rest")
+		b10.queue_free()
+	w10.free()
+	v10.free()
 
 
 ## Live fragments Task 2: carving, splitting, box collision, tear_box, signals and the worker jobs.
@@ -2109,6 +2463,7 @@ func _initialize() -> void:
 	c13.free()
 	cv13.free()
 
+	await fragment_chem_checks()
 	await fragment_checks()
 	await water_checks()
 	await demo_checks()

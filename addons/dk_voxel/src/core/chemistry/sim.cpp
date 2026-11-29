@@ -38,39 +38,6 @@ void Sim::remove_element(int id) {
 	elements.erase(id);
 }
 
-int Sim::add_body(uint8_t material, Vec3 center, float radius, const float init[FIELD_COUNT], int id) {
-	Body b{};
-	b.material = material;
-	b.center = center;
-	b.radius = radius;
-	for (int f = 0; f < FIELD_COUNT; f++) b.v[f] = init ? init[f] : 0.0f;
-	if (id <= 0) id = next_body++;
-	bodies[id] = b;
-	return id;
-}
-
-void Sim::move_body(int id, Vec3 center) {
-	auto it = bodies.find(id);
-	if (it != bodies.end()) it->second.center = center;
-}
-
-void Sim::remove_body(int id) {
-	bodies.erase(id);
-	burned.erase(std::remove(burned.begin(), burned.end(), id), burned.end());
-}
-
-const Sim::Body *Sim::body(int id) const {
-	auto it = bodies.find(id);
-	return it == bodies.end() ? nullptr : &it->second;
-}
-
-std::vector<int> Sim::take_burned_out() {
-	std::vector<int> out;
-	out.swap(burned);
-	for (int id : out) bodies.erase(id);
-	return out;
-}
-
 const Sim::Sample *Sim::sample(const ChunkKey &k) const {
 	auto it = samples.find(k);
 	return it == samples.end() || it->second->tick != now ? nullptr : it->second.get();
@@ -144,6 +111,10 @@ void Sim::activate(int x, int y, int z) {
 }
 
 void Sim::transition(const Cell &c, int16_t to) {
+	if (defer_removal) {
+		if (!removing.insert(key(c.x, c.y, c.z)).second) return; // already on its way out
+		if (c.v) c.v[F_burn] = 0.001f; // keep radiating until the caller actually removes the voxel
+	}
 	pending.push_back({c.x, c.y, c.z, c.material, to}); // the caller applies it to the Volume after the tick
 }
 
@@ -179,15 +150,6 @@ void Sim::copy_voxels(const Volume &vol, const std::vector<Element> &extra) {
 	for (const auto &kv : elements) root_element(kv.second);
 	for (const Element &e : extra) root_element(e);
 	for (const SeedCell &s : seeds) roots.push_back(ChunkKey(floordiv(s.x, CHUNK), floordiv(s.y, CHUNK), floordiv(s.z, CHUNK)));
-	for (const auto &kv : bodies) { // a body exchanges with cells that had no storage, so its chunks are roots too
-		const Body &b = kv.second;
-		const int lo0 = (int)std::floor((b.center.x - b.radius) / cell), hi0 = (int)std::ceil((b.center.x + b.radius) / cell);
-		const int lo1 = (int)std::floor((b.center.y - b.radius) / cell), hi1 = (int)std::ceil((b.center.y + b.radius) / cell);
-		const int lo2 = (int)std::floor((b.center.z - b.radius) / cell), hi2 = (int)std::ceil((b.center.z + b.radius) / cell);
-		for (int z = floordiv(lo2, CHUNK); z <= floordiv(hi2, CHUNK); z++)
-			for (int y = floordiv(lo1, CHUNK); y <= floordiv(hi1, CHUNK); y++)
-				for (int x = floordiv(lo0, CHUNK); x <= floordiv(hi0, CHUNK); x++) roots.push_back(ChunkKey(x, y, z));
-	}
 	static const int NEAR[7][3] = {{0, 0, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
 	for (const ChunkKey &k : roots)
 		for (const auto &d : NEAR) {
@@ -221,6 +183,7 @@ void Sim::drop_air() {
 			c.is_active.reset(idx);
 			c.active[i] = c.active[--n];
 			c.dv[idx] = 0;
+			removing.erase(key(kv.first.x * CHUNK + (idx & 15), kv.first.y * CHUNK + ((idx >> 4) & 15), kv.first.z * CHUNK + (idx >> 8)));
 		}
 		c.active.resize(n);
 	}
@@ -229,6 +192,7 @@ void Sim::drop_air() {
 void Sim::apply_seeds() {
 	for (const SeedCell &s : seeds) {
 		if (!holds_state(voxel_at(s.x, s.y, s.z))) continue; // a seed on air is ignored
+		if (removing.count(key(s.x, s.y, s.z))) continue; // the cell is already on its way out
 		activate(s.x, s.y, s.z);
 		Cell *c = cell_at(s.x, s.y, s.z);
 		if (!c || !c->v) continue;
@@ -314,85 +278,6 @@ void Sim::write_element(const Element &e, float dt) {
 	if (in_zone(x, y, z)) write(x, y, z);
 }
 
-// The body step runs before RULES, so it cannot call 30_fire.cpp's rule; it shares that rule's ignition gate
-// (chem.h) instead.
-static const float BODY_IN_RATE = 2.0f;  // per second toward the mean of the cells inside
-static const float BODY_OUT_RATE = 4.0f; // per second toward burn_temperature / its own fire_strength
-
-void Sim::step_bodies(float dt) {
-	for (auto &kv : bodies) {
-		Body &b = kv.second;
-		if (b.burned_out || !point_in_zone(b.center)) continue;
-		const MaterialProps &p = props[b.material];
-
-		int lo[3], hi[3];
-		for (int i = 0; i < 3; i++) {
-			lo[i] = (int)std::floor((b.center[i] - b.radius) / cell);
-			hi[i] = (int)std::ceil((b.center[i] + b.radius) / cell);
-		}
-		auto inside = [&](int x, int y, int z) {
-			return (Vec3((x + 0.5f) * cell, (y + 0.5f) * cell, (z + 0.5f) * cell) - b.center).len() <= b.radius;
-		};
-
-		// Burn is the body's own reaction progress and fire_strength is an offer, so neither is averaged:
-		// a stone body over a fire borrows heat and an offer, but not the fire's remaining burn.
-		float mean[FIELD_COUNT] = {};
-		int n = 0;
-		float offer = 0;
-		for (int z = lo[2]; z <= hi[2]; z++)
-			for (int y = lo[1]; y <= hi[1]; y++)
-				for (int x = lo[0]; x <= hi[0]; x++) {
-					if (!inside(x, y, z) || !in_zone(x, y, z)) continue;
-					Cell *c = cell_at(x, y, z);
-					if (!c) continue; // air
-					n++;
-					for (int f = 0; f < FIELD_COUNT; f++)
-						if (f != F_burn && f != F_fire_strength) mean[f] += absolute(*c, (FieldId)f);
-					if (c->v && c->v[F_burn] > 0) offer = std::max(offer, c->v[F_fire_strength]);
-				}
-		if (n) {
-			for (int f = 0; f < FIELD_COUNT; f++) mean[f] /= n;
-			const float pull = std::min(1.0f, BODY_IN_RATE * dt);
-			for (int f = 0; f < FIELD_COUNT; f++)
-				if (f != F_burn && f != F_fire_strength) b.v[f] += (mean[f] - b.v[f]) * pull;
-		}
-		if (offer > 0) b.v[F_fire_strength] = std::max(b.v[F_fire_strength], offer);
-
-		// Parity with 30_fire: wetness above WET_OUT puts a burning body out. The ignition gate below already
-		// rejects anything wetter than WET_IGNITION, so a soaked body cannot re-light in the same step.
-		if (b.v[F_burn] > 0 && b.v[F_wetness] > WET_OUT) b.v[F_burn] = 0;
-		if (b.v[F_burn] <= 0 && ignites(p, b.v[F_fire_strength], b.v[F_wetness], b.v[F_temperature])) {
-			b.v[F_burn] = p.burn_duration;
-			b.v[F_fire_strength] *= p.fire_spread;
-		}
-
-		if (b.v[F_burn] > 0) { // out: act like a heat and offer element over the cells inside
-			const float rate = std::min(1.0f, BODY_OUT_RATE * dt);
-			for (int z = lo[2]; z <= hi[2]; z++)
-				for (int y = lo[1]; y <= hi[1]; y++)
-					for (int x = lo[0]; x <= hi[0]; x++) {
-						if (!inside(x, y, z) || !in_zone(x, y, z) || skipped.count(key(x, y, z))) continue;
-						activate(x, y, z);
-						Cell *c = cell_at(x, y, z);
-						if (!c) continue;
-						const float t = absolute(*c, F_temperature);
-						set_absolute(*c, F_temperature, t + (p.burn_temperature - t) * rate);
-						const float fs = absolute(*c, F_fire_strength);
-						set_absolute(*c, F_fire_strength, fs + (b.v[F_fire_strength] - fs) * rate);
-					}
-		}
-
-		if (b.v[F_burn] > 0) {
-			b.v[F_burn] -= dt;
-			if (b.v[F_burn] <= 0) { // no shrinking: the whole piece is gone
-				b.v[F_burn] = 0;
-				b.burned_out = true;
-				burned.push_back(kv.first);
-			}
-		}
-	}
-}
-
 void Sim::settle() {
 	for (auto it = storage.begin(); it != storage.end();) {
 		ChemChunk &c = *it->second;
@@ -422,7 +307,6 @@ void Sim::begin(const Volume &vol, const std::vector<Zone> &z, const std::vector
 	apply_seeds();
 	cap_cells(); // after the seeds: a seed can push the active count over the cap
 	step_elements(dt, extra);
-	step_bodies(dt); // before the rules, as the body step requires
 }
 
 void Sim::rules(float dt) {

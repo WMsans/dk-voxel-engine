@@ -20,6 +20,8 @@ public:
 	void move(int id, const Pose &pose);
 	void remove(int id);
 	const Sim *fragment(int id) const;
+	std::vector<int> fragment_ids() const;
+	bool pose(int id, Pose &out) const;
 	void set_rules(const MaterialProps table[256], const World &w, int water_id); // terrain and all fragments
 	void set_flood(Vec3 up, float height);                                      // terrain-volume space
 	void clear_flood();

@@ -204,6 +204,7 @@ void SimSet::put(int id, std::shared_ptr<FragmentCore> core, const Pose &pose, s
 	std::copy(props_, props_ + 256, f.sim->props);
 	f.sim->world = world_;
 	f.sim->water_id = -1;
+	f.sim->defer_removal = true;
 	f.cap = 0;
 	f.begun = false;
 	f.seed_pending = false;
@@ -220,6 +221,20 @@ void SimSet::remove(int id) { frags_.erase(id); }
 const Sim *SimSet::fragment(int id) const {
 	auto it = frags_.find(id);
 	return it == frags_.end() ? nullptr : it->second.sim.get();
+}
+
+std::vector<int> SimSet::fragment_ids() const {
+	std::vector<int> ids;
+	ids.reserve(frags_.size());
+	for (const auto &kv : frags_) ids.push_back(kv.first);
+	return ids;
+}
+
+bool SimSet::pose(int id, Pose &out) const {
+	auto it = frags_.find(id);
+	if (it == frags_.end()) return false;
+	out = it->second.pose;
+	return true;
 }
 
 void SimSet::set_rules(const MaterialProps table[256], const World &w, int water_id) {
@@ -343,6 +358,8 @@ void SimSet::tick(const Volume &vol, const std::vector<Zone> &zones, float dt, s
 	for (const auto &o : order) {
 		Frag &f = frags_[o.second];
 		if (f.begun) f.sim->rules(dt);
+
+
 	}
 
 	contact_pass(vol, zones, dt);

@@ -89,6 +89,7 @@ DKV_CHEM_RULE(fire) {
 		}
 		burn -= dt;
 		if (burn <= 0) {
+			if (sim.is_removing(c.x, c.y, c.z)) { burn = 0.001f; return; } // keep radiating until the voxel goes
 			sim.transition(c, p.burnt_material); // this tick's pass: the cell keeps its state
 			spent.push_back(c.v);
 		}
@@ -121,6 +122,7 @@ DKV_CHEM_RULE(fire) {
 	// ponytail: hot non-burning sources never ignite; give them an offer if lava or hot metal should.
 	sim.each_active([&](Sim::Cell &c) {
 		if (c.v[F_burn] > 0) return;
+		if (sim.is_removing(c.x, c.y, c.z)) return; // its voxel is already on its way out
 		// Soak (20_wetness) wets a shore cell only on the tick after fire first activates it, so without this it
 		// would be lit for that one tick: long enough for a body or the snapshot to see flames at the shore.
 		if (sim.touches_water(c.x, c.y, c.z)) return;

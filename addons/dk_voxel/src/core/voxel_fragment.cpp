@@ -46,6 +46,7 @@ void VoxelFragment::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_charge"), &VoxelFragment::get_charge);
 	ClassDB::bind_method(D_METHOD("is_burning"), &VoxelFragment::is_burning);
 	ClassDB::bind_method(D_METHOD("get_chem_color"), &VoxelFragment::get_chem_color);
+	ClassDB::bind_method(D_METHOD("get_chemistry", "global_pos"), &VoxelFragment::get_chemistry);
 	ClassDB::bind_method(D_METHOD("get_center_of_mass"), &VoxelFragment::get_center_of_mass);
 	ClassDB::bind_method(D_METHOD("get_collision_boxes"), &VoxelFragment::get_collision_boxes);
 	ClassDB::bind_method(D_METHOD("get_density", "global_pos"), &VoxelFragment::get_density);
@@ -57,6 +58,38 @@ void VoxelFragment::_bind_methods() {
 Color VoxelFragment::get_chem_color() const {
 	return Color::from_rgba8(dkv::chem_tex::temperature(temperature), dkv::chem_tex::unit(wetness),
 			dkv::chem_tex::fire(burning ? 1.0f : 0.0f, fire_strength), dkv::chem_tex::unit(charge));
+}
+
+Dictionary VoxelFragment::get_chemistry(Vector3 global_pos) const {
+	Dictionary d;
+	if (!core || !world || !node3d()) return d;
+	const dkv::Pose p = pose();
+	Basis pb;
+	for (int i = 0; i < 3; i++) pb.rows[i] = Vector3(p.b[i * 3], p.b[i * 3 + 1], p.b[i * 3 + 2]);
+	const Transform3D pt(pb, Vector3(p.t.x, p.t.y, p.t.z));
+	const Vector3 l = (pt.affine_inverse() * world->gx().affine_inverse()).xform(global_pos);
+	const float cell = core->vol.cell;
+	const int x = (int)std::floor((l.x - core->origin.x) / cell);
+	const int y = (int)std::floor((l.y - core->origin.y) / cell);
+	const int z = (int)std::floor((l.z - core->origin.z) / cell);
+	const int mat = dkv::mat_of(core->vol.get(x, y, z));
+	const dkv::ChemState &chem = *world->st->chem;
+	auto it = chem.latest.fragment_cells.find((int)id);
+	const bool has = it != chem.latest.fragment_cells.end() && it->second.count(dkv::chem::cell_key(x, y, z)) > 0;
+	const dkv::chem::World w{chem.props.ambient, chem.props.charge_speed, 0};
+	auto absolute = [&](int field) {
+		const dkv::chem::MaterialProps &mp = chem.props.props[mat];
+		float a = dkv::chem::FIELDS[field]->rest ? dkv::chem::FIELDS[field]->rest(mp, w) : 0.0f;
+		if (has) a += it->second.at(dkv::chem::cell_key(x, y, z)).v[field];
+		return a;
+	};
+	const bool burning = absolute(dkv::chem::F_burn) > 0.0f;
+	d["temperature"] = absolute(dkv::chem::F_temperature);
+	d["wetness"] = absolute(dkv::chem::F_wetness);
+	d["fire_strength"] = burning ? absolute(dkv::chem::F_fire_strength) : 0.0f;
+	d["burning"] = burning;
+	d["charge"] = absolute(dkv::chem::F_charge);
+	return d;
 }
 
 Node3D *VoxelFragment::node3d() const {
@@ -177,21 +210,8 @@ Dictionary VoxelFragment::dig(dkv::Shape s, const Transform3D &global_xf, Vector
 	}
 	const float start = volume; // before the cut, for the volume the result reports
 
-	const dkv::FragmentCore::Split sp = core->split();
-	std::vector<Ref<VoxelFragment>> pieces;
-	for (size_t i = 0; i < sp.pieces.size(); i++) {
-		Ref<VoxelFragment> piece;
-		piece.instantiate();
-		piece->core = sp.pieces[i];
-		piece->grid = piece->core->grid(); // the piece's own local grid: same cell size as the world it came from
-		piece->carved = true;
-		piece->world = world;
-		piece->id = world->next_fragment_id++;
-		piece->refresh_state();
-		piece->center = n->get_global_transform().xform(Vector3(piece->com.x, piece->com.y, piece->com.z));
-		pieces.push_back(piece);
-	}
-	refresh_state();
+	const VoxelWorld::FragSplit sp = world->split_fragment(*this);
+	const std::vector<Ref<VoxelFragment>> &pieces = sp.pieces;
 	carved = true;
 	version++;
 

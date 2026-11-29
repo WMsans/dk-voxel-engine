@@ -57,21 +57,14 @@ public:
 
 	explicit Sim(float cell);
 
-	// A whole body (a torn fragment): one state for the piece, exchanging with the cells (solid or water)
-	// inside its sphere. `v` is absolute, like an element's target.
-	struct Body {
-		uint8_t material;
-		Vec3 center;
-		float radius;
-		float v[FIELD_COUNT];
-		bool burned_out = false;
-	};
-
 	MaterialProps props[256];
 	World world;
 	int water_id = -1; // the material set's liquid (Volume::water_id); -1 = none
 	bool holds_state(Voxel v) const { return v.d >= 128 || (water_id >= 0 && has_liquid_bit(v)); }
-	uint8_t material_of(Voxel v) const { return water_id >= 0 && has_liquid_bit(v) ? (uint8_t)water_id : mat_of(v); } // chemistry material
+	// A fragment's transitions are applied by the main thread a batch later: until the voxel actually goes,
+	// the cell must not re-ignite or transition twice. Terrain applies its own changes before the next tick.
+	bool defer_removal = false;
+	bool is_removing(int x, int y, int z) const { return removing.count(key(x, y, z)) > 0; }	uint8_t material_of(Voxel v) const { return water_id >= 0 && has_liquid_bit(v) ? (uint8_t)water_id : mat_of(v); } // chemistry material
 	bool water_at(int x, int y, int z) const { return water_id >= 0 && has_liquid_bit(voxel_at(x, y, z)); }
 	bool touches_water(int x, int y, int z) const; // the cell or one of its 6 neighbours is water
 
@@ -80,13 +73,6 @@ public:
 	int add_element(const Element &e, int id = 0);
 	void move_element(int id, Vec3 center, const float basis[9]);
 	void remove_element(int id);
-
-	int add_body(uint8_t material, Vec3 center, float radius, const float init[FIELD_COUNT], int id = 0);
-	void move_body(int id, Vec3 center);
-	void remove_body(int id);
-	const Body *body(int id) const;
-	const std::unordered_map<int, Body> &all_bodies() const { return bodies; }
-	std::vector<int> take_burned_out();
 
 	// One tick, in three phases. `begin` copies the voxels, drops air, applies the cap, seeds and elements;
 	// `rules` runs the rule list; `end` settles and appends the transitions to `out`. `tick` is the three.
@@ -195,7 +181,6 @@ private:
 	void apply_seeds();
 	void step_elements(float dt, const std::vector<Element> &extra);
 	void write_element(const Element &e, float dt);
-	void step_bodies(float dt);
 	bool point_in_zone(Vec3 p) const;
 	void settle(); // deactivates cells at rest, frees chunks with none
 
@@ -210,8 +195,7 @@ private:
 	std::unordered_map<ChunkKey, std::unique_ptr<Sample>, ChunkKeyHash> samples;
 	std::unordered_map<int, Element> elements;
 	std::vector<SeedCell> seeds; // applied by the next begin()
-	std::unordered_map<int, Body> bodies;
-	std::vector<int> burned; // ids marked burned_out, removed by take_burned_out()
+	std::unordered_set<uint64_t> removing;
 	std::unordered_set<uint64_t> skipped; // over world.cell_cap: the cells farthest from every zone
 	std::vector<CellChange> pending;
 	std::optional<Cell> nb; // the one Cell neighbor() and cell_at() hand out
@@ -219,7 +203,6 @@ private:
 	uint32_t now = 0;
 	uint32_t pass = 0;
 	int next_element = 1;
-	int next_body = 1;
 };
 
 } // namespace dkv::chem
