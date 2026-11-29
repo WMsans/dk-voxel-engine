@@ -4,6 +4,7 @@
 #include "core/chemistry/sim.h"
 #include "terrain/demo_terrain.h"
 #include "terrain/level_terrain.h"
+#include "core/fragment_core.h"
 #include "core/noise.h"
 #include "core/voxel_generator.h"
 #include "core/voxel_volume.h"
@@ -91,6 +92,54 @@ static Soup mesh_all(const Volume &v, const std::function<int(int, int, int)> &l
 
 static Soup mesh_all(const Volume &v, const std::function<int(int, int, int)> &lod) {
 	return mesh_all(v, lod, {v.bmin[0], v.bmin[1], v.bmin[2]}, {v.bmax[0], v.bmax[1], v.bmax[2]});
+}
+
+// The same checks as mesh_all, for one MeshData already merged into a common frame (a fragment's mesh).
+static Soup mesh_soup(const MeshData &m) {
+	Soup s;
+	typedef std::tuple<float, float, float> P;
+	std::map<std::pair<P, P>, int> edges;
+	for (size_t i = 0; i < m.idx.size(); i += 3) {
+		Vec3 p[3], n[3];
+		P k[3];
+		for (int c = 0; c < 3; c++) {
+			int id = m.idx[i + c];
+			p[c] = Vec3(m.pos[id * 3], m.pos[id * 3 + 1], m.pos[id * 3 + 2]);
+			n[c] = Vec3(m.nrm[id * 3], m.nrm[id * 3 + 1], m.nrm[id * 3 + 2]);
+			k[c] = P(p[c].x, p[c].y, p[c].z);
+		}
+		if (k[0] == k[1] || k[1] == k[2] || k[0] == k[2]) continue;
+		for (int c = 0; c < 3; c++) edges[{k[c], k[(c + 1) % 3]}]++;
+		Vec3 fn = (p[2] - p[0]).cross(p[1] - p[0]);
+		s.volume += p[0].dot(p[2].cross(p[1])) / 6.0;
+		if (fn.len() > 1e-9f && fn.norm().dot((n[0] + n[1] + n[2]).norm()) < 0.0f) s.bad_normals++;
+		s.tris++;
+	}
+	for (auto &e : edges) {
+		auto it = edges.find({e.first.second, e.first.first});
+		if (it == edges.end() || it->second != e.second) s.open_edges++;
+	}
+	return s;
+}
+
+// A grid of one material filling [0, size] metres on the `cell` lattice, as a box SDF: the boundary samples
+// sit on 127.5 and the ones inside on 255, like the shipped grids.
+static SdfGrid box_grid(Vec3 size, float cell, uint8_t m) {
+	SdfGrid g;
+	g.cell = cell;
+	for (int a = 0; a < 3; a++) { g.n[a] = (int)std::lround(size[a] / cell) + 3; g.origin[a] = -cell; }
+	const size_t total = (size_t)g.n[0] * g.n[1] * g.n[2];
+	g.sd.resize(total);
+	g.mat.assign(total, m);
+	const Vec3 c = size * 0.5f, h = size * 0.5f;
+	for (int z = 0; z < g.n[2]; z++)
+		for (int y = 0; y < g.n[1]; y++)
+			for (int x = 0; x < g.n[0]; x++) {
+				const Vec3 p(g.origin[0] + x * cell, g.origin[1] + y * cell, g.origin[2] + z * cell);
+				const float sd = shape_sdf(BOX, p, c, h, ID) / cell;
+				g.sd[x + g.n[0] * (y + g.n[1] * z)] = (int8_t)std::clamp((int)std::lround(sd * SdfGrid::SD_SCALE), -127, 127);
+			}
+	return g;
 }
 
 // FNV-1a over every chunk's serialised bytes. Any change to generated terrain, or to the block layout the
@@ -446,6 +495,226 @@ int main() {
 		const double grown = total() - flat;
 		CHECK(grown > vol * 0.5 && grown < vol * 1.15, "fused elsewhere adds %.2f m3 of %.2f", grown, vol);
 		printf("  torn %.2f m3, %zu tris, signed mesh volume %.2f\n", vol, m.idx.size() / 3, std::fabs(signed_vol));
+	}
+
+	printf("fragment core\n");
+	{ // make() trims a torn ball to one chunk, keeps its volume and meshes closed in its own local frame
+		const Volume rules(1, 1, 1, 0.5f);
+		const SdfGrid g = lumpy_ball({0, 0, 0}, 2.0f, 0.5f, 7);
+		auto f = FragmentCore::make(g, {0, 0, 0}, rules);
+		CHECK(f->vol.chunk_count() == 1, "trimmed ball spans %zu chunks", f->vol.chunk_count());
+		Vec3 c0, c1;
+		const float want = grid_solid(g, c0), got = f->solid(c1, nullptr);
+		CHECK(std::fabs(got - want) < want * 0.01, "solid %.3f m3, the grid says %.3f", got, want);
+		const Soup s = mesh_soup(f->mesh()), r = mesh_soup(mesh_grid(g, {0, 0, 0}));
+		CHECK(s.open_edges == 0 && s.bad_normals == 0, "%ld open edges, %ld flipped", s.open_edges, s.bad_normals);
+		CHECK(std::fabs(s.volume - r.volume) < std::fabs(r.volume) * 0.01, "mesh volume %.2f, mesh_grid %.2f", s.volume, r.volume);
+		printf("  %zu chunk, %.2f m3, %ld tris, mesh volume %.2f (mesh_grid %.2f)\n", f->vol.chunk_count(), got, s.tris, s.volume, r.volume);
+	}
+
+	{ // dig() leaves the mesh alone away from the cut: the local frame does not move
+		const Volume rules(1, 1, 1, 0.5f);
+		const SdfGrid g = lumpy_ball({0, 0, 0}, 2.0f, 0.5f, 7);
+		auto f = FragmentCore::make(g, {0, 0, 0}, rules);
+		const MeshData before = f->mesh();
+		const Vec3 cut = f->sample_pos(8, 8, 8);
+		const float r = 0.5f;
+		CHECK(f->dig(SPHERE, cut, {r, 0, 0}, ID, 0, false).changed, "the dig changed nothing");
+		const MeshData after = f->mesh();
+		int far = 0, moved = 0;
+		for (size_t i = 0; i < after.pos.size(); i += 3) {
+			const Vec3 p(after.pos[i], after.pos[i + 1], after.pos[i + 2]);
+			if (std::fabs((p - cut).len() - r) <= 0.5f) continue; // within a cell of the cut
+			far++;
+			// A cell's QEF reads the gradient one sample past its corners, so a dig stirs the surface within about
+			// two cells of the cut by centimetres; a frame shift would move it by a whole cell.
+			float near = 1e9f;
+			for (size_t j = 0; j < before.pos.size(); j += 3) near = std::min(near, (p - Vec3(before.pos[j], before.pos[j + 1], before.pos[j + 2])).len());
+			if (near > 0.1f) moved++;
+		}
+		CHECK(moved == 0 && far > 100, "%d of %d vertices away from the cut moved by more than 0.1 m", moved, far);
+		printf("  %ld verts, %d away from the cut, %d moved\n", after.pos.size() / 3, far, moved);
+	}
+
+	{ // dig() carves a sphere, leaves the far field alone and respects hardness
+		Volume rules(1, 1, 1, 0.5f);
+		rules.hardness[5] = 5; // the hard block: only power 5 or more cuts it
+		SdfGrid g = box_grid({8, 4, 2}, 0.5f, 3);
+		for (int z = 0; z < g.n[2]; z++)
+			for (int y = 0; y < g.n[1]; y++)
+				for (int x = 0; x < g.n[0]; x++) {
+					const Vec3 p(g.origin[0] + x * g.cell, g.origin[1] + y * g.cell, g.origin[2] + z * g.cell);
+					if (p.x >= 4.5f && p.x <= 5.5f && p.y >= 1.5f && p.y <= 2.5f && p.z >= 0.5f && p.z <= 1.5f) g.mat[x + g.n[0] * (y + g.n[1] * z)] = 5;
+				}
+		auto f = FragmentCore::make(g, {0, 0, 0}, rules);
+		const int nx = f->vol.bmax[0] * CHUNK, ny = f->vol.bmax[1] * CHUNK, nz = f->vol.bmax[2] * CHUNK;
+		std::vector<uint8_t> bd((size_t)nx * ny * nz), bm(bd.size());
+		for (int z = 0; z < nz; z++)
+			for (int y = 0; y < ny; y++)
+				for (int x = 0; x < nx; x++) {
+					const Voxel v = f->vol.get(x, y, z);
+					bd[x + nx * (y + ny * z)] = v.d;
+					bm[x + nx * (y + ny * z)] = v.m;
+				}
+		const Vec3 cut = f->sample_pos(8, 4, 2); // 4, 2, 1 m: the middle of the slab
+		const int cells_before = f->solid_cells();
+		const EditResult r = f->dig(SPHERE, cut, {1.0f, 0, 0}, ID, 4, false);
+		CHECK(r.changed, "the dig changed nothing");
+		int inside = 0, far_changed = 0, hard_before = 0, hard_after = 0;
+		for (int z = 0; z < nz; z++)
+			for (int y = 0; y < ny; y++)
+				for (int x = 0; x < nx; x++) {
+					const size_t k = (size_t)x + nx * (y + ny * z);
+					const Voxel v = f->vol.get(x, y, z);
+					const float d = (f->sample_pos(x, y, z) - cut).len();
+					if (d < 1.0f - 0.5f && v.d >= 128) inside++;
+					if (d > 1.0f + 0.5f + 1e-4f && (v.d != bd[k] || v.m != bm[k])) far_changed++;
+					hard_before += bd[k] >= 128 && bm[k] == 5;
+					hard_after += v.d >= 128 && v.m == 5;
+				}
+		CHECK(inside == 0, "%d solid samples inside radius - 1 cell", inside);
+		CHECK(far_changed == 0, "%d samples beyond radius + 1 cell changed", far_changed);
+		CHECK(hard_before > 0 && hard_after == hard_before, "hardness 5 did not survive power 4: %d -> %d", hard_before, hard_after);
+		printf("  carved %d cells, %d hard cells kept, %d far samples changed\n", cells_before - f->solid_cells(), hard_after, far_changed);
+	}
+
+	{ // the inner material shows where a dig broke the surface
+		Volume rules(1, 1, 1, 0.5f);
+		rules.inner[3] = 7;
+		auto f = FragmentCore::make(box_grid({8, 4, 2}, 0.5f, 3), {0, 0, 0}, rules);
+		f->dig(SPHERE, f->sample_pos(8, 4, 2), {1.0f, 0, 0}, ID, 0, false);
+		int inner = 0;
+		for (int z = 0; z < f->vol.bmax[2] * CHUNK; z++)
+			for (int y = 0; y < f->vol.bmax[1] * CHUNK; y++)
+				for (int x = 0; x < f->vol.bmax[0] * CHUNK; x++)
+					inner += f->vol.get(x, y, z).m == 7;
+		CHECK(inner > 0, "no inner material at the cut");
+		printf("  %d inner voxels at the cut\n", inner);
+	}
+
+	{ // boxes() covers every solid sample's unit cell exactly once
+		const Volume rules(1, 1, 1, 0.5f);
+		auto f = FragmentCore::make(box_grid({8, 4, 1}, 0.5f, 3), {0, 0, 0}, rules);
+		CHECK(f->boxes().size() == 1, "whole slab: %zu boxes", f->boxes().size());
+		f->dig(BOX, f->sample_pos(8, 4, 2), {1.0f, 1.0f, 1.0f}, ID, 0, false); // a 2 m box hole
+		f->dig(SPHERE, f->sample_pos(4, 4, 2), {0.75f, 0, 0}, ID, 0, false);  // and a ball
+		const int nx = f->vol.bmax[0] * CHUNK, ny = f->vol.bmax[1] * CHUNK, nz = f->vol.bmax[2] * CHUNK;
+		auto cover = [&](int &twice, int &air) {
+			twice = air = 0;
+			const std::vector<LocalBox> bs = f->boxes();
+			for (int z = 0; z < nz; z++)
+				for (int y = 0; y < ny; y++)
+					for (int x = 0; x < nx; x++) {
+						const Vec3 p = f->sample_pos(x, y, z);
+						int n = 0;
+						for (const LocalBox &b : bs)
+							if (p.x >= b.min.x && p.x <= b.max.x && p.y >= b.min.y && p.y <= b.max.y && p.z >= b.min.z && p.z <= b.max.z) n++;
+						if (f->vol.get(x, y, z).d >= 128) { if (n != 1) twice++; }
+						else if (n) air++;
+					}
+			return bs.size();
+		};
+		int twice = 0, air = 0;
+		const size_t holed = cover(twice, air);
+		CHECK(twice == 0 && air == 0, "holed slab: %d samples covered twice, %d air samples covered", twice, air);
+		f->dig(BOX, f->sample_pos(8, 4, 2), {10, 10, 10}, ID, 0, false); // an empty core
+		CHECK(f->boxes().empty(), "an empty core has %zu boxes", f->boxes().size());
+		printf("  whole slab 1 box, holed slab %zu boxes, empty core 0\n", holed);
+	}
+
+	{ // split() leaves the larger half and hands the smaller one over at its offset
+		const Volume rules(1, 1, 1, 0.5f);
+		auto f = FragmentCore::make(box_grid({10, 1, 1}, 0.5f, 3), {0, 0, 0}, rules);
+		const int nx = f->vol.bmax[0] * CHUNK, ny = f->vol.bmax[1] * CHUNK, nz = f->vol.bmax[2] * CHUNK;
+		const int before = f->solid_cells();
+		f->dig(BOX, f->sample_pos(8, 2, 2), {0.25f, 1, 1}, ID, 0, false); // a 0.5 m slice at x = 4 m
+		std::vector<Voxel> was((size_t)nx * ny * nz); // the samples the split starts from
+		for (int z = 0; z < nz; z++)
+			for (int y = 0; y < ny; y++)
+				for (int x = 0; x < nx; x++) was[x + nx * (y + ny * z)] = f->vol.get(x, y, z);
+		FragmentCore::Split sp = f->split();
+		const int after = f->solid_cells(), piece = sp.pieces.empty() ? 0 : sp.pieces[0]->solid_cells();
+		const int cut = before - after - piece;
+		CHECK(sp.pieces.size() == 1, "%zu pieces, want 1", sp.pieces.size());
+		CHECK(cut == 9, "the cut took %d cells, want the 9 of one 0.5 m slice", cut);
+		int mismatch = 0, compared = 0, piece_max = -1, parent_max = -1;
+		if (!sp.pieces.empty()) {
+			const std::array<int, 3> off = sp.offsets[0];
+			const int px = sp.pieces[0]->vol.bmax[0] * CHUNK, py = sp.pieces[0]->vol.bmax[1] * CHUNK, pz = sp.pieces[0]->vol.bmax[2] * CHUNK;
+			for (int z = 0; z < pz; z++)
+				for (int y = 0; y < py; y++)
+					for (int x = 0; x < px; x++) {
+						if (sp.pieces[0]->vol.get(x, y, z).d < 128) continue;
+						compared++;
+						piece_max = std::max(piece_max, x);
+						const Voxel a = sp.pieces[0]->vol.get(x, y, z);
+						const Voxel b = was[(size_t)(off[0] + x) + nx * ((off[1] + y) + ny * (off[2] + z))];
+						if (a.d != b.d || a.m != b.m) mismatch++;
+					}
+		}
+		for (int z = 0; z < nz; z++)
+			for (int y = 0; y < ny; y++)
+				for (int x = 0; x < nx; x++)
+					if (f->vol.get(x, y, z).d >= 128) parent_max = std::max(parent_max, x);
+		CHECK(mismatch == 0 && compared > 0, "%d of %d piece samples differ from the original", mismatch, compared);
+		CHECK(parent_max > piece_max, "the larger half did not stay: parent ends at %d, piece at %d", parent_max, piece_max);
+		printf("  %d cells before, %d after, %d in the piece at offset %d, %d cut\n", before, after, piece, sp.offsets.empty() ? -1 : sp.offsets[0][0], cut);
+	}
+
+	{ // a 3-cell remnant is a sliver, not a piece; an uncut core has nothing to split off
+		const Volume rules(1, 1, 1, 0.5f);
+		SdfGrid g;
+		g.cell = 0.5f;
+		g.n[0] = 12; g.n[1] = 3; g.n[2] = 2;
+		g.origin[0] = -0.5f; g.origin[1] = -0.5f; g.origin[2] = -0.5f;
+		g.sd.assign((size_t)g.n[0] * g.n[1] * g.n[2], 16);
+		g.mat.assign(g.sd.size(), 3);
+		for (int z = 0; z < g.n[2]; z++)
+			for (int y = 0; y < g.n[1]; y++)
+				for (int x = 0; x < g.n[0]; x++)
+					if (x <= 4 || (x == 6 && z == 0)) g.sd[x + g.n[0] * (y + g.n[1] * z)] = -16; // a body and a 3-cell island
+		auto f = FragmentCore::make(g, {0, 0, 0}, rules);
+		const int body = f->solid_cells();
+		FragmentCore::Split sp = f->split();
+		float slivers = 0;
+		for (float v : sp.slivers) slivers += v;
+		CHECK(sp.pieces.empty(), "%zu pieces for a 3-cell remnant", sp.pieces.size());
+		CHECK(std::fabs(slivers - 3 * 0.125f) < 1e-4f, "slivers %.3f m3, want %.3f", slivers, 3 * 0.125f);
+		CHECK(f->solid_cells() == body - 3, "the remnant stayed: %d cells, want %d", f->solid_cells(), body - 3);
+
+		auto core = FragmentCore::make(box_grid({2, 2, 2}, 0.5f, 3), {0, 0, 0}, rules);
+		const int whole = core->solid_cells();
+		FragmentCore::Split none = core->split();
+		CHECK(none.pieces.empty() && none.offsets.empty(), "%zu pieces from an uncut core", none.pieces.size());
+		CHECK(core->solid_cells() == whole, "the split changed the core: %d -> %d", whole, core->solid_cells());
+		printf("  3-cell remnant: %.3f m3 of slivers, %d cells left; uncut core: no pieces\n", slivers, f->solid_cells());
+	}
+
+	{ // touch() sees two slabs flush, at any relative rotation about the contact normal
+		const Volume rules(1, 1, 1, 0.5f);
+		auto a = FragmentCore::make(box_grid({4, 4, 1}, 0.5f, 3), {0, 0, 0}, rules);
+		auto b = FragmentCore::make(box_grid({4, 4, 1}, 0.5f, 3), {0, 0, 0}, rules);
+		const Pose pa; // a's local frame is the common frame
+		auto turn = [&](float deg, float out[9]) {
+			const float t = deg * PI / 180.0f, c = std::cos(t), s = std::sin(t);
+			out[0] = c; out[1] = -s; out[2] = 0; out[3] = s; out[4] = c; out[5] = 0; out[6] = 0; out[7] = 0; out[8] = 1;
+		};
+		for (float deg : {0.0f, 30.0f, 45.0f})
+			for (float off : {0.0f, 0.1f, 0.25f}) {
+				Pose pb;
+				pb.t = Vec3(off, 0, 1.0f); // b's bottom sample sits on a's top sample
+				turn(deg, pb.b);
+				CHECK(FragmentCore::touch(*a, pa, *b, pb), "flush slabs at %.0f deg, offset %.2f m do not touch", deg, off);
+			}
+		Pose gap;
+		gap.t = Vec3(0, 0, 1.5f); // one cell of air between the slabs
+		CHECK(!FragmentCore::touch(*a, pa, *b, gap), "slabs one cell apart touch");
+		auto thin_a = FragmentCore::make(box_grid({0.5f, 4, 1}, 0.5f, 3), {0, 0, 0}, rules);
+		auto thin_b = FragmentCore::make(box_grid({0.5f, 4, 1}, 0.5f, 3), {0, 0, 0}, rules);
+		Pose side;
+		side.t = Vec3(0.5f, 0, 0); // one-cell slabs, side by side
+		CHECK(FragmentCore::touch(*thin_a, pa, *thin_b, side), "one-cell slabs flush do not touch");
+		printf("  flush at 0/30/45 deg and 0/0.1/0.25 m: touched; one cell apart: clear\n");
 	}
 
 	printf("water voxels\n");
