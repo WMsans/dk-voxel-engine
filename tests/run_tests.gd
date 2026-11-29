@@ -904,6 +904,95 @@ func fragment_chem_checks() -> void:
 	v11.free()
 
 
+## A fragment's per-vertex chemistry (CUSTOM0, RGBA8): the mesh's local positions and its bytes, read off one
+## surface, so byte 4*i belongs to vertex i.
+func vertex_chem(f: VoxelFragment) -> Array:
+	if f.get_mesh() == null or f.get_mesh().get_surface_count() == 0:
+		return [PackedVector3Array(), PackedByteArray()]
+	var arrays := f.get_mesh().surface_get_arrays(0)
+	return [arrays[Mesh.ARRAY_VERTEX], f.get_vertex_chemistry()]
+
+
+## The lowest local x a fragment's mesh reaches; the body is at the local origin, so it is also where an end is.
+func look_low_x(f: VoxelFragment) -> float:
+	var lo := 1e20
+	for p in vertex_chem(f)[0]:
+		lo = minf(lo, p.x)
+	return lo
+
+
+## Which of a fragment's two x ends carry fire (CUSTOM0's B byte): x = the low x end, y = the high x end.
+## The body sits at the fragment's local origin unrotated, so local x orders the ends as the world does.
+func look_fire_ends(f: VoxelFragment) -> Vector2i:
+	var vc := vertex_chem(f)
+	var pos: PackedVector3Array = vc[0]
+	var chem: PackedByteArray = vc[1]
+	if pos.is_empty() or chem.size() != pos.size() * 4:
+		return Vector2i.ZERO
+	var lo := 1e20
+	var hi := -1e20
+	for p in pos:
+		lo = minf(lo, p.x)
+		hi = maxf(hi, p.x)
+	var out := Vector2i.ZERO
+	for i in pos.size():
+		if chem[i * 4 + 2] == 0:
+			continue
+		if pos[i].x < (lo + hi) * 0.5:
+			out.x = 1
+		else:
+			out.y = 1
+	return out
+
+
+## Live fragments Task 6: a fragment's look (per-vertex CUSTOM0) carries the fire at the lit end only, and a
+## resting fragment's bytes never change.
+func fragment_look_checks() -> void:
+	var w := VoxelWorld.new()
+	w.bounds_size = Vector3i(4, 4, 4)
+	w.cell_size = 0.5
+	w.material_set = wood_set(1)
+	root.add_child(w)
+	w.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3) # ground, top y = 2
+	w.build_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(6, 0.5, 0.5), 1) # a 12 m wooden bar
+	w.build_box(Transform3D(Basis(), Vector3(16, 3, 4)), Vector3(4, 0.5, 0.5), 1) # a second bar, away from the fire
+	var v := VoxelViewer.new()
+	v.position = Vector3(16, 8, 16)
+	root.add_child(v)
+	check(await await_ready(w, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fraglook: the bars are ready")
+	# The long bar, torn resting, then its low x end lit from inside: the look must follow the cells, not the body.
+	var f: VoxelFragment = w.tear_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(6, 0.5, 0.5), 0)
+	check(f != null, "fraglook: the long bar was torn")
+	if f != null:
+		var b := Node3D.new()
+		b.position = f.get_center()
+		root.add_child(b)
+		w.track_fragment(f, b)
+		w.add_element_sphere(f.get_center() + Vector3(look_low_x(f) + 0.5, 0.0, 0.0), 0.4,
+			{"temperature": 600.0, "fire_strength": 1.0}, 6.0)
+		var shown := await await_chem(2.0, func() -> bool: return look_fire_ends(f) == Vector2i(1, 0))
+		var ends := look_fire_ends(f)
+		check(shown and ends.x > 0, "fraglook: within 2 s the lit end's vertices carry fire")
+		check(ends.y == 0, "fraglook: every vertex at the far end stays dark (ends %s)" % ends)
+		b.queue_free()
+	# A resting bar: its bytes must not change at all over 2 s.
+	var r: VoxelFragment = w.tear_box(Transform3D(Basis(), Vector3(16, 3, 4)), Vector3(4, 0.5, 0.5), 0)
+	check(r != null, "fraglook: the resting bar was torn")
+	if r != null:
+		var rb := Node3D.new()
+		rb.position = r.get_center()
+		root.add_child(rb)
+		w.track_fragment(r, rb)
+		await process_frame # its first snapshot
+		var before: PackedByteArray = r.get_vertex_chemistry()
+		check(before.size() > 0 and before.size() % 4 == 0, "fraglook: the resting fragment has per-vertex chemistry (%d bytes)" % before.size())
+		await await_seconds(2.0)
+		check(before == r.get_vertex_chemistry(), "fraglook: the resting fragment's bytes do not change over 2 s")
+		rb.queue_free()
+	w.free()
+	v.free()
+
+
 ## Live fragments Task 2: carving, splitting, box collision, tear_box, signals and the worker jobs.
 func fragment_checks() -> void:
 	# Builds a block of stone at `at` and tears a `half`-sized slab out of it. The block is only as thick as the
@@ -2365,7 +2454,7 @@ func _initialize() -> void:
 	var f9: VoxelFragment = c9.tear_sphere(Vector3(16, 5, 16), 1.2, 0)
 	check(f9 != null and f9.is_burning(), "chemistry: the torn fragment is burning")
 	if f9 != null:
-		check(f9.get_temperature() > 250.0 and f9.get_chem_color().b > 0.0, "chemistry: the fragment carries its heat and fire colour")
+		check(f9.get_temperature() > 250.0, "chemistry: the fragment carries its heat")
 		var b9 := Node3D.new()
 		b9.position = f9.get_center()
 		root.add_child(b9)
@@ -2511,6 +2600,7 @@ func _initialize() -> void:
 	cv13.free()
 
 	await fragment_chem_checks()
+	await fragment_look_checks()
 	await fragment_checks()
 	await water_checks()
 	await demo_checks()

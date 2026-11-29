@@ -52,6 +52,8 @@ public:
 	float solid(Vec3 &center, float *per_material) const; // m^3, local centre of mass
 	int solid_cells() const; // samples with d >= 128
 	SdfGrid grid() const; // local frame, for merge
+	// A flat copy of every sample, index x + nx * (y + ny * z); a fragment volume starts at chunk 0.
+	void samples(std::vector<Voxel> &out, int &nx, int &ny) const;
 	MeshData mesh() const; // local frame, LOD 0
 	std::vector<LocalBox> boxes() const;
 	bool contact(const Pose &self, int x, int y, int z, const Volume &other, const Pose &op, int out[3]) const;

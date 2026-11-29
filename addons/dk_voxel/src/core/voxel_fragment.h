@@ -13,6 +13,7 @@
 #include <godot_cpp/variant/aabb.hpp>
 #include <godot_cpp/variant/color.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
+#include <godot_cpp/variant/packed_byte_array.hpp>
 #include <godot_cpp/variant/transform3d.hpp>
 #include <godot_cpp/variant/typed_array.hpp>
 #include <godot_cpp/variant/vector3.hpp>
@@ -43,6 +44,8 @@ public:
 	bool carved = false; // a successful dig happened: collision is boxes from now on
 	uint64_t id = 0; // the world's fragment id, for the worker jobs
 	uint64_t version = 0; // bumped by every dig; a stale mesh result is dropped
+	uint64_t look_ms = 0; // the last per-vertex chemistry refresh, msec
+	bool look_live = false; // that refresh saw active cells, so their cooling still owes one write
 	// Chemical state of the whole piece, updated from each snapshot; absolute, like a body's.
 	float temperature = 0.0f, wetness = 0.0f, charge = 0.0f, fire_strength = 0.0f, burn = 0.0f;
 	bool burning = false;
@@ -64,7 +67,8 @@ public:
 	float get_wetness() const { return wetness; }
 	float get_charge() const { return charge; }
 	bool is_burning() const { return burning; }
-	Color get_chem_color() const;
+	// The mesh's per-vertex chemistry, RGBA8 per vertex in the pinned encoding (the mesh's CUSTOM0 attribute).
+	PackedByteArray get_vertex_chemistry() const;
 	// The fields at a global point, with the same keys as VoxelWorld.get_chemistry.
 	Dictionary get_chemistry(Vector3 global_pos) const;
 
@@ -87,9 +91,19 @@ public:
 
 	// Fills `mesh` from a worker's MeshData (local frame).
 	void set_mesh_data(const dkv::MeshData &m);
+	// Rewrites the mesh's CUSTOM0 region from the snapshot, in place. Main thread; only the world's chemistry
+	// clock calls this (at most every 0.5 s), and only for a fragment whose cells hold state.
+	void update_vertex_chemistry();
 	// Recomputes volume, materials and the local centre of mass from the core.
 	void refresh_state();
 
 private:
 	Dictionary dig(dkv::Shape s, const Transform3D &global_xf, Vector3 half, int power, bool sharp);
+
+	// The mesh's attribute stream (colour and CUSTOM0), kept so a refresh rewrites it in place: the surface
+	// stores no readable copy of a region update. `chem_cells` is the nearest solid sample of each vertex.
+	PackedByteArray chem_attr;
+	std::vector<uint64_t> chem_cells;
+	std::vector<uint8_t> chem_mats;
+	int chem_stride = 0, chem_coff = 0, chem_aoff = 0;
 };

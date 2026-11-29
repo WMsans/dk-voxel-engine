@@ -183,6 +183,12 @@ SdfGrid FragmentCore::grid() const {
 	return g;
 }
 
+void FragmentCore::samples(std::vector<Voxel> &out, int &nx, int &ny) const {
+	read_samples(vol, out);
+	nx = vol.bmax[0] * CHUNK;
+	ny = vol.bmax[1] * CHUNK;
+}
+
 MeshData FragmentCore::mesh() const { // the volume's own samples: a rebuild through grid() would requantize a dig's densities
 	MeshData out, m;
 	for (int z = 0; z < vol.bmax[2]; z++)

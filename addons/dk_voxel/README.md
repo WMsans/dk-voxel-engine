@@ -224,7 +224,6 @@ carries fire strength, not each cell's remaining burn.
 world.track_fragment(chunk, body)
 body.position = chunk.get_center()
 mesh.material_override = world.get_fragment_material()
-mesh.set_instance_shader_parameter(&"chem_instance", chunk.get_chem_color())
 # later: world.merge_fragment(chunk, body.global_transform) after world.untrack_fragment(chunk)
 ```
 

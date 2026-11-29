@@ -777,8 +777,8 @@ Ref<Material> VoxelWorld::get_fragment_material() {
 		ShaderMaterial *sm = Object::cast_to<ShaderMaterial>(st->material.ptr());
 		if (!sm) return st->material;
 		st->fragment_material = sm->duplicate(); // has no textures yet: the world pushes those past the resource
-		// A variant that declares the per-fragment instance uniform. Declaring it in the chunk shader would
-		// reserve instance data on every chunk instance, and the far view has too many for the buffer.
+		// The variant reads its per-vertex chemistry from CUSTOM0, which only a fragment's mesh carries; the chunk
+		// shader keeps sampling the cube. One #define keeps both looks in one file.
 		Ref<Shader> base = sm->get_shader();
 		if (base.is_valid()) {
 			Ref<Shader> variant = base->duplicate();
@@ -938,8 +938,13 @@ bool VoxelWorld::is_fragment_tracked(const Ref<VoxelFragment> &f) const {
 	return false;
 }
 
+// Chemistry updates a fragment's mesh and its per-vertex look at most every 0.5 s; a queued change is never
+// dropped, only applied later.
+static constexpr uint64_t CHEM_REMESH_MS = 500;
+
 void VoxelWorld::process_fragments() {
 	const dkv::ChemState::Snapshot &snap = st->chem->latest;
+	const uint64_t now = Time::get_singleton()->get_ticks_msec();
 	for (size_t i = 0; i < tracks.size();) {
 		FragmentTrack &t = tracks[i];
 		Node3D *node = Object::cast_to<Node3D>(ObjectDB::get_instance(t.node));
@@ -966,11 +971,19 @@ void VoxelWorld::process_fragments() {
 			t.pose_valid = true;
 		}
 		auto it = snap.fragment_cells.find((int)f->id);
+		const bool live = it != snap.fragment_cells.end() && !it->second.empty();
 		if (it != snap.fragment_cells.end()) {
 			std::vector<dkv::chem::SeedCell> seeds;
 			seeds.reserve(it->second.size());
 			for (const auto &kv : it->second) seeds.push_back(kv.second);
 			fill_fragment_state(*f, seeds, *st->chem);
+		}
+		// The look: a fragment whose cells hold state rewrites its CUSTOM0 bytes at 2 Hz, and one that just went
+		// quiet gets one last write so its last heat does not stay pinned on the mesh.
+		if ((live || f->look_live) && now - f->look_ms >= CHEM_REMESH_MS) {
+			f->update_vertex_chemistry();
+			f->look_ms = now;
+			f->look_live = live;
 		}
 		++i;
 	}
@@ -1062,9 +1075,6 @@ void VoxelWorld::burn_out(VoxelFragment &f) {
 	f.burn = 0.0f;
 	emit_signal("fragment_burned_out", Ref<VoxelFragment>(&f));
 }
-
-// A burning fragment is remeshed at most every 0.5 s; its queued change is never dropped, only applied later.
-static constexpr uint64_t CHEM_REMESH_MS = 500;
 
 void VoxelWorld::process_fragment_remesh() {
 	if (!st->vol) return;

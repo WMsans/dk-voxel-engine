@@ -23,8 +23,9 @@ using namespace godot;
 
 namespace dkv {
 
-// The one RGBA8 encoding. Task 8's texture and shader and Task 7's get_chem_color read these same bytes:
-// R temperature over -64..956 C, G wetness, B fire (0 = not burning, else at least 1), A charge.
+// The one RGBA8 encoding. The shader cube's texels and a fragment's per-vertex CUSTOM0 attribute (and its
+// get_vertex_chemistry test hook) are these same bytes: R temperature over -64..956 C, G wetness, B fire
+// (0 = not burning, else at least 1), A charge.
 namespace chem_tex {
 inline uint8_t temperature(float t) {
 	const float v = std::round((t + 64.0f) / 4.0f);

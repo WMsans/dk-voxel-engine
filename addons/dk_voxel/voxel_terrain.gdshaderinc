@@ -23,12 +23,11 @@ uniform bool object_space = false;
 uniform sampler3D chem_tex : filter_linear;
 uniform vec3 chem_origin;
 uniform float chem_size;
-// A fragment on a moving body carries its whole-body state here (VoxelFragment.get_chem_color()) instead.
-// Only the fragment variant declares it: an instance uniform costs instance data on every instance of the
-// material, and the chunk material is shared by tens of thousands of far-view instances. get_fragment_material()
-// makes that variant by prepending #define VOXEL_FRAGMENT to the shader's code.
+// A fragment on a moving body carries its per-cell state per vertex in CUSTOM0 (see voxel_chemistry.h for the
+// RGBA8 encoding), so a chunk instance needs no extra data. Only the fragment variant declares the varying:
+// get_fragment_material() makes it by prepending #define VOXEL_FRAGMENT to the shader's code.
 #ifdef VOXEL_FRAGMENT
-instance uniform vec4 chem_instance;
+varying vec4 vchem;
 #endif
 
 varying vec3 vpos;
@@ -40,6 +39,9 @@ void vertex() {
 	// The projection must be chosen from a world-space normal too. fragment()'s NORMAL is in view space:
 	// choosing from it picks the side projections for a floor seen from above, which smears the texture.
 	vnrm = object_space ? NORMAL : (MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz;
+#ifdef VOXEL_FRAGMENT
+	vchem = CUSTOM0;
+#endif
 }
 
 // Sharpened triplanar weights, so a face mostly uses one projection. A projection under TRI_SKIP is dropped
@@ -128,12 +130,12 @@ void fragment() {
 	VOXEL_FRAGMENT_HOOK
 #endif
 
-	// Chemistry look. The cube's texels are the pinned RGBA8 encoding; a fragment's chem_instance is a Color in
-	// that same encoding. Outside the cube (or with no cube) the texel is zero, which is rest for every look.
+	// Chemistry look. The cube's texels and a fragment's CUSTOM0 bytes are the pinned RGBA8 encoding. Outside
+	// the cube (or with no cube) the texel is zero, which is rest for every look.
 	vec4 chem = vec4(0.0);
 	if (object_space) {
 #ifdef VOXEL_FRAGMENT
-		chem = chem_instance;
+		chem = vchem;
 #endif
 	} else if (chem_size > 0.0) {
 		vec3 uvw = (vpos - chem_origin) / chem_size;

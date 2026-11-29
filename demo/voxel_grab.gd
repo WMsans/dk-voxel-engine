@@ -122,9 +122,7 @@ func _physics_process(dt: float) -> void:
 		var b := camera.global_basis
 		var to := camera.global_position + b.y * (_held.radius + 0.8) - b.z * (_held.radius + 0.5) # overhead, clear of the crosshair
 		_held.body.global_position = _held.body.global_position.lerp(to, 1.0 - exp(-14.0 * dt))
-		_show_chem(_held)
 	for c in _loose.duplicate():
-		_show_chem(c)
 		c.age += dt
 		if c.age > IMPACT_GRACE and (c.velocity - c.body.linear_velocity).length() > shatter_speed:
 			_shatter(c)
@@ -149,11 +147,6 @@ func _on_burned_out(f: VoxelFragment) -> void:
 		if c.fragment == f:
 			_loose.erase(c)
 			c.body.queue_free()
-
-
-## A chunk's whole-body chemistry drives its shader look (heat, fire, wetness, charge).
-func _show_chem(c: Chunk) -> void:
-	c.mesh.set_instance_shader_parameter(&"chem_instance", c.fragment.get_chem_color())
 
 
 ## Fuses a chunk where it rests. One still in the air fuses where it would land; over the void it is gone.
