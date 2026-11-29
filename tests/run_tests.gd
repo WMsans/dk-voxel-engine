@@ -138,6 +138,14 @@ func short_fire_set() -> VoxelMaterialSet:
 	return set
 
 
+## Vertices the drawn mesh has, 0 when it has no surface left (an emptied fragment).
+func surface_vertices(m: Mesh) -> int:
+	var am := m as ArrayMesh
+	if am == null or am.get_surface_count() == 0:
+		return 0
+	return (am.surface_get_arrays(0)[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
+
+
 ## Chemistry ticks on its own thread in real time, so a wait for it is in seconds, not frames: headless runs
 ## _process far faster than the 60 fps the brief's frame budgets assume.
 func await_seconds(seconds: float) -> void:
@@ -570,8 +578,16 @@ func demo_checks() -> void:
 		gcam.global_position = Vector3(22, 4, 12)
 		gcam.look_at(Vector3(22, 4, 8))
 		var aim_before := aim_f.get_volume()
+		var drawn_before: Mesh = aim_c.mesh.mesh
+		var verts_before := surface_vertices(drawn_before)
 		check(gtools.dig() and aim_f.get_volume() < aim_before,
 				"demo: the dig tool carves the loose chunk it aims at (%.2f -> %.2f)" % [aim_before, aim_f.get_volume()])
+		# The remesh lands on a worker: wait for the fragment's own mesh to be replaced, then the drawn mesh must
+		# be that one, not the shape the chunk was born with.
+		check(await await_chem(5.0, func() -> bool: return aim_f.get_mesh() != drawn_before),
+				"demo: the carved chunk remeshes")
+		check(aim_c.mesh.mesh == aim_f.get_mesh(),
+				"demo: a carved chunk draws its new mesh (%d -> %d vertices)" % [verts_before, surface_vertices(aim_f.get_mesh())])
 		check(await await_chem(5.0, func() -> bool: return aim_f.get_collision_boxes().size() > 0),
 				"demo: a carved chunk has merged collision boxes")
 		check(aim_c.body.get_shape_owners().size() == aim_f.get_collision_boxes().size(),

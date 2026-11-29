@@ -152,10 +152,11 @@ func _on_burned_out(f: VoxelFragment) -> void:
 			c.body.queue_free()
 
 
-## A carve landed on a chunk we carry: its collision follows the new surface (hull, then merged boxes).
+## A carve landed on a chunk we carry: its mesh and collision follow the new surface (hull, then merged boxes).
 func _on_changed(f: VoxelFragment, _result: Dictionary) -> void:
 	var c := _chunk_of(f)
 	if c != null and is_instance_valid(c.body):
+		c.mesh.mesh = f.get_mesh() # set_mesh_data swaps in a new ArrayMesh: the drawn mesh must follow it
 		f.update_body(c.body)
 
 
