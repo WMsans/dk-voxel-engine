@@ -538,13 +538,15 @@ int main() {
 
 	{ // dig() carves a sphere, leaves the far field alone and respects hardness
 		Volume rules(1, 1, 1, 0.5f);
-		rules.hardness[5] = 5; // the hard block: only power 5 or more cuts it
-		SdfGrid g = box_grid({8, 4, 2}, 0.5f, 3);
+		rules.hardness[5] = 5; // the hard shell: only power 5 or more cuts it
+		SdfGrid g = box_grid({8, 4, 1}, 0.5f, 3);
+		const Vec3 mid(4.0f, 2.0f, 0.5f); // the middle of the slab, in grid metres
 		for (int z = 0; z < g.n[2]; z++)
 			for (int y = 0; y < g.n[1]; y++)
 				for (int x = 0; x < g.n[0]; x++) {
 					const Vec3 p(g.origin[0] + x * g.cell, g.origin[1] + y * g.cell, g.origin[2] + z * g.cell);
-					if (p.x >= 4.5f && p.x <= 5.5f && p.y >= 1.5f && p.y <= 2.5f && p.z >= 0.5f && p.z <= 1.5f) g.mat[x + g.n[0] * (y + g.n[1] * z)] = 5;
+					const float d = (p - mid).len();
+					if (d > 0.5f && d < 1.0f) g.mat[x + g.n[0] * (y + g.n[1] * z)] = 5; // the sphere cuts here at power 5, not at 4
 				}
 		auto f = FragmentCore::make(g, {0, 0, 0}, rules);
 		const int nx = f->vol.bmax[0] * CHUNK, ny = f->vol.bmax[1] * CHUNK, nz = f->vol.bmax[2] * CHUNK;
@@ -556,7 +558,7 @@ int main() {
 					bd[x + nx * (y + ny * z)] = v.d;
 					bm[x + nx * (y + ny * z)] = v.m;
 				}
-		const Vec3 cut = f->sample_pos(8, 4, 2); // 4, 2, 1 m: the middle of the slab
+		const Vec3 cut = f->sample_pos(10, 6, 3); // the middle of the slab: the 1 m sphere cuts through the 1 m slab
 		const int cells_before = f->solid_cells();
 		const EditResult r = f->dig(SPHERE, cut, {1.0f, 0, 0}, ID, 4, false);
 		CHECK(r.changed, "the dig changed nothing");
@@ -581,8 +583,8 @@ int main() {
 	{ // the inner material shows where a dig broke the surface
 		Volume rules(1, 1, 1, 0.5f);
 		rules.inner[3] = 7;
-		auto f = FragmentCore::make(box_grid({8, 4, 2}, 0.5f, 3), {0, 0, 0}, rules);
-		f->dig(SPHERE, f->sample_pos(8, 4, 2), {1.0f, 0, 0}, ID, 0, false);
+		auto f = FragmentCore::make(box_grid({8, 4, 1}, 0.5f, 3), {0, 0, 0}, rules);
+		f->dig(SPHERE, f->sample_pos(10, 6, 3), {1.0f, 0, 0}, ID, 0, false);
 		int inner = 0;
 		for (int z = 0; z < f->vol.bmax[2] * CHUNK; z++)
 			for (int y = 0; y < f->vol.bmax[1] * CHUNK; y++)
