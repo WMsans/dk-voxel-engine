@@ -42,6 +42,9 @@ public:
 	void copy_rules(const Volume &v); // hardness, inner, expose_inner
 	Vec3 sample_pos(int x, int y, int z) const;
 	EditResult dig(Shape s, Vec3 local_center, Vec3 half, const float basis[9], int power, bool sharp);
+	EditResult apply(const std::vector<chem::CellChange> &changes);
+	// Reads bounds().version before copying voxels [0, size), so a racing write is copied again next tick.
+	uint64_t copy(std::vector<Voxel> &out, int size[3]) const;
 
 	struct Split {
 		std::vector<std::shared_ptr<FragmentCore>> pieces;

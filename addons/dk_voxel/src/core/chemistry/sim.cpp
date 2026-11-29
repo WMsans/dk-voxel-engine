@@ -29,6 +29,12 @@ bool cell_in_volume(const Volume &vol, int x, int y, int z) {
 
 Sim::Sim(float cell) : cell(cell) {}
 
+Sim::Sim(float cell, const int size[3])
+	: cell(cell),
+	  bounded(true),
+	  size_{std::max(0, size[0]), std::max(0, size[1]), std::max(0, size[2])},
+	  total_((size_t)size_[0] * (size_t)size_[1] * (size_t)size_[2]) {}
+
 void nearest_up_cell(Vec3 up, int out[3]) {
 	const float len = up.len();
 	if (!(len > 1e-12f)) {
@@ -102,6 +108,10 @@ const Sim::Sample *Sim::sample(const ChunkKey &k) const {
 }
 
 Voxel Sim::voxel_at(int x, int y, int z) const {
+	if (bounded) {
+		if (!in_grid(x, y, z) || flat_vox.empty()) return Voxel{};
+		return flat_vox[flat_idx(x, y, z)];
+	}
 	const Sample *s = sample(ChunkKey(floordiv(x, CHUNK), floordiv(y, CHUNK), floordiv(z, CHUNK)));
 	return s ? s->vox[local(x, y, z)] : Voxel{};
 }
@@ -133,6 +143,13 @@ Sim::Cell *Sim::cell_at(int x, int y, int z) {
 	if (!holds_state(vox)) return nullptr; // dry air holds no state
 	const uint8_t m = material_of(vox);
 	const MaterialProps &p = props[m];
+	if (bounded) {
+		const size_t idx = flat_idx(x, y, z);
+		if (flat_fields && flat_fields->is_active[idx]) {
+			return &nb.emplace(Cell{x, y, z, m, &flat_fields->v[idx * FIELD_COUNT], &flat_fields->dv[idx], p});
+		}
+		return &nb.emplace(Cell{x, y, z, m, nullptr, nullptr, p});
+	}
 	auto it = storage.find(ChunkKey(floordiv(x, CHUNK), floordiv(y, CHUNK), floordiv(z, CHUNK)));
 	if (it != storage.end()) {
 		const int idx = local(x, y, z);
@@ -157,6 +174,21 @@ Sim::Cell *Sim::neighbor(const Cell &c, int dx, int dy, int dz) {
 
 void Sim::activate(int x, int y, int z) {
 	if (!holds_state(voxel_at(x, y, z))) return;
+	if (bounded) {
+		const size_t idx = flat_idx(x, y, z);
+		if (!flat_fields) {
+			flat_fields = std::make_unique<FlatFields>();
+			flat_fields->v = std::make_unique<float[]>(total_ * FIELD_COUNT);
+			flat_fields->dv = std::make_unique<float[]>(total_);
+			flat_fields->is_active = std::make_unique<uint8_t[]>(total_);
+		}
+		if (flat_fields->is_active[idx]) return;
+		flat_fields->is_active[idx] = 1;
+		flat_fields->active.push_back((int)idx);
+		for (int f = 0; f < FIELD_COUNT; f++) flat_fields->v[idx * FIELD_COUNT + f] = 0;
+		flat_fields->dv[idx] = 0;
+		return;
+	}
 	const ChunkKey k(floordiv(x, CHUNK), floordiv(y, CHUNK), floordiv(z, CHUNK));
 	std::unique_ptr<ChemChunk> &c = storage[k];
 	if (!c) c = std::make_unique<ChemChunk>();
@@ -179,6 +211,11 @@ void Sim::transition(const Cell &c, int16_t to) {
 }
 
 float Sim::field(int x, int y, int z, FieldId f) const {
+	if (bounded) {
+		if (!in_grid(x, y, z) || !flat_fields) return 0.0f;
+		const size_t idx = flat_idx(x, y, z);
+		return flat_fields->is_active[idx] ? flat_fields->v[idx * FIELD_COUNT + f] : 0.0f;
+	}
 	auto it = storage.find(ChunkKey(floordiv(x, CHUNK), floordiv(y, CHUNK), floordiv(z, CHUNK)));
 	if (it == storage.end()) return 0;
 	const int idx = local(x, y, z);
@@ -190,12 +227,67 @@ size_t Sim::chunk_count() const {
 }
 
 size_t Sim::active_count() const {
+	if (bounded) return flat_fields ? flat_fields->active.size() : 0;
 	size_t n = 0;
 	for (const auto &kv : storage) n += kv.second->active.size();
 	return n;
 }
 
+size_t Sim::bytes() const {
+	if (bounded) {
+		size_t total = flat_vox.capacity() * sizeof(Voxel);
+		if (flat_fields) {
+			total += total_ * (FIELD_COUNT * sizeof(float) + sizeof(float) + sizeof(uint8_t));
+			total += flat_fields->active.capacity() * sizeof(int);
+		}
+		return total;
+	}
+	size_t total = storage.size() * sizeof(ChemChunk) + samples.size() * sizeof(Sample);
+	for (const auto &kv : storage) total += kv.second->active.capacity() * sizeof(uint16_t);
+	return total;
+}
+
+void Sim::set_voxels(const std::vector<Voxel> &src, const int src_size[3]) {
+	if (!bounded || total_ == 0) return;
+	if (src_size[0] == size_[0] && src_size[1] == size_[1] && src_size[2] == size_[2] && src.size() == total_) {
+		flat_vox = src;
+		return;
+	}
+	flat_vox.assign(total_, Voxel{});
+	const int nx = std::min(size_[0], std::max(0, src_size[0]));
+	const int ny = std::min(size_[1], std::max(0, src_size[1]));
+	const int nz = std::min(size_[2], std::max(0, src_size[2]));
+	if (nx == 0 || ny == 0 || nz == 0 || src.empty()) return;
+	const int snx = src_size[0], sny = src_size[1];
+	for (int z = 0; z < nz; z++)
+		for (int y = 0; y < ny; y++)
+			for (int x = 0; x < nx; x++)
+				flat_vox[flat_idx(x, y, z)] = src[(size_t)x + (size_t)snx * ((size_t)y + (size_t)sny * (size_t)z)];
+}
+
 void Sim::copy_voxels(const Volume &vol, const std::vector<Element> &extra) {
+	if (bounded) {
+		if (total_ == 0) {
+			flat_vox.clear();
+			return;
+		}
+		flat_vox.assign(total_, Voxel{});
+		Voxel buf[CHUNK_CELLS];
+		for (int cz = 0; cz * CHUNK < size_[2]; cz++)
+			for (int cy = 0; cy * CHUNK < size_[1]; cy++)
+				for (int cx = 0; cx * CHUNK < size_[0]; cx++) {
+					if (!vol.copy_chunk(cx, cy, cz, buf)) continue;
+					const int x_end = std::min(CHUNK, size_[0] - cx * CHUNK);
+					const int y_end = std::min(CHUNK, size_[1] - cy * CHUNK);
+					const int z_end = std::min(CHUNK, size_[2] - cz * CHUNK);
+					for (int vz = 0; vz < z_end; vz++)
+						for (int vy = 0; vy < y_end; vy++)
+							for (int vx = 0; vx < x_end; vx++)
+								flat_vox[flat_idx(cx * CHUNK + vx, cy * CHUNK + vy, cz * CHUNK + vz)] =
+										buf[local(vx, vy, vz)];
+				}
+		return;
+	}
 	++now;
 	std::vector<ChunkKey> roots;
 	roots.reserve(storage.size());
@@ -241,6 +333,26 @@ void Sim::copy_voxels(const Volume &vol, const std::vector<Element> &extra) {
 }
 
 void Sim::drop_air() {
+	if (bounded) {
+		if (!flat_fields) return;
+		const int nx = size_[0], ny = size_[1];
+		size_t n = flat_fields->active.size();
+		for (size_t i = 0; i < n;) {
+			const int idx = flat_fields->active[i];
+			if (!flat_vox.empty() && holds_state(flat_vox[idx])) {
+				i++;
+				continue;
+			}
+			flat_fields->is_active[idx] = 0;
+			flat_fields->active[i] = flat_fields->active[--n];
+			flat_fields->dv[idx] = 0;
+			const int x = idx % nx, y = (idx / nx) % ny, z = idx / (nx * ny);
+			removing.erase(key(x, y, z));
+		}
+		flat_fields->active.resize(n);
+		if (n == 0) flat_fields.reset();
+		return;
+	}
 	for (auto &kv : storage) {
 		ChemChunk &c = *kv.second;
 		const Sample *s = sample(kv.first);
@@ -294,24 +406,20 @@ void Sim::cap_cells() {
 		return best;
 	};
 	size_t n = 0;
-	for (const auto &kv : storage)
-		for (const int idx : kv.second->active) {
-			const int x = kv.first.x * CHUNK + (idx & 15), y = kv.first.y * CHUNK + ((idx >> 4) & 15), z = kv.first.z * CHUNK + (idx >> 8);
-			if (in_zone(x, y, z)) n++;
-		}
+	each_stored([&](int x, int y, int z, const float *) {
+		if (in_zone(x, y, z)) n++;
+	});
 	if (n <= world.cell_cap) return;
 	std::vector<std::pair<float, uint64_t>> rank;
 	rank.reserve(n);
-	for (const auto &kv : storage)
-		for (const int idx : kv.second->active) {
-			const int x = kv.first.x * CHUNK + (idx & 15), y = kv.first.y * CHUNK + ((idx >> 4) & 15), z = kv.first.z * CHUNK + (idx >> 8);
-			if (in_zone(x, y, z)) rank.push_back({dist(x, y, z), key(x, y, z)});
-		}
+	each_stored([&](int x, int y, int z, const float *) {
+		if (in_zone(x, y, z)) rank.push_back({dist(x, y, z), key(x, y, z)});
+	});
 	std::nth_element(rank.begin(), rank.begin() + world.cell_cap, rank.end());
 	for (size_t i = world.cell_cap; i < rank.size(); i++) skipped.insert(rank[i].second);
 }
 
-void Sim::step_elements(const Volume &vol, float dt, const std::vector<Element> &extra) {
+void Sim::step_elements(const Volume *vol, float dt, const std::vector<Element> &extra) {
 	for (const Element &e : extra) write_element(vol, e, dt); // this tick only: no id, no life
 	for (auto it = elements.begin(); it != elements.end();) {
 		write_element(vol, it->second, dt);
@@ -329,7 +437,7 @@ void Sim::element_bounds(const Element &e, int lo[3], int hi[3]) const {
 	}
 }
 
-void Sim::write_element(const Volume &vol, const Element &e, float dt) {
+void Sim::write_element(const Volume *vol, const Element &e, float dt) {
 	if (!zones || zones->empty()) return;
 	const Vec3 c = e.center;
 	const float *B = e.basis;
@@ -337,7 +445,15 @@ void Sim::write_element(const Volume &vol, const Element &e, float dt) {
 	element_bounds(e, u_lo, u_hi);
 	int lo[3] = {u_lo[0], u_lo[1], u_lo[2]};
 	int hi[3] = {u_hi[0], u_hi[1], u_hi[2]};
-	clamp_to_volume(vol, lo, hi);
+	const bool has_bounds = bounded || (vol && vol->bounded);
+	if (bounded) {
+		for (int i = 0; i < 3; i++) {
+			lo[i] = std::max(lo[i], 0);
+			hi[i] = std::min(hi[i], size_[i] - 1);
+		}
+	} else if (vol) {
+		clamp_to_volume(*vol, lo, hi);
+	}
 	auto write = [&](int x, int y, int z) {
 		if (skipped.count(key(x, y, z))) return; // over the cap: an element does not write into a skipped cell
 		activate(x, y, z);
@@ -361,8 +477,9 @@ void Sim::write_element(const Volume &vol, const Element &e, float dt) {
 	if (inside_any) return;
 	// Too small to cover a cell centre: the cell holding the shape's centre takes the write.
 	const int cx = (int)std::floor(c.x / cell), cy = (int)std::floor(c.y / cell), cz = (int)std::floor(c.z / cell);
-	if (vol.bounded) {
-		if (!cell_in_volume(vol, cx, cy, cz)) return;
+	if (has_bounds) {
+		const bool in_b = bounded ? in_grid(cx, cy, cz) : cell_in_volume(*vol, cx, cy, cz);
+		if (!in_b) return;
 		// Clamping may hide a covered cell centre outside the volume; check the clipped region before falling back.
 		const bool clipped = lo[0] != u_lo[0] || hi[0] != u_hi[0] || lo[1] != u_lo[1] || hi[1] != u_hi[1] || lo[2] != u_lo[2] || hi[2] != u_hi[2];
 		if (clipped) {
@@ -379,6 +496,26 @@ void Sim::write_element(const Volume &vol, const Element &e, float dt) {
 }
 
 void Sim::settle() {
+	if (bounded) {
+		if (!flat_fields) return;
+		size_t n = flat_fields->active.size();
+		for (size_t i = 0; i < n;) {
+			const int idx = flat_fields->active[i];
+			bool rest = true;
+			const float *v = &flat_fields->v[(size_t)idx * FIELD_COUNT];
+			for (int f = 0; f < FIELD_COUNT && rest; f++) rest = std::fabs(v[f]) < FIELDS[f]->epsilon;
+			if (!rest) {
+				i++;
+				continue;
+			}
+			flat_fields->is_active[idx] = 0;
+			flat_fields->active[i] = flat_fields->active[--n];
+			flat_fields->dv[idx] = 0;
+		}
+		flat_fields->active.resize(n);
+		if (n == 0) flat_fields.reset(); // nothing active: fields, dv, active list all freed
+		return;
+	}
 	for (auto it = storage.begin(); it != storage.end();) {
 		ChemChunk &c = *it->second;
 		size_t n = c.active.size();
@@ -400,14 +537,23 @@ void Sim::settle() {
 	}
 }
 
-void Sim::begin(const Volume &vol, const std::vector<Zone> &z, const std::vector<Element> &extra, float dt) {
-	zones = &z;
-	copy_voxels(vol, extra);
+void Sim::finish_begin(const Volume *vol, float dt, const std::vector<Element> &extra) {
 	drop_air();
 	clear_landed();
 	apply_seeds();
 	cap_cells(); // after the seeds: a seed can push the active count over the cap
 	step_elements(vol, dt, extra);
+}
+
+void Sim::begin(const Volume &vol, const std::vector<Zone> &z, const std::vector<Element> &extra, float dt) {
+	zones = &z;
+	copy_voxels(vol, extra);
+	finish_begin(&vol, dt, extra);
+}
+
+void Sim::begin(const std::vector<Zone> &z, const std::vector<Element> &extra, float dt) {
+	zones = &z;
+	finish_begin(nullptr, dt, extra);
 }
 
 void Sim::rules(float dt) {

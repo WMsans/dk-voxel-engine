@@ -1383,7 +1383,7 @@ void VoxelWorld::apply_chem_changes() {
 	for (const auto &kv : by_frag) {
 		auto it = st->frag_refs.find((uint64_t)kv.first);
 		if (it == st->frag_refs.end() || !it->second.is_valid() || !it->second->core) continue;
-		const dkv::EditResult r = it->second->core->vol.apply_cells(kv.second);
+		const dkv::EditResult r = it->second->core->apply(kv.second);
 		if (r.changed) st->frag_dirty[(uint64_t)kv.first] = true;
 	}
 	if (!terrain.empty()) {

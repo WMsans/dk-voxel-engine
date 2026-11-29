@@ -236,7 +236,9 @@ void SimSet::put(int id, std::shared_ptr<FragmentCore> core, const Pose &pose, s
 	f.core = std::move(core);
 	f.pose = pose;
 	f.seed = std::move(seed);
-	f.sim = std::make_unique<Sim>(cell_);
+	const FragmentCore::Bounds b = f.core->bounds();
+	const int size[3] = {std::max(0, b.hi[0] + 1), std::max(0, b.hi[1] + 1), std::max(0, b.hi[2] + 1)};
+	f.sim = std::make_unique<Sim>(cell_, size);
 	std::copy(props_, props_ + 256, f.sim->props);
 	f.sim->world = world_;
 	f.sim->water_id = -1;
@@ -245,6 +247,8 @@ void SimSet::put(int id, std::shared_ptr<FragmentCore> core, const Pose &pose, s
 	f.begun = false;
 	f.seed_pending = false;
 	f.aabb_valid = false;
+	f.vox_version = 0;
+	f.vox_valid = false;
 	if (!f.seed.empty()) f.sim->seed(f.seed);
 }
 
@@ -330,7 +334,13 @@ void SimSet::begin_fragment(Frag &f, float dt) {
 					up_.x * b[2] + up_.y * b[5] + up_.z * b[8]),
 			f.sim->up_cell);
 	f.sim->world.cell_cap = f.cap;
-	f.sim->begin(f.core->vol, f.zones, f.elements, dt);
+	if (!f.vox_valid || f.core->bounds().version != f.vox_version) {
+		int size[3];
+		f.vox_version = f.core->copy(vox_scratch_, size);
+		f.sim->set_voxels(vox_scratch_, size);
+		f.vox_valid = true;
+	}
+	f.sim->begin(f.zones, f.elements, dt);
 	f.seed.clear(); // the Sim has taken them
 	f.seed_pending = false;
 	f.begun = true;

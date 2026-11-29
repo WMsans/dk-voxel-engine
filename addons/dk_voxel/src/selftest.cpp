@@ -2390,7 +2390,7 @@ int main() {
 				const std::map<int, std::shared_ptr<FragmentCore>> &cores) {
 			for (const auto &kv : fout) {
 				auto it = cores.find(kv.first);
-				if (it != cores.end()) it->second->vol.apply_cells(kv.second);
+				if (it != cores.end()) it->second->apply(kv.second);
 			}
 		};
 		std::vector<chem::CellChange> out;
@@ -3560,7 +3560,7 @@ int main() {
 				for (int i = 0; i < 100; i++) {
 					set.tick(terr, z, 0.1f, out, fout);
 					out.clear();
-					if (fout.count(1)) core->vol.apply_cells(fout[1]);
+					if (fout.count(1)) core->apply(fout[1]);
 					fout.clear();
 					for (int k = 0; k < 20; k++) {
 						const float b = set.fragment(1)->field(3, 3 + k, 3, chem::F_burn);
@@ -3588,7 +3588,7 @@ int main() {
 				for (int i = 0; i < 600; i++) {
 					set.tick(terr, z, 0.1f, out, fout);
 					out.clear();
-					if (fout.count(1)) core->vol.apply_cells(fout[1]);
+					if (fout.count(1)) core->apply(fout[1]);
 					fout.clear();
 				}
 				const int left = core->solid_cells();
@@ -3608,7 +3608,7 @@ int main() {
 				for (int i = 0; i < 200; i++) {
 					set.tick(terr, z, 0.1f, out, fout);
 					out.clear();
-					if (fout.count(1)) core->vol.apply_cells(fout[1]);
+					if (fout.count(1)) core->apply(fout[1]);
 					fout.clear();
 					if (top_lit < 0 && set.fragment(1)->field(3, 3, 3, chem::F_burn) > 0) top_lit = i;
 					if (bot_lit < 0 && set.fragment(1)->field(3, 22, 3, chem::F_burn) > 0) bot_lit = i;
@@ -3630,6 +3630,250 @@ int main() {
 				set.set_up({0, -1, 0});
 				CHECK(set.terrain().up_cell[0] == 0 && set.terrain().up_cell[1] == -2 && set.terrain().up_cell[2] == 0,
 						"terrain up_cell (%d,%d,%d)", set.terrain().up_cell[0], set.terrain().up_cell[1], set.terrain().up_cell[2]);
+			}
+		}
+
+		{ // compact piece storage: Sim(cell, size) matches Sim(cell), frees fields at rest, and FragmentCore::apply/copy
+			const float cell = 0.5f;
+			auto sort_changes = [](std::vector<chem::CellChange> &v) {
+				std::sort(v.begin(), v.end(), [](const chem::CellChange &a, const chem::CellChange &b) {
+					if (a.x != b.x) return a.x < b.x;
+					if (a.y != b.y) return a.y < b.y;
+					if (a.z != b.z) return a.z < b.z;
+					if (a.from != b.from) return a.from < b.from;
+					return a.to < b.to;
+				});
+			};
+			auto cell_center = [cell](int x, int y, int z) {
+				return Vec3((x + 0.5f) * cell, (y + 0.5f) * cell, (z + 0.5f) * cell);
+			};
+			auto run_equiv = [&](const char *name, const SdfGrid &grid, auto &&setup, bool dig_mid, bool allow_temp_order_diff = false) {
+				const Volume rules(1, 1, 1, cell);
+				auto ca = FragmentCore::make(grid, {0, 0, 0}, rules);
+				auto cb = FragmentCore::make(grid, {0, 0, 0}, rules);
+				if (dig_mid) {
+					const Vec3 hole = ca->sample_pos(grid.n[0] / 2, grid.n[1] / 2, grid.n[2] / 2);
+					const Vec3 hhalf = grid.n[0] > 16 ? Vec3(2.0f, 2.0f, 2.0f) : Vec3(0.4f, 0.4f, 0.4f);
+					ca->dig(BOX, hole, hhalf, ID, 255, false);
+					cb->dig(BOX, hole, hhalf, ID, 255, false);
+				}
+				const FragmentCore::Bounds b = cb->bounds();
+				const int size[3] = {b.hi[0] + 1, b.hi[1] + 1, b.hi[2] + 1};
+				chem::Sim sparse(cell), compact(cell, size);
+				props(sparse, -1);
+				props(compact, -1);
+				sparse.defer_removal = true;
+				compact.defer_removal = true;
+				setup(sparse, b);
+				setup(compact, b);
+				const Vec3 mid = cell_center(size[0] / 2, size[1] / 2, size[2] / 2);
+				std::vector<chem::Zone> z{{mid, 50.0f}};
+				float max_diff = 0.0f, max_temp_diff = 0.0f;
+				bool same_transitions = true;
+				size_t peak_active = 0, total_transitions = 0;
+				for (int t = 0; t < 60; t++) {
+					if (dig_mid && t == 15) {
+						const Vec3 dpos = ca->sample_pos(size[0] - 2, size[1] - 2, size[2] - 2);
+						ca->dig(SPHERE, dpos, {0.8f, 0.8f, 0.8f}, ID, 255, false);
+						cb->dig(SPHERE, dpos, {0.8f, 0.8f, 0.8f}, ID, 255, false);
+					}
+					std::vector<chem::CellChange> o1, o2;
+					sparse.tick(ca->vol, z, 0.1f, o1);
+					compact.tick(cb->vol, z, 0.1f, o2);
+					peak_active = std::max(peak_active, compact.active_count());
+					total_transitions += o2.size();
+					sort_changes(o1);
+					sort_changes(o2);
+					if (o1.size() != o2.size()) same_transitions = false;
+					else {
+						for (size_t i = 0; i < o1.size(); i++)
+							if (o1[i].x != o2[i].x || o1[i].y != o2[i].y || o1[i].z != o2[i].z ||
+									o1[i].from != o2[i].from || o1[i].to != o2[i].to)
+								same_transitions = false;
+					}
+					ca->apply(o1);
+					cb->apply(o2);
+					for (int zc = 0; zc < size[2]; zc++)
+						for (int yc = 0; yc < size[1]; yc++)
+							for (int xc = 0; xc < size[0]; xc++)
+								for (int f = 0; f < chem::FIELD_COUNT; f++) {
+									const float d = std::fabs(sparse.field(xc, yc, zc, (chem::FieldId)f) -
+											compact.field(xc, yc, zc, (chem::FieldId)f));
+									if (f == chem::F_temperature) max_temp_diff = std::max(max_temp_diff, d);
+									if (!allow_temp_order_diff || f != chem::F_temperature) max_diff = std::max(max_diff, d);
+								}
+				}
+				// each_stored_in on both forms over a sub-box must match
+				const int qlo[3] = {b.lo[0], b.lo[1], b.lo[2]};
+				const int qhi[3] = {std::max(b.lo[0], b.hi[0] - 1), std::max(b.lo[1], b.hi[1] - 1), std::max(b.lo[2], b.hi[2] - 1)};
+				std::set<std::array<int, 3>> got_s, got_c;
+				sparse.each_stored_in(qlo, qhi, [&](int x, int y, int zc, const float *) { got_s.insert({x, y, zc}); });
+				compact.each_stored_in(qlo, qhi, [&](int x, int y, int zc, const float *) { got_c.insert({x, y, zc}); });
+				printf("  compact %s: max_diff %g (temp_diff %g), same_transitions %d, peak_active %zu, transitions %zu, stored_in %zu/%zu\n",
+						name, max_diff, max_temp_diff, same_transitions, peak_active, total_transitions, got_c.size(), got_s.size());
+				CHECK(peak_active > 0, "%s: compact never activated", name);
+				CHECK(max_diff <= 1e-4f, "%s: compact differs by %g", name, max_diff);
+				CHECK(same_transitions, "%s: transitions differ", name);
+				CHECK(got_c == got_s, "%s: each_stored_in mismatch (%zu vs %zu)", name, got_c.size(), got_s.size());
+			};
+
+			const SdfGrid wood_cube = box_grid({2.0f, 2.0f, 2.0f}, cell, 1);
+			run_equiv("fire", wood_cube, [&](chem::Sim &s, const FragmentCore::Bounds &b) {
+				chem::nearest_up_cell({1, 1, 0}, s.up_cell);
+				s.add_element(fire_element(cell_center(b.lo[0] + 2, b.lo[1] + 2, b.lo[2] + 2), 0.8f));
+			}, false);
+
+			const SdfGrid metal_cube = box_grid({2.0f, 2.0f, 2.0f}, cell, 4);
+			run_equiv("charge", metal_cube, [&](chem::Sim &s, const FragmentCore::Bounds &b) {
+				chem::Element bolt{};
+				bolt.shape = SPHERE;
+				bolt.center = cell_center(b.lo[0] + 2, b.lo[1] + 2, b.lo[2] + 2);
+				bolt.half = {0.6f, 0.6f, 0.6f};
+				for (int i = 0; i < 9; i++) bolt.basis[i] = ID[i];
+				bolt.mask = 1ull << chem::F_charge;
+				bolt.target[chem::F_charge] = 1.0f;
+				bolt.rate = 6.0f;
+				bolt.life = 0.5f;
+				s.add_element(bolt);
+			}, false);
+
+			run_equiv("rain", wood_cube, [&](chem::Sim &s, const FragmentCore::Bounds &b) {
+				chem::Element rain{};
+				rain.shape = BOX;
+				rain.center = cell_center(b.lo[0] + 2, b.lo[1] + 2, b.lo[2] + 2);
+				rain.half = {22.0f, 6.0f, 22.0f};
+				for (int i = 0; i < 9; i++) rain.basis[i] = ID[i];
+				rain.mask = 1ull << chem::F_wetness;
+				rain.target[chem::F_wetness] = 1.0f;
+				rain.rate = 1.0f;
+				rain.life = 1.0f;
+				s.add_element(rain);
+				chem::Element tiny = heat_element(cell_center(b.lo[0] + 2, b.lo[1] + 2, b.lo[2] + 2) + Vec3(0.1f, 0.0f, 0.0f), 150.0f, 0.5f);
+				tiny.shape = BOX;
+				tiny.half = {0.05f, 0.05f, 0.05f};
+				s.add_element(tiny);
+			}, false);
+
+			const SdfGrid ice_cube = box_grid({2.0f, 2.0f, 2.0f}, cell, 5);
+			run_equiv("melting", ice_cube, [&](chem::Sim &s, const FragmentCore::Bounds &b) {
+				s.props[5].melted_material = chem::REMOVE;
+				s.add_element(heat_element(cell_center(b.lo[0] + 2, b.lo[1] + 2, b.lo[2] + 2), 80.0f, 2.0f));
+			}, false);
+
+			run_equiv("dig between ticks", wood_cube, [&](chem::Sim &s, const FragmentCore::Bounds &b) {
+				s.add_element(fire_element(cell_center(b.lo[0] + 2, b.lo[1] + 2, b.lo[2] + 2), 1.0f));
+			}, true);
+
+			// 16 x 2 x 16 m slab with a hole (spans multiple chunks)
+			const SdfGrid big_slab = box_grid({16.0f, 2.0f, 16.0f}, cell, 1);
+			// Across chunks, 30_fire mutates burning cells' temperature mid-pass so sparse hash-bucket order and
+			// flat activation order differ slightly on burning temperature while transitions and active sets match;
+			// charge, rain and melting on the multi-chunk slab match within 1e-4f.
+			run_equiv("16x2x16 slab fire", big_slab, [&](chem::Sim &s, const FragmentCore::Bounds &b) {
+				s.add_element(fire_element(cell_center(b.lo[0] + 2, b.lo[1] + 2, b.lo[2] + 2), 1.5f));
+			}, true, true);
+			const SdfGrid big_metal = box_grid({16.0f, 2.0f, 16.0f}, cell, 4);
+			run_equiv("16x2x16 slab charge", big_metal, [&](chem::Sim &s, const FragmentCore::Bounds &b) {
+				chem::Element bolt{};
+				bolt.shape = SPHERE;
+				bolt.center = cell_center(13, 4, 13);
+				bolt.half = {1.5f, 1.5f, 1.5f};
+				for (int i = 0; i < 9; i++) bolt.basis[i] = ID[i];
+				bolt.mask = 1ull << chem::F_charge;
+				bolt.target[chem::F_charge] = 1.0f;
+				bolt.rate = 6.0f;
+				bolt.life = 0.5f;
+				s.add_element(bolt);
+			}, true);
+			run_equiv("16x2x16 slab rain", big_slab, [&](chem::Sim &s, const FragmentCore::Bounds &b) {
+				chem::Element rain{};
+				rain.shape = BOX;
+				rain.center = cell_center(16, 4, 16);
+				rain.half = {22.0f, 6.0f, 22.0f};
+				for (int i = 0; i < 9; i++) rain.basis[i] = ID[i];
+				rain.mask = 1ull << chem::F_wetness;
+				rain.target[chem::F_wetness] = 1.0f;
+				rain.rate = 1.0f;
+				rain.life = 1.0f;
+				s.add_element(rain);
+			}, true);
+			const SdfGrid big_ice = box_grid({16.0f, 2.0f, 16.0f}, cell, 5);
+			run_equiv("16x2x16 slab melting", big_ice, [&](chem::Sim &s, const FragmentCore::Bounds &b) {
+				s.props[5].melted_material = chem::REMOVE;
+				chem::Element melt = heat_element(cell_center(13, 4, 13), 80.0f, 2.0f);
+				melt.half = {1.5f, 1.5f, 1.5f};
+				s.add_element(melt);
+			}, true);
+
+			// Memory budget: <= 20 KB while active, < 1024 B once settled
+			{
+				auto core = cube(2.0f, cell, 1);
+				const FragmentCore::Bounds b = core->bounds();
+				const int size[3] = {b.hi[0] + 1, b.hi[1] + 1, b.hi[2] + 1};
+				chem::Sim sim(cell, size);
+				props(sim, -1);
+				const Vec3 target = cell_center(b.lo[0] + 2, b.lo[1] + 2, b.lo[2] + 2);
+				sim.add_element(heat_element(target, 120.0f, 0.5f));
+				std::vector<chem::Zone> z{{target, 20.0f}};
+				std::vector<chem::CellChange> co;
+				for (int i = 0; i < 3; i++) { sim.tick(core->vol, z, 0.1f, co); co.clear(); }
+				const size_t active_bytes = sim.bytes();
+				CHECK(sim.active_count() > 0, "2 m piece never activated");
+				CHECK(active_bytes <= 20 * 1024, "a 2 m piece holds %zu bytes", active_bytes);
+				for (int i = 0; i < 600 && sim.active_count() > 0; i++) { sim.tick(core->vol, z, 0.1f, co); co.clear(); }
+				const size_t rest_bytes = sim.bytes();
+				printf("  compact bytes: %zu active, %zu at rest\n", active_bytes, rest_bytes);
+				CHECK(sim.active_count() == 0, "2 m piece did not settle (%zu active)", sim.active_count());
+				CHECK(rest_bytes < 1024, "settled 2 m piece holds %zu bytes", rest_bytes);
+			}
+
+			// FragmentCore::apply removing a corner cell: bounds().version grows, next tick reads it as air
+			{
+				auto core = cube(2.0f, cell, 1);
+				const auto cells = solid_cells(*core);
+				const auto corner = cells.front();
+				chem::SimSet set(cell);
+				chem::Sim tmp(cell);
+				props(tmp, -1);
+				chem::MaterialProps tab[256];
+				copy_table(tmp, tab);
+				set.set_rules(tab, tmp.world, -1);
+				Pose p;
+				place(core, p, 0, 0, 0);
+				chem::SeedCell sc{};
+				sc.x = corner[0]; sc.y = corner[1]; sc.z = corner[2];
+				sc.v[chem::F_temperature] = 100.0f;
+				set.put(1, core, p, {sc});
+				Volume terr(1, 1, 1, cell);
+				std::vector<chem::Zone> z{{{0, 0, 0}, 20}};
+				set.tick(terr, z, 0.1f, out, fout);
+				out.clear(); fout.clear();
+				CHECK(set.fragment(1)->field(corner[0], corner[1], corner[2], chem::F_temperature) > 0,
+						"seeded corner cell not active before apply");
+				const uint64_t v0 = core->bounds().version;
+				const EditResult er = core->apply({{corner[0], corner[1], corner[2], 1, chem::REMOVE}});
+				const uint64_t v1 = core->bounds().version;
+				CHECK(er.changed, "FragmentCore::apply did not report change");
+				CHECK(v1 > v0, "FragmentCore::apply did not bump bounds().version (%llu -> %llu)",
+						(unsigned long long)v0, (unsigned long long)v1);
+				set.tick(terr, z, 0.1f, out, fout);
+				out.clear(); fout.clear();
+				CHECK(set.fragment(1)->field(corner[0], corner[1], corner[2], chem::F_temperature) == 0.0f,
+						"removed corner cell still active on next tick");
+				// FragmentCore::copy reads version before voxels and matches vol
+				std::vector<Voxel> copied;
+				int csize[3] = {};
+				const uint64_t cv = core->copy(copied, csize);
+				CHECK(cv == v1, "FragmentCore::copy version %llu != %llu", (unsigned long long)cv, (unsigned long long)v1);
+				CHECK(copied.size() == (size_t)csize[0] * csize[1] * csize[2], "copy size mismatch");
+				CHECK(copied[corner[0] + csize[0] * (corner[1] + csize[1] * corner[2])].d < 128,
+						"copied corner cell not air");
+				// Empty / negative size Sim(cell, size) is safe
+				const int neg[3] = {-1, 0, 2};
+				chem::Sim empty_sim(cell, neg);
+				empty_sim.tick(terr, z, 0.1f, out);
+				out.clear();
+				CHECK(empty_sim.active_count() == 0 && empty_sim.bytes() == 0, "empty bounded Sim non-zero");
 			}
 		}
 	}

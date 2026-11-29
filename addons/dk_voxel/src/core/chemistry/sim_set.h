@@ -49,6 +49,8 @@ private:
 		Pose aabb_pose;
 		uint64_t aabb_version = 0;
 		bool aabb_valid = false;
+		uint64_t vox_version = 0;
+		bool vox_valid = false;
 	};
 
 	bool frag_aabb(Frag &f, Vec3 &lo, Vec3 &hi);
@@ -71,6 +73,7 @@ private:
 	Vec3 up_{0, 1, 0};
 	size_t cap_left_ = 0;
 	int stepped_ = 0;
+	std::vector<Voxel> vox_scratch_;
 };
 
 } // namespace dkv::chem
