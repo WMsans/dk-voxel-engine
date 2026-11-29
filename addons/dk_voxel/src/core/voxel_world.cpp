@@ -100,7 +100,6 @@ void fill_fragment_state(VoxelFragment &f, const std::vector<dkv::chem::SeedCell
 	f.wetness = n ? sum[1] / n : 0.0f;
 	f.charge = n ? sum[2] / n : 0.0f;
 	f.burning = lit > 0;
-	if (f.burning) f.ever_burning = true;
 	f.fire_strength = lit ? fire / lit : 0.0f;
 	f.burn = burn;
 }
@@ -713,7 +712,6 @@ Ref<VoxelFragment> VoxelWorld::tear_sphere(Vector3 c, float radius, int power) {
 	tp.t = f->pivot;
 	std::vector<dkv::chem::SeedCell> seeds = tear_seeds(*f.ptr());
 	f->chem_seed = seeds;
-	f->initial_volume = f->volume;
 	fill_fragment_state(*f.ptr(), seeds, *st->chem);
 	st->chem->put_fragment((int)f->id, f->core, tp, std::move(seeds));
 	st->frag_refs[f->id] = f;
@@ -749,7 +747,6 @@ Ref<VoxelFragment> VoxelWorld::tear_box(const Transform3D &xf, Vector3 half, int
 	tp.t = f->pivot;
 	std::vector<dkv::chem::SeedCell> seeds = tear_seeds(*f.ptr());
 	f->chem_seed = seeds;
-	f->initial_volume = f->volume;
 	fill_fragment_state(*f.ptr(), seeds, *st->chem);
 	st->chem->put_fragment((int)f->id, f->core, tp, std::move(seeds));
 	st->frag_refs[f->id] = f;
@@ -1017,7 +1014,6 @@ VoxelWorld::FragSplit VoxelWorld::split_fragment(VoxelFragment &f) {
 			}
 		}
 		piece->chem_seed = seeds;
-		piece->initial_volume = piece->volume;
 		fill_fragment_state(*piece.ptr(), seeds, *st->chem);
 		st->chem->put_fragment((int)piece->id, piece->core, pp, std::move(seeds));
 		st->frag_refs[piece->id] = piece;
@@ -1029,27 +1025,6 @@ VoxelWorld::FragSplit VoxelWorld::split_fragment(VoxelFragment &f) {
 
 bool VoxelWorld::apply_fragment_chem(VoxelFragment &f) {
 	if (!f.core) return false;
-	// shortcut: the fire can strand a cluster behind the gap it burned; at two fifths left, finish the piece.
-	// Upgrade when the fire rule can ignite across its own gap (a longer radiant reach).
-	if (f.core->solid_cells() <= 1 || (f.ever_burning && f.initial_volume > 0.0f && f.volume < f.initial_volume * 0.4f)) {
-		std::vector<dkv::chem::CellChange> changes;
-		const dkv::FragmentCore::Bounds b = f.core->bounds();
-		for (int z = 0; z <= b.hi[2]; z++)
-			for (int y = 0; y <= b.hi[1]; y++)
-				for (int x = 0; x <= b.hi[0]; x++) {
-					const dkv::Voxel vox = f.core->vol.get(x, y, z);
-					if (vox.d >= 128) changes.push_back({x, y, z, dkv::mat_of(vox), dkv::chem::REMOVE});
-				}
-		f.core->vol.apply_cells(changes);
-		Dictionary r;
-		r["changed"] = true;
-		r["chemistry"] = true;
-		r["empty"] = true;
-		r["volume"] = f.volume;
-		queue_fragment_job(Ref<VoxelFragment>(&f), r, {});
-		burn_out(f);
-		return true;
-	}
 	if (f.core->solid_cells() == 0) {
 		Dictionary r;
 		r["changed"] = true;
@@ -1098,11 +1073,6 @@ void VoxelWorld::process_fragment_remesh() {
 	std::unordered_set<uint64_t> seen;
 	for (const auto &kv : st->frag_dirty)
 		if (kv.second && seen.insert(kv.first).second) ids.push_back(kv.first);
-	for (const auto &kv : st->frag_refs)
-		if (kv.second.is_valid() && kv.second->ever_burning && kv.second->core &&
-				(kv.second->core->solid_cells() <= 1 ||
-				 (kv.second->initial_volume > 0.0f && kv.second->volume < kv.second->initial_volume * 0.4f)))
-			if (seen.insert(kv.first).second) ids.push_back(kv.first);
 	for (uint64_t id : ids) {
 		auto due = st->frag_chem_ms.find(id);
 		if (due != st->frag_chem_ms.end() && now - due->second < CHEM_REMESH_MS) continue;
@@ -1275,7 +1245,7 @@ void VoxelWorld::chem_process(double delta) {
 	if (st->chem->take(st->generation)) { // a snapshot from another generation is dropped in take()
 		for (const dkv::chem::CellChange &c : st->chem->latest.changes) st->chem->gathered.push_back({0, c});
 		for (const auto &kv : st->chem->latest.fragment_changes)
-			for (const dkv::chem::CellChange &c : kv.second) st->chem->gathered.push_back({kv.first, c});
+			for (const dkv::chem::CellChange &c : kv.second) st->chem->gathered_frags.push_back({kv.first, c});
 		st->chem->latest.changes.clear();
 		st->chem->latest.fragment_changes.clear();
 		// Upload immediately on a new cube or generation, and clear at once when nobody is watching; otherwise
@@ -1288,14 +1258,15 @@ void VoxelWorld::chem_process(double delta) {
 	}
 	process_fragments();
 	st->chem->apply_t += (float)delta;
-	bool gathered_frags = false;
-	for (const dkv::ChemState::PendingChange &pc : st->chem->gathered)
-		if (pc.fragment != 0) { gathered_frags = true; break; }
-	// One gathered batch at a time, except that fragment transitions must not starve behind a large terrain fire.
-	if (st->chem->apply_t >= CHEM_APPLY_SECONDS && (st->chem->pending.empty() || gathered_frags)) {
-		st->chem->apply_t = 0.0f;
-		st->chem->pending.insert(st->chem->pending.end(), st->chem->gathered.begin(), st->chem->gathered.end());
-		st->chem->gathered.clear();
+	if (st->chem->apply_t >= CHEM_APPLY_SECONDS) {
+		// Fragment transitions never wait behind a terrain batch: they have their own queue. Each cell is queued
+		// once, so the queue is bounded by the live fragment cells; the terrain keeps the one-gather swap.
+		st->chem->frag_pending.insert(st->chem->frag_pending.end(), st->chem->gathered_frags.begin(), st->chem->gathered_frags.end());
+		st->chem->gathered_frags.clear();
+		if (st->chem->pending.empty()) { // one gathered terrain batch at a time
+			st->chem->apply_t = 0.0f;
+			st->chem->pending.swap(st->chem->gathered);
+		}
 	}
 	apply_chem_changes(); // at most CHEM_APPLY_MAX transitions, so one frame never pays the whole batch
 	process_fragment_remesh(); // at most one fragment remesh per fragment per 0.5 s
@@ -1351,15 +1322,16 @@ void VoxelWorld::update_chemistry_texture() {
 void VoxelWorld::apply_chem_changes() {
 	if (!st->vol || st->chem->pending.empty()) return;
 	dkv::ChemState &chem = *st->chem;
-	// Fragment transitions first: a small fire must not wait behind a large terrain batch.
-	std::vector<dkv::ChemState::PendingChange> batch, rest;
-	for (const dkv::ChemState::PendingChange &pc : chem.pending)
-		if (pc.fragment != 0 && batch.size() < CHEM_APPLY_MAX) batch.push_back(pc);
-	for (const dkv::ChemState::PendingChange &pc : chem.pending) {
-		if (pc.fragment == 0 && batch.size() < CHEM_APPLY_MAX) batch.push_back(pc);
-		else if (pc.fragment != 0 || batch.size() >= CHEM_APPLY_MAX) rest.push_back(pc);
-	}
-	chem.pending.swap(rest);
+	// Fragment transitions first: a small fire must not wait behind a large terrain batch. Each queue is
+	// bounded (one gather of terrain, one queued transition per fragment cell), so neither grows without limit.
+	std::vector<dkv::ChemState::PendingChange> batch;
+	const size_t nf = MIN(chem.frag_pending.size(), CHEM_APPLY_MAX);
+	batch.insert(batch.end(), chem.frag_pending.begin(), chem.frag_pending.begin() + nf);
+	chem.frag_pending.erase(chem.frag_pending.begin(), chem.frag_pending.begin() + nf);
+	const size_t nt = MIN(chem.pending.size(), CHEM_APPLY_MAX - batch.size());
+	batch.insert(batch.end(), chem.pending.begin(), chem.pending.begin() + nt);
+	chem.pending.erase(chem.pending.begin(), chem.pending.begin() + nt);
+	if (batch.empty()) return;
 	const size_t n = batch.size();
 	st->chem_max_batch = MAX(st->chem_max_batch, (int)n); // test hook
 	// Fragments first: their cells are applied to the live core, and the Task 2 split/remesh path follows.

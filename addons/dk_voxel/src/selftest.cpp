@@ -2776,6 +2776,49 @@ int main() {
 				printf("  melt: fragment cell removed %d\n", removed);
 				CHECK(removed, "a fragment melting into the water id did not remove the cell");
 			}
+
+			{ // a fragment cell that melts is not left burning, and can transition again once the change lands
+				const float cell = 0.5f;
+				Volume v(2, 2, 2, cell);
+				v.edit(BOX, BUILD, {8, 8, 8}, {2, 2, 2}, ID, 1, 0, 1, false);
+				chem::Sim s(cell);
+				s.defer_removal = true; // a fragment: the caller applies the change a batch later
+				s.props[1].melt_temperature = 0;
+				s.props[1].melted_material = 5;
+				s.props[5].freeze_temperature = -10;
+				s.props[5].frozen_material = 1;
+				s.props[1].thermal_conductivity = 1;
+				s.props[5].thermal_conductivity = 1;
+				auto element = [](float target) {
+					chem::Element e{};
+					e.shape = SPHERE;
+					e.center = {8, 8, 8};
+					e.half = {2, 2, 2};
+					for (int i = 0; i < 9; i++) e.basis[i] = i % 4 == 0 ? 1.0f : 0.0f;
+					e.mask = 1ull << chem::F_temperature;
+					e.target[chem::F_temperature] = target;
+					e.rate = 1e9f;
+					e.life = 1.0f;
+					return e;
+				};
+				std::vector<chem::Zone> z{{{8, 8, 8}, 40}};
+				const int hot = s.add_element(element(600));
+				s.tick(v, z, 0.1f, out);
+				bool melted = false;
+				for (const chem::CellChange &c : out) melted |= c.to == 5;
+				v.apply_cells(out);
+				out.clear();
+				s.remove_element(hot);
+				printf("  fragment melt: melted %d, burn %.3f\n", melted, s.field(16, 16, 16, chem::F_burn));
+				CHECK(melted, "the heated fragment cell never melted");
+				CHECK(s.field(16, 16, 16, chem::F_burn) <= 0.0f, "a melted fragment cell is burning");
+				s.add_element(element(-100));
+				s.tick(v, z, 0.1f, out);
+				bool refroze = false;
+				for (const chem::CellChange &c : out) refroze |= c.to == 1;
+				printf("  fragment refreeze: %d\n", refroze);
+				CHECK(refroze, "a melted fragment cell could not transition again");
+			}
 			{
 				const int WATER = 9;
 				Volume terr(2, 2, 2, cell);

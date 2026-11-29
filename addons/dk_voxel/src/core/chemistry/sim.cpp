@@ -112,8 +112,10 @@ void Sim::activate(int x, int y, int z) {
 
 void Sim::transition(const Cell &c, int16_t to) {
 	if (defer_removal) {
-		if (!removing.insert(key(c.x, c.y, c.z)).second) return; // already on its way out
-		if (c.v) c.v[F_burn] = 0.001f; // keep radiating until the caller actually removes the voxel
+		if (removing.count(key(c.x, c.y, c.z))) return; // already on its way out
+		removing.emplace(key(c.x, c.y, c.z), to);
+		// Only a removal keeps radiating until the voxel actually goes: a melt or freeze leaves the cell solid.
+		if (to == REMOVE && c.v) c.v[F_burn] = 0.001f;
 	}
 	pending.push_back({c.x, c.y, c.z, c.material, to}); // the caller applies it to the Volume after the tick
 }
@@ -186,6 +188,18 @@ void Sim::drop_air() {
 			removing.erase(key(kv.first.x * CHUNK + (idx & 15), kv.first.y * CHUNK + ((idx >> 4) & 15), kv.first.z * CHUNK + (idx >> 8)));
 		}
 		c.active.resize(n);
+	}
+}
+
+void Sim::clear_landed() {
+	for (auto it = removing.begin(); it != removing.end();) {
+		const int x = (int)(it->first & 0x1fffff) - (1 << 20);
+		const int y = (int)((it->first >> 21) & 0x1fffff) - (1 << 20);
+		const int z = (int)((it->first >> 42) & 0x1fffff) - (1 << 20);
+		const Voxel v = voxel_at(x, y, z);
+		// The caller has applied the change when the voxel is gone (REMOVE) or holds the target material.
+		if (!holds_state(v) || (it->second != REMOVE && material_of(v) == it->second)) it = removing.erase(it);
+		else ++it;
 	}
 }
 
@@ -304,6 +318,7 @@ void Sim::begin(const Volume &vol, const std::vector<Zone> &z, const std::vector
 	zones = &z;
 	copy_voxels(vol, extra);
 	drop_air();
+	clear_landed();
 	apply_seeds();
 	cap_cells(); // after the seeds: a seed can push the active count over the cap
 	step_elements(dt, extra);

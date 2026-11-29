@@ -51,6 +51,8 @@ void ChemState::start(const Volume &v, uint64_t g) {
 	latest = Snapshot(); // the old world's texture and cells are gone
 	pending.clear();
 	gathered.clear();
+	frag_pending.clear();
+	gathered_frags.clear();
 	remesh.clear();
 	remesh_set.clear();
 	apply_t = 0.0f;

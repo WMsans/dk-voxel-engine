@@ -559,7 +559,7 @@ func fragment_chem_checks() -> void:
 	check(await await_ready(w1, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the block is ready")
 	w1.add_element_sphere(Vector3(15, 3, 16), 1.0, {"temperature": 600.0, "fire_strength": 1.0}, 5.0)
 	check(await await_chem(8.0, func() -> bool: return w1.get_chemistry(Vector3(15, 3, 16)).burning), "fragchem: the block end caught fire")
-	var f1: VoxelFragment = w1.tear_sphere(Vector3(15, 3, 16), 1.5, 0)
+	var f1: VoxelFragment = w1.tear_box(Transform3D(Basis(), Vector3(15.5, 3, 16)), Vector3(0.9, 0.9, 0.9), 0)
 	check(f1 != null and f1.is_burning(), "fragchem: the torn piece is burning")
 	if f1 != null:
 		var b1 := Node3D.new()

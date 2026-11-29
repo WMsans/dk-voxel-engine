@@ -177,6 +177,7 @@ private:
 	void copy_voxels(const Volume &vol, const std::vector<Element> &extra); // every stored chunk + its face neighbours, once each
 	void element_bounds(const Element &e, int lo[3], int hi[3]) const; // cell box the element can write
 	void drop_air();
+	void clear_landed(); // forgets queued transitions whose change the caller has applied
 	void cap_cells();
 	void apply_seeds();
 	void step_elements(float dt, const std::vector<Element> &extra);
@@ -195,7 +196,7 @@ private:
 	std::unordered_map<ChunkKey, std::unique_ptr<Sample>, ChunkKeyHash> samples;
 	std::unordered_map<int, Element> elements;
 	std::vector<SeedCell> seeds; // applied by the next begin()
-	std::unordered_set<uint64_t> removing;
+	std::unordered_map<uint64_t, int16_t> removing; // cell -> the material its queued transition lands on
 	std::unordered_set<uint64_t> skipped; // over world.cell_cap: the cells farthest from every zone
 	std::vector<CellChange> pending;
 	std::optional<Cell> nb; // the one Cell neighbor() and cell_at() hand out

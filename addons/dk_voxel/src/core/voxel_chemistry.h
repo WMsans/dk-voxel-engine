@@ -110,8 +110,13 @@ struct ChemState {
 	float get_rate() const { return rate; }
 	WorldProps props; // main-thread copy: get_chemistry's rest values, and what start() hands the new Sim
 	Snapshot latest; // main thread only: the last accepted snapshot (texture, sparse cells, transitions)
-	std::vector<PendingChange> pending; // transitions waiting for the next apply
-	std::vector<PendingChange> gathered; // transitions from snapshots, moved into `pending` every 0.25 s
+	std::vector<PendingChange> pending; // terrain transitions waiting for the next apply
+	std::vector<PendingChange> gathered; // terrain transitions from snapshots, swapped into `pending` every 0.25 s
+	// Fragment transitions have their own queue: a large terrain fire must not push them back, and the swap above
+	// keeps `pending` to one gather. Each fragment cell is queued once (the sim's `removing` set), so this is
+	// bounded by the live fragment cells.
+	std::vector<PendingChange> frag_pending;
+	std::vector<PendingChange> gathered_frags; // fragment transitions from snapshots, moved every 0.25 s
 	// Chunks whose version waits for its bump: at most CHEM_REMESH_MAX are bumped a frame, so a batch's
 	// remesh and collision rebuild are spread rather than landing on one frame. A chunk already queued is
 	// not queued again; its remesh reads the volume when it finally runs, so it sees the newest change.

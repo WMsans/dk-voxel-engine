@@ -35,7 +35,6 @@ public:
 	dkv::Vec3 pivot; // centre of mass, volume space, when torn
 	Vector3 center; // centre of mass, global, when torn
 	float volume = 0; // m^3, current
-	float initial_volume = 0; // m^3 at tear/split: when a fire is down to two fifths of it, the rest is stranded
 	Dictionary materials; // material id -> m^3, current
 	Ref<ArrayMesh> mesh;
 	std::shared_ptr<dkv::FragmentCore> core; // the live voxels; null only for a fragment torn before this task
@@ -47,7 +46,6 @@ public:
 	// Chemical state of the whole piece, updated from each snapshot; absolute, like a body's.
 	float temperature = 0.0f, wetness = 0.0f, charge = 0.0f, fire_strength = 0.0f, burn = 0.0f;
 	bool burning = false;
-	bool ever_burning = false; // a fire has been seen: the cleanup may finish a stranded piece
 	// The snapshot cells the fragment was born with (tear or split), so a merge before its first tick still
 	// carries the state. The live per-cell state is in the world's snapshot after that.
 	std::vector<dkv::chem::SeedCell> chem_seed;
