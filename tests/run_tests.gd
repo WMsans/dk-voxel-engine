@@ -744,11 +744,26 @@ func fragment_chem_checks() -> void:
 	check(await await_chem(8.0, func() -> bool: return w6.get_chemistry(Vector3(16, 4, 16)).burning), "fragchem: the flood wall caught fire")
 	w6.flood_height = 6.0
 	check(await await_chem(7.0, func() -> bool: return not w6.get_chemistry(Vector3(16, 4, 16)).burning), "fragchem: flood_height puts the wall out")
-	w6.flood_height = NAN
-	w6.add_element_sphere(Vector3(16, 4, 16), 1.0, {"temperature": 600.0, "fire_strength": 1.0}, 6.0)
-	check(await await_chem(6.0, func() -> bool: return w6.get_chemistry(Vector3(16, 4, 16)).burning), "fragchem: NAN flood_height disables the water plane")
 	w6.free()
 	v6.free()
+
+	# NAN disables the water plane, on a fresh wall: the flooded one keeps its heat and may burn away.
+	var w6n := VoxelWorld.new()
+	w6n.bounds_size = Vector3i(4, 4, 4)
+	w6n.cell_size = 0.5
+	w6n.material_set = fire_set()
+	w6n.flood_height = NAN
+	root.add_child(w6n)
+	w6n.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	w6n.build_box(Transform3D(Basis(), Vector3(16, 4, 16)), Vector3(2, 1, 0.5), 1)
+	var v6n := VoxelViewer.new()
+	v6n.position = Vector3(16, 10, 16)
+	root.add_child(v6n)
+	check(await await_ready(w6n, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the NAN flood wall is ready")
+	w6n.add_element_sphere(Vector3(16, 4, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 6.0)
+	check(await await_chem(8.0, func() -> bool: return w6n.get_chemistry(Vector3(16, 4, 16)).burning), "fragchem: NAN flood_height disables the water plane")
+	w6n.free()
+	v6n.free()
 
 	# The same on a world moved by (0, 30, 0): flood_height is still a global y.
 	var w7 := VoxelWorld.new()
