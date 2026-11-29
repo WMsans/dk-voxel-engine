@@ -558,7 +558,7 @@ int main() {
 					bd[x + nx * (y + ny * z)] = v.d;
 					bm[x + nx * (y + ny * z)] = v.m;
 				}
-		const Vec3 cut = f->sample_pos(10, 6, 3); // the middle of the slab: the 1 m sphere cuts through the 1 m slab
+		const Vec3 cut = f->sample_pos(8, 4, 1); // the middle of the slab, (4, 2, 0.5) m: the 1 m sphere cuts through the 1 m slab
 		const int cells_before = f->solid_cells();
 		const EditResult r = f->dig(SPHERE, cut, {1.0f, 0, 0}, ID, 4, false);
 		CHECK(r.changed, "the dig changed nothing");
@@ -584,7 +584,7 @@ int main() {
 		Volume rules(1, 1, 1, 0.5f);
 		rules.inner[3] = 7;
 		auto f = FragmentCore::make(box_grid({8, 4, 1}, 0.5f, 3), {0, 0, 0}, rules);
-		f->dig(SPHERE, f->sample_pos(10, 6, 3), {1.0f, 0, 0}, ID, 0, false);
+		f->dig(SPHERE, f->sample_pos(8, 4, 1), {1.0f, 0, 0}, ID, 0, false); // the slab's middle
 		int inner = 0;
 		for (int z = 0; z < f->vol.bmax[2] * CHUNK; z++)
 			for (int y = 0; y < f->vol.bmax[1] * CHUNK; y++)
