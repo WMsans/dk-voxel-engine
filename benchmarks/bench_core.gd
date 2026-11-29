@@ -3,9 +3,9 @@ extends SceneTree
 ##   godot --headless --path . -s benchmarks/bench_core.gd
 ## Measures generation + meshing throughput (and how it scales with worker threads), endless-world
 ## streaming under a moving viewer, level loading, edit cost and re-mesh latency, raycasts, density
-## queries, glb voxelizing, and a live-fragments phase (300 tracked pieces: at rest, burning and moving,
-## carved, rained on). Prints a table and writes benchmarks/results/core_<time>.json.
-## User args (after --):  --quick  fewer repetitions
+## queries, glb voxelizing, the 300-piece fragments phase, and the 1,000-piece pieces phase (with four
+## viewers and terrain fire). Prints a table and writes benchmarks/results/core_<time>.json.
+## User args (after --):  --quick  fewer repetitions  |  --only=pieces  run the 1,000-piece phase alone
 
 const Lib := preload("res://benchmarks/bench_lib.gd")
 const Util := preload("res://demo/voxel_util.gd")
@@ -20,37 +20,52 @@ var quick := false
 
 
 func _initialize() -> void:
-	quick = "--quick" in OS.get_cmdline_user_args()
+	var only := ""
+	for a in OS.get_cmdline_user_args():
+		if a == "--quick":
+			quick = true
+		elif a.begins_with("--only="):
+			only = a.trim_prefix("--only=")
 	OS.low_processor_usage_mode_sleep_usec = 0 # headless sleeps 6.9 ms per frame by default, which would floor every frame time
 	lib = Lib.new(self, "core")
 	lib.print_header()
 	rng.seed = 1
 
-	print("-- generation + meshing, bounded %s chunks, procedural --" % BOUNDS)
-	var counts := [1, 2, 4, 8, 0] if not quick else [1, 0]
-	for n in counts:
-		free_world(await bounded_world(n))
+	if only != "" and only != "pieces":
+		push_error("bench_core: unknown --only=%s" % only)
+		quit(1)
+		return
 
-	print("\n-- hand-made level (mini_level.dkvl) --")
-	await level_load()
+	if only == "":
+		print("-- generation + meshing, bounded %s chunks, procedural --" % BOUNDS)
+		var counts := [1, 2, 4, 8, 0] if not quick else [1, 0]
+		for n in counts:
+			free_world(await bounded_world(n))
 
-	print("\n-- endless world: first load around one viewer --")
-	for far in [0, 6]:
-		await endless_load(far)
+		print("\n-- hand-made level (mini_level.dkvl) --")
+		await level_load()
 
-	print("\n-- endless world: moving viewer --")
-	for speed in [10.0, 30.0, 100.0]:
-		await endless_move(speed, 6.0 if quick else 12.0)
+		print("\n-- endless world: first load around one viewer --")
+		for far in [0, 6]:
+			await endless_load(far)
 
-	print("\n-- edits on a settled bounded world --")
-	var ew := await bounded_world(0, false)
-	await edits(ew)
-	await queries(ew)
-	await voxelize(ew)
-	free_world(ew)
+		print("\n-- endless world: moving viewer --")
+		for speed in [10.0, 30.0, 100.0]:
+			await endless_move(speed, 6.0 if quick else 12.0)
 
-	print("\n-- live fragments: 300 2 m pieces on one compound body --")
-	await fragments()
+		print("\n-- edits on a settled bounded world --")
+		var ew := await bounded_world(0, false)
+		await edits(ew)
+		await queries(ew)
+		await voxelize(ew)
+		free_world(ew)
+
+		print("\n-- live fragments: 300 2 m pieces on one compound body --")
+		await fragments()
+
+	print("\n-- live pieces: 1000 2 m pieces, four viewers, terrain fire --")
+	if not await pieces():
+		return
 
 	lib.save()
 	quit(0)
@@ -336,6 +351,271 @@ func _burning(frags: Array[VoxelFragment]) -> int:
 	for f in frags:
 		n += int(f.is_burning())
 	return n
+
+
+const PIECES_TICKS := 20
+const PIECES_TIMEOUT := 25.0
+
+
+## Sets up a 128 x 64 x 128 m world with four viewers (chemistry_distance 40) around (64, 48, 64), optional
+## 1,000 2 m wood pieces (10 layers of 10x10, 2.5 m apart, torn from a 24x26x24 m block) on one compound
+## RigidBody3D, and an optional ~1,400-cell wooden floor patch floating clear underneath at y = 31.
+func _pieces_setup(with_pieces: bool, with_terrain_fire: bool) -> Dictionary:
+	var w := VoxelWorld.new()
+	w.cell_size = 0.5
+	w.bounds_size = BOUNDS
+	w.material_set = frag_materials()
+	var gen := DemoTerrainGenerator.new()
+	gen.seed = 7
+	w.generator = gen
+	root.add_child(w)
+
+	var centre := Vector3(64, 48, 64)
+	var viewers: Array[VoxelViewer] = []
+	for off in [Vector3(-10, 0, -10), Vector3(10, 0, -10), Vector3(-10, 0, 10), Vector3(10, 0, 10)]:
+		var v := VoxelViewer.new()
+		v.position = centre + off
+		v.view_distance = 96.0
+		v.chemistry_distance = 40.0
+		root.add_child(v)
+		viewers.append(v)
+
+	w.reset()
+	await lib.await_idle(w)
+	var bare := await lib.frame_times(w, 120)
+
+	var frags: Array[VoxelFragment] = []
+	var body: RigidBody3D = null
+	if with_pieces:
+		var half := Vector3(12, 13, 12) # 24 x 26 x 24 m block
+		w.build_box(Transform3D(Basis(), centre), half, WOOD, true)
+		await lib.await_idle(w)
+		for layer in 10:
+			for i in 10:
+				for k in 10:
+					var at := centre + Vector3(-10.8 + i * 2.4, layer * 2.5 - 11.25, -10.8 + k * 2.4)
+					var f := w.tear_sphere(at, 1.0, 0) # 2 m across
+					if f != null:
+						frags.append(f)
+		w.dig_box(Transform3D(Basis(), centre), half, 255, true)
+		if frags.size() != 1000:
+			push_error("pieces: the block gave %d pieces, not 1000" % frags.size())
+			quit(1)
+			return {}
+		body = RigidBody3D.new()
+		body.freeze = true
+		body.freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+		body.position = centre
+		root.add_child(body)
+		lib.fragment_rig(w, frags, body)
+
+	var patch_centre := Vector3(64, 31, 64)
+	var patch_half := Vector3(9.25, 0.25, 9.5) # ~1,443 wooden cells, clear of terrain (<= 30 m) and pieces (>= 35.75 m)
+	var patch_aabb := AABB(patch_centre - Vector3(16, 2, 16), Vector3(32, 4, 32))
+	if with_terrain_fire:
+		w.dig_box(Transform3D(Basis(), patch_centre), patch_half + Vector3(2, 2, 2), 255, true)
+		w.build_box(Transform3D(Basis(), patch_centre), patch_half, WOOD, true)
+
+	await lib.await_idle(w)
+	return {"world": w, "viewers": viewers, "body": body, "frags": frags, "bare": bare, "centre": centre,
+			"patch_centre": patch_centre, "patch_half": patch_half, "patch_aabb": patch_aabb}
+
+
+## Lights 300 pieces near `centre` and/or the wooden floor patch, waits until lighting settles, verifies
+## the fire elements reached only their targets (300 +/- 10 pieces, 1,400 +/- 10% terrain cells), and removes
+## the ignition elements so subsequent body motion cannot brush unlit pieces into stationary fire spheres.
+func _pieces_light(ctx: Dictionary, light_pieces: bool, light_terrain: bool) -> bool:
+	var w: VoxelWorld = ctx.world
+	var frags: Array[VoxelFragment] = ctx.frags
+	var centre: Vector3 = ctx.centre
+	var patch_aabb: AABB = ctx.patch_aabb
+	var eids: Array[int] = []
+	var lit: Array[VoxelFragment] = []
+	var unlit: Array[VoxelFragment] = []
+
+	if light_pieces:
+		var ranked := frags.duplicate()
+		ranked.sort_custom(func(a: VoxelFragment, b: VoxelFragment) -> bool:
+			return a.get_center().distance_squared_to(centre) < b.get_center().distance_squared_to(centre))
+		lit = ranked.slice(0, 300)
+		unlit = ranked.slice(300, ranked.size())
+		for f in lit:
+			eids.append(w.add_element_sphere(f.get_center(), 1.15, {temperature = 600.0, fire_strength = 1.0}, 10.0, 8.0))
+
+	if light_terrain:
+		var ph: Vector3 = ctx.patch_half
+		eids.append(w.add_element_box(Transform3D(Basis(), ctx.patch_centre), ph + Vector3(0.25, 0.25, 0.25),
+				{temperature = 600.0, fire_strength = 1.0}, 10.0, 8.0))
+
+	var until := Lib.now_ms() + 20000.0
+	while Lib.now_ms() < until:
+		var pieces_ready := (not light_pieces) or _burning(lit) >= 290
+		var terrain_ready := (not light_terrain) or w.get_burning_points(patch_aabb, 10000).size() >= 1260
+		if pieces_ready and terrain_ready:
+			break
+		await process_frame
+	# Let one more chemistry tick land so every covered cell has had a chance to ignite before verifying bounds.
+	await lib.tick_window(w, 1, 10.0, Callable(), false)
+
+	var b_all := _burning(frags)
+	var b_unlit := _burning(unlit)
+	var t_all := w.get_burning_points(patch_aabb, 10000).size()
+	for id in eids:
+		w.remove_element(id)
+
+	if light_pieces and (b_all < 290 or b_all > 310 or b_unlit != 0):
+		push_error("pieces: expected 300 +/- 10 burning pieces and 0 unlit burning, got %d (unlit %d)" % [b_all, b_unlit])
+		quit(1)
+		return false
+	if not light_pieces and b_all != 0:
+		push_error("pieces: expected 0 burning pieces when unlit, got %d" % b_all)
+		quit(1)
+		return false
+	if light_terrain and (t_all < 1260 or t_all > 1540):
+		push_error("pieces: expected 1,400 +/- 10%% burning terrain cells, got %d" % t_all)
+		quit(1)
+		return false
+	if not light_terrain and t_all != 0:
+		push_error("pieces: expected 0 burning terrain cells without terrain fire, got %d" % t_all)
+		quit(1)
+		return false
+	return true
+
+
+func _pieces_glide(body: RigidBody3D) -> Callable:
+	var from := body.position
+	var glide_at := Lib.now_ms()
+	return func() -> void:
+		var a := (Lib.now_ms() - glide_at) / 1000.0 * 0.67
+		body.position = from + Vector3(cos(a), 0.0, sin(a)) * 3.0
+
+
+func _pieces_record(row_name: String, ctx: Dictionary, win: Dictionary, target_tick: float, terrain_only: Dictionary) -> void:
+	var w: VoxelWorld = ctx.world
+	var frags: Array[VoxelFragment] = ctx.frags
+	var headless := "headless" if DisplayServer.get_name() == "headless" else ""
+	var measured: bool = win.ticks >= PIECES_TICKS
+	var has_terrain_sub := not terrain_only.is_empty()
+	var terrain_ok: bool = (not has_terrain_sub) or int(terrain_only.ticks) >= PIECES_TICKS
+	var stepped_n: int = win.stepped if win.ticks > 0 else 0
+	var added_p99: float = win.p99 - ctx.bare.p99
+	var met_tick: Variant
+	if not measured or not terrain_ok:
+		met_tick = "unmeasured"
+	elif target_tick <= 0.0:
+		met_tick = "n/a"
+	elif has_terrain_sub:
+		met_tick = (win.tick_p95_ms - terrain_only.tick_p95_ms) <= target_tick
+	else:
+		met_tick = win.tick_p95_ms <= target_tick
+	var met_period: Variant = "unmeasured" if not measured else (win.period_p50_ms >= 100.0 and win.period_p50_ms <= 110.0)
+	var met_frame: Variant = headless if headless else ("unmeasured" if not measured else added_p99 <= 2.0)
+
+	var row := {
+		"fragments": frags.size(),
+		"stepped": stepped_n,
+		"burning": _burning(frags),
+		"terrain_cells": w.get_burning_points(ctx.patch_aabb, 10000).size(),
+		"frames": win.frames,
+		"frame_p99_ms": win.p99,
+		"bare_frame_p99_ms": ctx.bare.p99,
+		"added_frame_p99_ms": added_p99,
+		"ticks": win.ticks,
+		"tick_p50_ms": win.tick_p50_ms,
+		"tick_p95_ms": win.tick_p95_ms,
+		"tick_max_ms": win.tick_max_ms,
+		"tick_period_ms": win.period_p50_ms,
+	}
+	if has_terrain_sub:
+		row["terrain_only_p95_ms"] = terrain_only.tick_p95_ms
+		if measured and terrain_ok:
+			row["pieces_tick_p95_ms"] = win.tick_p95_ms - terrain_only.tick_p95_ms
+	if target_tick > 0.0:
+		row["target_tick_ms"] = target_tick
+	row["met_tick"] = met_tick
+	row["met_period"] = met_period
+	row["met_frame"] = met_frame
+	lib.record(row_name, row)
+
+
+func _pieces_free(ctx: Dictionary) -> void:
+	if ctx.is_empty():
+		return
+	var w: VoxelWorld = ctx.world
+	for f: VoxelFragment in ctx.frags:
+		w.untrack_fragment(f)
+	if ctx.body != null:
+		(ctx.body as RigidBody3D).free()
+	for v: VoxelViewer in ctx.viewers:
+		v.free()
+	w.free()
+
+
+## 1,000 tracked pieces across four viewers (chemistry_distance 40), with and without a ~1,400-cell
+## burning terrain patch, plus the terrain-only baseline.
+func pieces() -> bool:
+	var ctx := await _pieces_setup(true, false)
+	if ctx.is_empty():
+		return false
+	var rest := await lib.tick_window(ctx.world, PIECES_TICKS, PIECES_TIMEOUT, Callable(), false)
+	_pieces_record("pieces 1000 at rest", ctx, rest, 1.0, {})
+
+	if not await _pieces_light(ctx, true, false):
+		_pieces_free(ctx)
+		return false
+	var burn := await lib.tick_window(ctx.world, PIECES_TICKS, PIECES_TIMEOUT, _pieces_glide(ctx.body), false)
+	_pieces_record("pieces 1000 burning moving", ctx, burn, 50.0, {})
+	_pieces_free(ctx)
+
+	ctx = await _pieces_setup(true, false)
+	if ctx.is_empty():
+		return false
+	(ctx.world as VoxelWorld).add_element_box(Transform3D(Basis(), ctx.centre), Vector3(14, 13.5, 14), {wetness = 1.0}, 20.0)
+	var rain := await lib.tick_window(ctx.world, PIECES_TICKS, PIECES_TIMEOUT, Callable(), false)
+	_pieces_record("pieces 1000 rain", ctx, rain, 50.0, {})
+	_pieces_free(ctx)
+
+	ctx = await _pieces_setup(false, true)
+	if ctx.is_empty():
+		return false
+	if not await _pieces_light(ctx, false, true):
+		_pieces_free(ctx)
+		return false
+	var terrain_only := await lib.tick_window(ctx.world, PIECES_TICKS, PIECES_TIMEOUT, Callable(), false)
+	_pieces_record("terrain fire only", ctx, terrain_only, 0.0, {})
+	_pieces_free(ctx)
+
+	ctx = await _pieces_setup(true, true)
+	if ctx.is_empty():
+		return false
+	if not await _pieces_light(ctx, false, true):
+		_pieces_free(ctx)
+		return false
+	var rest_tf := await lib.tick_window(ctx.world, PIECES_TICKS, PIECES_TIMEOUT, Callable(), false)
+	_pieces_record("pieces 1000 at rest + terrain fire", ctx, rest_tf, 1.0, terrain_only)
+	_pieces_free(ctx)
+
+	ctx = await _pieces_setup(true, true)
+	if ctx.is_empty():
+		return false
+	if not await _pieces_light(ctx, true, true):
+		_pieces_free(ctx)
+		return false
+	var burn_tf := await lib.tick_window(ctx.world, PIECES_TICKS, PIECES_TIMEOUT, _pieces_glide(ctx.body), false)
+	_pieces_record("pieces 1000 burning moving + terrain fire", ctx, burn_tf, 50.0, terrain_only)
+	_pieces_free(ctx)
+
+	ctx = await _pieces_setup(true, true)
+	if ctx.is_empty():
+		return false
+	if not await _pieces_light(ctx, false, true):
+		_pieces_free(ctx)
+		return false
+	(ctx.world as VoxelWorld).add_element_box(Transform3D(Basis(), ctx.centre), Vector3(14, 13.5, 14), {wetness = 1.0}, 20.0)
+	var rain_tf := await lib.tick_window(ctx.world, PIECES_TICKS, PIECES_TIMEOUT, Callable(), false)
+	_pieces_record("pieces 1000 rain + terrain fire", ctx, rain_tf, 50.0, terrain_only)
+	_pieces_free(ctx)
+	return true
 
 
 ## A point on the surface, from a downward raycast at a random x/z inside the world (away from the edges).

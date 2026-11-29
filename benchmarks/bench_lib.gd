@@ -65,12 +65,14 @@ func frame_times(w: VoxelWorld, frames := 180) -> Dictionary:
 
 ## Frames until `want` chemistry ticks have completed, or `timeout` seconds pass: the frame times meanwhile, each
 ## completed tick's own cost, and the wall time between ticks (what the game sees, the wait included). `per_frame`
-## runs once before each frame, for a phase that moves something.
-func tick_window(w: VoxelWorld, want: int, timeout: float, per_frame := Callable()) -> Dictionary:
+## runs once before each frame, for a phase that moves something. Set `fail_on_empty` false when a caller marks
+## short/empty windows `unmeasured` without aborting the run.
+func tick_window(w: VoxelWorld, want: int, timeout: float, per_frame := Callable(), fail_on_empty := true) -> Dictionary:
 	var times := PackedFloat64Array()
 	var ticks := PackedFloat64Array()
 	var periods := PackedFloat64Array()
 	var stepped := 0
+	var saw_tick := false
 	var start := now_ms()
 	var last := start
 	var last_tick: float = w.get_stats().chem_tick_ms
@@ -84,12 +86,14 @@ func tick_window(w: VoxelWorld, want: int, timeout: float, per_frame := Callable
 		last = t
 		var s := w.get_stats()
 		if s.chem_tick_ms != last_tick: # a new tick landed
+			saw_tick = true
 			ticks.append(s.chem_tick_ms)
 			periods.append(t - last_at)
 			last_tick = s.chem_tick_ms
 			last_at = t
-		stepped = maxi(stepped, s.fragments_stepped)
-	if ticks.is_empty(): # no tick ran, so nothing was measured: the row must not pass on percentile's 0.0
+		if saw_tick:
+			stepped = maxi(stepped, s.fragments_stepped)
+	if ticks.is_empty() and fail_on_empty: # no tick ran, so nothing was measured: the row must not pass on percentile's 0.0
 		push_error("tick_window: no chemistry tick in %.1f s, nothing measured" % timeout)
 		tree.quit(1)
 		# shortcut: the bench's closing quit(0) overrides this code, as it does for the carve guard; the callers'
