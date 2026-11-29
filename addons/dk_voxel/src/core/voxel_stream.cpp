@@ -120,7 +120,16 @@ void worker(WorldState &st) {
 		}
 		auto t0 = std::chrono::steady_clock::now();
 		const dkv::ChunkKey &key = r.job.key;
-		if (r.job.level > 0) { // far field: generator only, never saved
+		if (r.job.fragment_id != 0) { // live fragment: mesh and boxes for the parent and each new piece
+			r.has = true;
+			const size_t n = r.job.cores.size();
+			r.frag_meshes.resize(n);
+			r.frag_boxes.resize(n);
+			for (size_t i = 0; i < n; i++) {
+				r.frag_meshes[i] = r.job.cores[i]->mesh();
+				r.frag_boxes[i] = r.job.cores[i]->boxes();
+			}
+		} else if (r.job.level > 0) { // far field: generator only, never saved
 			Volume &fv = *st.far[r.job.level - 1].vol;
 			if (r.job.is_gen) fv.fill_chunk(key.x, key.y, key.z, st.active_generator.get());
 			r.has = r.job.is_gen || fv.mesh_chunk(key.x, key.y, key.z, r.job.lod, r.mesh);

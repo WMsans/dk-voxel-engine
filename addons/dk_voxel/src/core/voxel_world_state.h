@@ -1,6 +1,7 @@
 // The VoxelWorld node's data, in one place. Everything the node schedules, caches or uploads lives here, so
 // voxel_world.h can stay a thin public API and the .cpp files can work on one state object.
 #pragma once
+#include "fragment_core.h"
 #include "voxel_volume.h"
 
 #include <godot_cpp/classes/global_constants.hpp>
@@ -93,12 +94,18 @@ struct WorldState {
 		int8_t lod = 0;
 		bool collision = false, urgent = false, skirts = false;
 		uint32_t version = 0;
+		// A live-fragment remesh: the parent core and its new pieces, in that order.
+		std::vector<std::shared_ptr<dkv::FragmentCore>> cores;
+		uint64_t fragment_id = 0; // 0 = a terrain chunk job
+		uint64_t fragment_version = 0;
 		bool operator<(const Job &o) const { return prio > o.prio; }
 	};
 	struct Result {
 		Job job;
 		bool has;
 		MeshData mesh;
+		std::vector<MeshData> frag_meshes; // one per Job::cores
+		std::vector<std::vector<LocalBox>> frag_boxes;
 		double ms;
 	};
 
@@ -108,6 +115,7 @@ struct WorldState {
 	std::unique_ptr<ChemState> chem;
 	bool chemistry_enabled = true;
 	std::vector<Chunk> chunks; // bounded: one per chunk in the bounds, indexed as in the Volume
+	std::vector<std::shared_ptr<dkv::FragmentCore>> cores; // tracked fragments' live cores (material rules reach them)
 	std::unordered_map<ChunkKey, int32_t, ChunkKeyHash> chunk_lookup; // endless: key -> index in chunks
 	std::unordered_map<ChunkKey, StoredChunk, ChunkKeyHash> store; // endless: unloaded edits
 	String save_directory; // empty = edits never reach disk; the unload store differs, the path is the same

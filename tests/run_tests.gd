@@ -503,6 +503,327 @@ func demo_checks() -> void:
 	gview.free()
 
 
+## Live fragments Task 2: carving, splitting, box collision, tear_box, signals and the worker jobs.
+func fragment_checks() -> void:
+	# Builds a block of stone at `at` and tears a `half`-sized slab out of it. The block is only as thick as the
+	# slab, so a ball that falls through the slab falls into open air below.
+	var make_slab := func(w: VoxelWorld, at: Vector3, half: Vector3) -> VoxelFragment:
+		w.build_box(Transform3D(Basis(), at), Vector3(half.x + 2.0, half.y, half.z + 2.0), 3)
+		return w.tear_box(Transform3D(Basis(), at), half, 0)
+	# Puts a fragment on a body, tracks it and gives it collision.
+	var spawn := func(w: VoxelWorld, f: VoxelFragment, at: Vector3, frozen: bool) -> RigidBody3D:
+		var body := RigidBody3D.new()
+		body.mass = maxf(f.get_volume() * 8.0, 1.0)
+		var mi := MeshInstance3D.new()
+		mi.mesh = f.get_mesh()
+		body.add_child(mi)
+		body.position = at
+		body.freeze = frozen
+		root.add_child(body)
+		w.track_fragment(f, body)
+		f.update_body(body)
+		return body
+	# A 0.5 m ball at `from`.
+	var drop := func(from: Vector3) -> RigidBody3D:
+		var ball := RigidBody3D.new()
+		var cs := CollisionShape3D.new()
+		cs.shape = SphereShape3D.new()
+		ball.add_child(cs)
+		ball.position = from
+		root.add_child(ball)
+		return ball
+
+	# --- a ball rests on an uncarved slab, then falls through a 1 m hole dug in it ---
+	var w1 := VoxelWorld.new()
+	w1.bounds_size = Vector3i(8, 4, 8)
+	w1.cell_size = 0.5
+	root.add_child(w1)
+	var at1 := Vector3(16, 8, 16)
+	var slab1 := make_slab.call(w1, at1, Vector3(4, 0.5, 2)) as VoxelFragment
+	check(slab1 != null and slab1.get_volume() > 30.0, "fragment: tear_box cuts a slab (%.2f m³)" % (slab1.get_volume() if slab1 else 0.0))
+	var body1 := spawn.call(w1, slab1, slab1.get_center(), true) as RigidBody3D
+	var ball1 := drop.call(at1 + Vector3(0, 6, 0)) as RigidBody3D
+	await settle(180)
+	check(absf(ball1.position.y - (at1.y + 1.0)) < 0.1, "fragment: an uncarved slab rests the ball (y = %.2f)" % ball1.position.y)
+	ball1.free()
+	var changes1 := [0]
+	w1.fragment_changed.connect(func(_f: VoxelFragment, _r: Dictionary) -> void: changes1[0] += 1)
+	var res1: Dictionary = slab1.dig_sphere(at1, 1.0, 0)
+	check(res1.get("changed", false), "fragment: a dig changes the slab")
+	check(await await_chem(5.0, func() -> bool: return changes1[0] >= 1), "fragment: fragment_changed fires once per dig")
+	slab1.update_body(body1) # the game rewrites the body's shapes when the fragment changes
+	check(slab1.get_collision_boxes().size() > 1, "fragment: the boxes show the hole (%d)" % slab1.get_collision_boxes().size())
+	check(slab1.get_density(at1) < 0.5, "fragment: the mesh and the hole agree (density %.2f)" % slab1.get_density(at1))
+	var ball2 := drop.call(at1 + Vector3(0, 6, 0)) as RigidBody3D
+	await settle(180)
+	check(ball2.position.y < at1.y - 0.5, "fragment: the ball falls through the hole (y = %.2f)" % ball2.position.y)
+	ball2.free()
+	var miss: Dictionary = slab1.dig_sphere(at1 + Vector3(50, 0, 0), 0.5, 0)
+	check(not miss.get("changed", true), "fragment: a dig that misses changes nothing")
+	await process_frame
+	await process_frame
+	check(changes1[0] == 1, "fragment: a miss fires no fragment_changed (%d)" % changes1[0])
+	body1.free()
+	w1.free()
+
+	# --- the hole follows a body turned and moved, and a body scaled by 2 is treated as unscaled ---
+	var w2 := VoxelWorld.new()
+	w2.bounds_size = Vector3i(8, 4, 8)
+	w2.cell_size = 0.5
+	root.add_child(w2)
+	var at2 := Vector3(16, 8, 16)
+	var slab2 := make_slab.call(w2, at2, Vector3(3, 0.5, 3)) as VoxelFragment
+	var body2 := spawn.call(w2, slab2, at2, true) as RigidBody3D
+	body2.rotation_degrees.y = 40.0
+	body2.position = Vector3(20, 10, 20)
+	var pin2 := body2.global_transform * Vector3(1.0, 0, 0)
+	var pout2 := body2.global_transform * Vector3(2.5, 0, 0)
+	slab2.dig_sphere(pin2, 1.0, 0)
+	check(slab2.get_density(pin2) < 0.5, "fragment: a turned body's hole follows it (%.2f)" % slab2.get_density(pin2))
+	check(slab2.get_density(pout2) > 0.5, "fragment: outside the turned body's hole is solid (%.2f)" % slab2.get_density(pout2))
+	var at3 := Vector3(40, 8, 16)
+	var slab3 := make_slab.call(w2, at3, Vector3(3, 0.5, 3)) as VoxelFragment
+	var body3 := spawn.call(w2, slab3, at3, true) as RigidBody3D
+	body3.scale = Vector3(2, 2, 2)
+	slab3.dig_sphere(body3.global_position, 1.0, 0)
+	check(slab3.get_density(body3.global_position + Vector3(0.9, 0, 0)) < 0.5, "fragment: a body scaled by 2 is treated as unscaled (inside)")
+	check(slab3.get_density(body3.global_position + Vector3(1.5, 0, 0)) > 0.5, "fragment: a body scaled by 2 is treated as unscaled (outside)")
+	body2.free()
+	body3.free()
+	w2.free()
+
+	# --- the same on a VoxelWorld that is itself moved and turned ---
+	var w2r := VoxelWorld.new()
+	w2r.bounds_size = Vector3i(8, 4, 8)
+	w2r.cell_size = 0.5
+	w2r.position = Vector3(5, 0, -5)
+	w2r.rotation_degrees.y = 30.0
+	root.add_child(w2r)
+	var at4 := Vector3(16, 8, 16)
+	var slab4 := make_slab.call(w2r, at4, Vector3(3, 0.5, 3)) as VoxelFragment
+	var c4 := slab4.get_center()
+	var body4 := spawn.call(w2r, slab4, c4, true) as RigidBody3D
+	slab4.dig_sphere(c4, 1.0, 0)
+	check(slab4.get_density(c4) < 0.5, "fragment: a moved and turned world's hole follows the global point")
+	var com4 := slab4.get_center_of_mass()
+	check(slab4.get_density(body4.global_transform * (com4 + Vector3(0.5, 0, 0))) > 0.5, "fragment: outside the moved world's hole is solid")
+	body4.free()
+	w2r.free()
+
+	# --- cutting a slab fires fragment_split with one piece and conserves volume ---
+	var w4 := VoxelWorld.new()
+	w4.bounds_size = Vector3i(8, 4, 8)
+	w4.cell_size = 0.5
+	root.add_child(w4)
+	var at5 := Vector3(16, 8, 16)
+	var slab5 := make_slab.call(w4, at5, Vector3(4, 0.5, 2)) as VoxelFragment
+	var body5 := spawn.call(w4, slab5, slab5.get_center(), true) as RigidBody3D
+	var start5 := slab5.get_volume()
+	var pieces5: Array = []
+	var results5: Array = []
+	w4.fragment_split.connect(func(_f: VoxelFragment, ps: Array) -> void: pieces5.append_array(ps))
+	w4.fragment_changed.connect(func(_f: VoxelFragment, r: Dictionary) -> void: results5.append(r))
+	slab5.dig_box(Transform3D(Basis(), at5), Vector3(0.25, 1.0, 3.0), 0, false)
+	check(await await_chem(5.0, func() -> bool: return pieces5.size() >= 1), "fragment: cutting fires fragment_split")
+	check(pieces5.size() == 1, "fragment: one cut gives one piece (%d)" % pieces5.size())
+	var piece5: VoxelFragment = pieces5[0]
+	var removed5 := 0.0
+	for r in results5:
+		removed5 += (r as Dictionary).get("volume", 0.0)
+	check(absf(slab5.get_volume() + piece5.get_volume() + removed5 - start5) < start5 * 0.02,
+		"fragment: volume is conserved (%.2f + %.2f + %.2f vs %.2f)" % [slab5.get_volume(), piece5.get_volume(), removed5, start5])
+	body5.free()
+	w4.free()
+
+	# --- two cutting digs in one frame give two distinct pieces, volume conserved ---
+	var w5 := VoxelWorld.new()
+	w5.bounds_size = Vector3i(8, 4, 8)
+	w5.cell_size = 0.5
+	root.add_child(w5)
+	var at6 := Vector3(16, 8, 16)
+	var slab6 := make_slab.call(w5, at6, Vector3(4, 0.5, 2)) as VoxelFragment
+	var body6 := spawn.call(w5, slab6, slab6.get_center(), true) as RigidBody3D
+	var start6 := slab6.get_volume()
+	var pieces6: Array = []
+	var results6: Array = []
+	w5.fragment_split.connect(func(_f: VoxelFragment, ps: Array) -> void: pieces6.append_array(ps))
+	w5.fragment_changed.connect(func(_f: VoxelFragment, r: Dictionary) -> void: results6.append(r))
+	slab6.dig_box(Transform3D(Basis(), at6 + Vector3(-2, 0, 0)), Vector3(0.25, 1.0, 3.0), 0, false)
+	slab6.dig_box(Transform3D(Basis(), at6 + Vector3(2, 0, 0)), Vector3(0.25, 1.0, 3.0), 0, false)
+	check(await await_chem(5.0, func() -> bool: return pieces6.size() >= 2), "fragment: two cuts in one frame fire two splits")
+	check(pieces6.size() == 2, "fragment: two cuts give two pieces (%d)" % pieces6.size())
+	var uniq := {}
+	for p in pieces6:
+		uniq[(p as VoxelFragment).get_instance_id()] = true
+	check(uniq.size() == 2, "fragment: the two pieces are distinct")
+	var removed6 := 0.0
+	for r in results6:
+		removed6 += (r as Dictionary).get("volume", 0.0)
+	var kept6 := slab6.get_volume()
+	for p in pieces6:
+		kept6 += (p as VoxelFragment).get_volume()
+	check(absf(kept6 + removed6 - start6) < start6 * 0.02,
+		"fragment: two cuts conserve volume (%.2f + %.2f vs %.2f)" % [kept6, removed6, start6])
+	body6.free()
+	w5.free()
+
+	# --- digging everything reports empty once; the next dig changes nothing ---
+	var w6 := VoxelWorld.new()
+	w6.bounds_size = Vector3i(8, 4, 8)
+	w6.cell_size = 0.5
+	root.add_child(w6)
+	var at7 := Vector3(16, 8, 16)
+	var slab7 := make_slab.call(w6, at7, Vector3(2, 0.5, 2)) as VoxelFragment
+	var body7 := spawn.call(w6, slab7, slab7.get_center(), true) as RigidBody3D
+	var changes7 := [0]
+	var last7: Array = [{}]
+	w6.fragment_changed.connect(func(_f: VoxelFragment, r: Dictionary) -> void:
+		changes7[0] += 1
+		last7[0] = r)
+	var res7: Dictionary = slab7.dig_box(Transform3D(Basis(), at7), Vector3(10, 10, 10), 0, false)
+	check(res7.get("empty", false), "fragment: digging everything reports empty")
+	check(await await_chem(5.0, func() -> bool: return changes7[0] >= 1), "fragment: the empty change fires")
+	check((last7[0] as Dictionary).get("empty", false), "fragment: fragment_changed carries empty")
+	var res7b: Dictionary = slab7.dig_sphere(at7, 1.0, 0)
+	check(not res7b.get("changed", true), "fragment: the next dig on an empty fragment changes nothing")
+	body7.free()
+	w6.free()
+
+	# --- freeing the body the frame after a dig, and reset() inside a handler, are quiet ---
+	var w7 := VoxelWorld.new()
+	w7.bounds_size = Vector3i(8, 4, 8)
+	w7.cell_size = 0.5
+	root.add_child(w7)
+	var at8 := Vector3(16, 8, 16)
+	var slab8 := make_slab.call(w7, at8, Vector3(2, 0.5, 2)) as VoxelFragment
+	var body8 := spawn.call(w7, slab8, at8, true) as RigidBody3D
+	slab8.dig_sphere(at8, 1.0, 0)
+	body8.queue_free()
+	for i in 60:
+		await process_frame
+	check(true, "fragment: freeing the body the frame after a dig is quiet")
+	w7.free()
+
+	var w7b := VoxelWorld.new()
+	w7b.bounds_size = Vector3i(8, 4, 8)
+	w7b.cell_size = 0.5
+	root.add_child(w7b)
+	var at9 := Vector3(16, 8, 16)
+	var slab9 := make_slab.call(w7b, at9, Vector3(2, 0.5, 2)) as VoxelFragment
+	var body9 := spawn.call(w7b, slab9, at9, true) as RigidBody3D
+	var resets := [0]
+	w7b.fragment_changed.connect(func(_f: VoxelFragment, _r: Dictionary) -> void:
+		resets[0] += 1
+		w7b.reset())
+	slab9.dig_sphere(at9, 1.0, 0)
+	for i in 60:
+		await process_frame
+	check(true, "fragment: reset() inside fragment_changed does not crash")
+	body9.free()
+	w7b.free()
+
+	# --- a carved slab lying on the ground stays put ---
+	var w8 := VoxelWorld.new()
+	w8.bounds_size = Vector3i(8, 4, 8)
+	w8.cell_size = 0.5
+	root.add_child(w8)
+	w8.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(10, 1, 10), 3) # ground, top y = 2
+	var view8 := VoxelViewer.new()
+	view8.position = Vector3(16, 6, 16)
+	root.add_child(view8)
+	check(await await_ready(w8, AABB(Vector3(10, 0, 10), Vector3(12, 6, 12))), "fragment: the carved-slab ground is ready")
+	var at10 := Vector3(16, 2.5, 16)
+	var slab10 := make_slab.call(w8, at10, Vector3(2, 0.5, 2)) as VoxelFragment
+	var box10 := slab10.get_mesh().get_aabb()
+	var rest10 := Vector3(16, 2.0 - box10.position.y + 0.02, 20) # clear ground, bottom on the surface
+	var body10 := spawn.call(w8, slab10, rest10, false) as RigidBody3D
+	slab10.dig_sphere(rest10 + Vector3(1, 0, 0), 0.5, 0) # off-centre, so the slab keeps its support
+	await await_chem(5.0, func() -> bool: return slab10.get_collision_boxes().size() > 0)
+	slab10.update_body(body10) # the carved boxes replace the hull
+	await settle(240) # settle onto the boxes first
+	var p0 := body10.global_position
+	await settle(120)
+	check(body10.global_position.distance_to(p0) < 0.05, "fragment: a carved slab at rest stays put (%.3f m)" % body10.global_position.distance_to(p0))
+	body10.free()
+	view8.free()
+	w8.free()
+
+	# --- update_body keeps velocity and is idempotent ---
+	var w9 := VoxelWorld.new()
+	w9.bounds_size = Vector3i(8, 4, 8)
+	w9.cell_size = 0.5
+	root.add_child(w9)
+	var at11 := Vector3(16, 8, 16)
+	var slab11 := make_slab.call(w9, at11, Vector3(2, 0.5, 2)) as VoxelFragment
+	var body11 := RigidBody3D.new()
+	root.add_child(body11)
+	body11.linear_velocity = Vector3(1, 2, 3)
+	slab11.update_body(body11)
+	var n1 := PhysicsServer3D.body_get_shape_count(body11.get_rid())
+	slab11.update_body(body11)
+	var n2 := PhysicsServer3D.body_get_shape_count(body11.get_rid())
+	check(body11.linear_velocity.distance_to(Vector3(1, 2, 3)) < 0.01, "fragment: update_body keeps linear_velocity")
+	check(n1 == n2 and n1 >= 1, "fragment: update_body twice leaves the shape count (%d, %d)" % [n1, n2])
+	body11.free()
+	w9.free()
+
+	# --- fragments_touch and get_fragments_in ---
+	var w10 := VoxelWorld.new()
+	w10.bounds_size = Vector3i(8, 4, 8)
+	w10.cell_size = 0.5
+	root.add_child(w10)
+	var atA := Vector3(14, 8, 16)
+	var atB := Vector3(16, 8, 16)
+	var fa := make_slab.call(w10, atA, Vector3(1, 0.5, 1)) as VoxelFragment
+	var fb := make_slab.call(w10, atB, Vector3(1, 0.5, 1)) as VoxelFragment
+	var ba := spawn.call(w10, fa, atA, true) as RigidBody3D
+	var bb := spawn.call(w10, fb, atB, true) as RigidBody3D
+	check(w10.fragments_touch(fa, fb), "fragment: two slabs placed flush touch")
+	var in10: Array = w10.get_fragments_in(AABB(Vector3(10, 6, 10), Vector3(10, 4, 10)))
+	check(in10.size() == 2, "fragment: get_fragments_in finds both slabs (%d)" % in10.size())
+	fa.dig_box(Transform3D(Basis(), atA + Vector3(1, 0, 0)), Vector3(0.6, 1.0, 1.5), 0, false) # the whole touching face
+	check(not w10.fragments_touch(fa, fb), "fragment: digging the touching part away breaks contact")
+	ba.free()
+	bb.free()
+	w10.free()
+
+	# --- merging after carving keeps the hole ---
+	var w11 := VoxelWorld.new()
+	w11.bounds_size = Vector3i(8, 4, 8)
+	w11.cell_size = 0.5
+	root.add_child(w11)
+	var at12 := Vector3(16, 8, 16)
+	var slab12 := make_slab.call(w11, at12, Vector3(2, 0.5, 2)) as VoxelFragment
+	var body12 := spawn.call(w11, slab12, slab12.get_center(), true) as RigidBody3D
+	slab12.dig_sphere(at12 + Vector3(0.5, 0, 0), 0.75, 0)
+	var merged := w11.merge_fragment(slab12, Transform3D(Basis(), at12))
+	check(merged.get("changed", false), "fragment: merging after carving changes the terrain")
+	check(w11.get_density(at12 + Vector3(0.5, 0, 0)) < 0.5, "fragment: the carved hole survives the merge (%.2f)" % w11.get_density(at12 + Vector3(0.5, 0, 0)))
+	body12.free()
+	w11.free()
+
+	# --- an untracked fragment refuses a dig ---
+	var w12 := VoxelWorld.new()
+	w12.bounds_size = Vector3i(8, 4, 8)
+	w12.cell_size = 0.5
+	root.add_child(w12)
+	var at13 := Vector3(16, 8, 16)
+	var slab13 := make_slab.call(w12, at13, Vector3(2, 0.5, 2)) as VoxelFragment
+	var r12: Dictionary = slab13.dig_sphere(at13, 1.0, 0)
+	check(not r12.get("changed", true), "fragment: an untracked fragment refuses a dig (changed %s)" % r12.get("changed", true))
+	w12.free()
+
+	# --- tear_box rejects a half extent over 8 m ---
+	var w13 := VoxelWorld.new()
+	w13.bounds_size = Vector3i(8, 4, 8)
+	w13.cell_size = 0.5
+	root.add_child(w13)
+	w13.build_box(Transform3D(Basis(), Vector3(16, 8, 16)), Vector3(10, 2, 10), 3)
+	var bad: VoxelFragment = w13.tear_box(Transform3D(Basis(), Vector3(16, 8, 16)), Vector3(8.5, 1, 1), 0)
+	check(bad == null, "fragment: tear_box rejects a half extent over 8 m")
+	w13.free()
+
+
 func _initialize() -> void:
 	var endless := VoxelWorld.new() # not in the tree: get_world_size() must report zero, and free() keeps it out of the leak check
 	check(endless.get_world_size() == Vector3.ZERO, "endless world reports zero size")
@@ -1768,6 +2089,7 @@ func _initialize() -> void:
 	c13.free()
 	cv13.free()
 
+	await fragment_checks()
 	await water_checks()
 	await demo_checks()
 

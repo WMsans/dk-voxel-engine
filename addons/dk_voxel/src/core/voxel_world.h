@@ -1,6 +1,7 @@
 // VoxelWorld: Godot node around dkv::Volume. Worker threads mesh 16^3-cell chunks nearest-first; the main
 // thread uploads results to the RenderingServer and (near the viewer) to static trimesh bodies.
 #pragma once
+#include "voxel_fragment.h"
 #include "voxel_materials.h"
 #include "voxel_resources.h"
 #include "voxel_world_state.h"
@@ -18,38 +19,10 @@
 
 using namespace godot;
 
-// Terrain torn out of a VoxelWorld: its voxels plus a mesh centred on the centre of mass. Put the mesh on any
-// body; VoxelWorld::merge_fragment turns it back into terrain wherever that body ended up.
-class VoxelFragment : public RefCounted {
-	GDCLASS(VoxelFragment, RefCounted)
-
-protected:
-	static void _bind_methods();
-
-public:
-	dkv::SdfGrid grid; // volume space, at the place it was torn from
-	dkv::Vec3 pivot; // centre of mass, volume space
-	Vector3 center; // centre of mass, global, when torn
-	float volume = 0; // m^3
-	Dictionary materials; // material id -> m^3, the shape of an edit's `removed`
-	Ref<ArrayMesh> mesh;
-	// Chemical state of the whole piece, updated from each snapshot; absolute, like a body's.
-	float temperature = 0.0f, wetness = 0.0f, charge = 0.0f, fire_strength = 0.0f, burn = 0.0f;
-	bool burning = false;
-
-	Ref<ArrayMesh> get_mesh() const { return mesh; }
-	Vector3 get_center() const { return center; }
-	float get_volume() const { return volume; }
-	Dictionary get_materials() const { return materials; }
-	float get_temperature() const { return temperature; }
-	float get_wetness() const { return wetness; }
-	float get_charge() const { return charge; }
-	bool is_burning() const { return burning; }
-	Color get_chem_color() const;
-};
-
 class VoxelWorld : public Node3D {
 	GDCLASS(VoxelWorld, Node3D)
+
+	friend class VoxelFragment; // pose() reads the world transform; dig() queues the remesh job
 
 	struct FragmentTrack {
 		ObjectID node;
@@ -57,6 +30,18 @@ class VoxelWorld : public Node3D {
 		int body = 0;
 	};
 	std::vector<FragmentTrack> tracks;
+	// A fragment remesh in flight: the parent and its new pieces, and the dig result to announce when it lands.
+	struct FragJob {
+		uint64_t gen = 0;
+		uint64_t id = 0;
+		uint64_t version = 0;
+		Ref<VoxelFragment> parent;
+		std::vector<Ref<VoxelFragment>> pieces;
+		Dictionary result;
+	};
+	std::vector<FragJob> frag_jobs;
+	std::vector<dkv::WorldState::Result> frag_results; // finished fragment meshes, nearest first, 2 ms a frame
+	uint64_t next_fragment_id = 1;
 
 	std::unique_ptr<dkv::WorldState> st;
 
@@ -75,6 +60,12 @@ class VoxelWorld : public Node3D {
 
 
 	void apply(dkv::WorldState::Result &r);
+	// A finished fragment mesh: the parent takes it only when its version is current; pieces are emitted once.
+	void apply_fragment(dkv::WorldState::Result &r);
+	// Uploads finished fragment meshes nearest viewer first, at most `budget_usec` (at least one).
+	void apply_fragment_results(uint64_t start_usec, uint64_t budget_usec);
+	// Queues one urgent remesh job for a parent and its new pieces, and keeps the result to announce.
+	void queue_fragment_job(const Ref<VoxelFragment> &parent, const Dictionary &result, const std::vector<Ref<VoxelFragment>> &pieces);
 	// Re-packs the textures and re-applies hardness when the material set or any def in it changes.
 	void _materials_changed();
 
@@ -130,6 +121,13 @@ public:
 	// Cuts a rough ball out of the terrain and returns it as a fragment; null when it held (almost) nothing
 	// breakable. Voxels harder than `power` stay in the world.
 	Ref<VoxelFragment> tear_sphere(Vector3 center, float radius, int power);
+	// Cuts a box out of the terrain and returns it as a fragment; half extents up to 8 m. Null when it held
+	// (almost) nothing breakable, or a half extent is out of range.
+	Ref<VoxelFragment> tear_box(const Transform3D &xf, Vector3 half, int power);
+	// The tracked fragments whose mesh bounds intersect `aabb` (global).
+	TypedArray<VoxelFragment> get_fragments_in(const AABB &aabb);
+	// True when the two tracked fragments' surfaces touch (the contact probe).
+	bool fragments_touch(const Ref<VoxelFragment> &a, const Ref<VoxelFragment> &b);
 	// Builds the fragment back into the terrain, its centre of mass at xf.origin, turned by xf.basis.
 	Dictionary merge_fragment(const Ref<VoxelFragment> &fragment, const Transform3D &xf);
 	// Ties a fragment's chemistry to a body's node from now on: the body follows the node every frame and its
