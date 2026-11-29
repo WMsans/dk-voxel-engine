@@ -2224,6 +2224,177 @@ int main() {
 		}
 	}
 
+	printf("chemistry phases\n");
+	{
+		// 1 = wood (burns away). The column is 0.5 m cells, 20 of them, as in the fire group.
+		auto props = [](chem::Sim &s) {
+			s.props[1].ignition_temperature = 250;
+			s.props[1].burn_duration = 3;
+			s.props[1].burn_temperature = 700;
+			s.props[1].fire_spread = 1;
+			s.props[1].thermal_conductivity = 0.5f;
+			s.props[1].burnt_material = chem::REMOVE;
+		};
+		auto element = [](Vec3 c, float life, uint64_t mask) {
+			chem::Element e{};
+			e.shape = SPHERE;
+			e.center = c;
+			e.half = {0.6f, 0.6f, 0.6f};
+			for (int i = 0; i < 9; i++) e.basis[i] = i % 4 == 0 ? 1.0f : 0.0f;
+			for (int f = 0; f < chem::FIELD_COUNT; f++) e.target[f] = 0;
+			e.mask = mask;
+			e.rate = 4;
+			e.life = life;
+			return e;
+		};
+		auto fire = [&](Vec3 c, float life) {
+			chem::Element e = element(c, life, 1ull << chem::F_temperature | 1ull << chem::F_fire_strength);
+			e.target[chem::F_temperature] = 600;
+			e.target[chem::F_fire_strength] = 1;
+			return e;
+		};
+		using State = std::map<std::tuple<int, int, int>, std::array<float, chem::FIELD_COUNT>>;
+		auto state = [](const chem::Sim &s) {
+			State m;
+			s.each_stored([&](int x, int y, int z, const float *v) {
+				std::array<float, chem::FIELD_COUNT> a;
+				for (int f = 0; f < chem::FIELD_COUNT; f++) a[f] = v[f];
+				m[{x, y, z}] = a;
+			});
+			return m;
+		};
+		auto same_changes = [](const std::vector<chem::CellChange> &a, const std::vector<chem::CellChange> &b) {
+			if (a.size() != b.size()) return false;
+			for (size_t i = 0; i < a.size(); i++)
+				if (a[i].x != b[i].x || a[i].y != b[i].y || a[i].z != b[i].z || a[i].from != b[i].from || a[i].to != b[i].to)
+					return false;
+			return true;
+		};
+		std::vector<chem::CellChange> out;
+
+		{ // begin + rules + end is tick, field for field, over the wood-column fire
+			Volume a(2, 4, 2, 0.5f), b(2, 4, 2, 0.5f);
+			a.edit(BOX, BUILD, {8, 8, 7.25f}, {0.4f, 0.4f, 5.0f}, ID, 1, 0, 1, false);
+			b.edit(BOX, BUILD, {8, 8, 7.25f}, {0.4f, 0.4f, 5.0f}, ID, 1, 0, 1, false);
+			chem::Sim ticked(0.5f), phased(0.5f);
+			props(ticked);
+			props(phased);
+			std::vector<chem::Zone> z{{{8, 8, 8}, 40}};
+			ticked.add_element(fire({8.0f, 8.0f, 2.75f}, 1.0f));
+			phased.add_element(fire({8.0f, 8.0f, 2.75f}, 1.0f));
+			std::vector<chem::CellChange> o1, o2;
+			bool same = true;
+			for (int i = 0; i < 50 && same; i++) {
+				ticked.tick(a, z, 0.1f, o1);
+				phased.begin(b, z, {}, 0.1f);
+				phased.rules(0.1f);
+				phased.end(o2);
+				same = state(ticked) == state(phased) && same_changes(o1, o2);
+				if (!same) printf("  phases diverged at tick %d\n", i);
+				a.apply_cells(o1);
+				b.apply_cells(o2);
+				o1.clear();
+				o2.clear();
+			}
+			printf("  phases: %s over 50 ticks\n", same ? "identical" : "DIVERGED");
+			CHECK(same, "begin/rules/end diverged from tick");
+		}
+
+		{ // a seed with burn = 2 burns its cell out within 2.2 s
+			Volume v(2, 2, 2, 0.5f);
+			v.edit(BOX, BUILD, {8, 8, 8}, {2, 2, 2}, ID, 1, 0, 1, false);
+			chem::Sim s(0.5f);
+			props(s);
+			std::vector<chem::Zone> z{{{8, 8, 8}, 40}};
+			chem::SeedCell seed{16, 16, 16, {}};
+			seed.v[chem::F_burn] = 2;
+			s.seed({seed});
+			int out_at = -1;
+			for (int i = 0; i < 22 && out_at < 0; i++) {
+				s.tick(v, z, 0.1f, out);
+				for (const chem::CellChange &c : out)
+					if (c.x == 16 && c.y == 16 && c.z == 16 && c.to == chem::REMOVE) out_at = i;
+				v.apply_cells(out);
+				out.clear();
+			}
+			printf("  seed burn: out at tick %d\n", out_at);
+			CHECK(out_at >= 0 && out_at < 22, "a burn = 2 seed did not burn out within 2.2 s: tick %d", out_at);
+			CHECK(v.get(16, 16, 16).d < 128, "the seeded cell is still there");
+		}
+
+		{ // a seed on air is ignored
+			Volume v(2, 2, 2, 0.5f);
+			chem::Sim s(0.5f);
+			props(s);
+			std::vector<chem::Zone> z{{{8, 8, 8}, 40}};
+			chem::SeedCell seed{16, 16, 16, {}};
+			seed.v[chem::F_temperature] = 500;
+			seed.v[chem::F_burn] = 2;
+			s.seed({seed});
+			s.tick(v, z, 0.1f, out);
+			out.clear();
+			printf("  air seed: %zu active\n", s.active_count());
+			CHECK(s.field(16, 16, 16, chem::F_temperature) == 0 && s.active_count() == 0, "a seed on air took hold");
+		}
+
+		{ // an extra element heats cells and needs no id
+			Volume v(2, 2, 2, 0.5f);
+			v.edit(BOX, BUILD, {8, 8, 8}, {2, 2, 2}, ID, 1, 0, 1, false);
+			chem::Sim s(0.5f);
+			std::vector<chem::Zone> z{{{8, 8, 8}, 40}};
+			s.begin(v, z, {fire({8, 8, 8}, 1.0f)}, 0.1f);
+			s.rules(0.1f);
+			s.end(out);
+			out.clear();
+			printf("  extra element: centre %.1f C, %zu stored\n", s.field(16, 16, 16, chem::F_temperature), s.all_elements().size());
+			CHECK(s.field(16, 16, 16, chem::F_temperature) > 0, "the extra element did not heat its cell");
+			CHECK(s.all_elements().empty(), "the extra element was stored: %zu", s.all_elements().size());
+		}
+
+		{ // outside_water: an invisible water line at 4 m; the fire stops there
+			Volume v(2, 4, 2, 0.5f);
+			v.edit(BOX, BUILD, {8, 8, 8}, {0.4f, 5.0f, 0.4f}, ID, 1, 0, 1, false); // wood, y 3..13 m
+			chem::Sim s(0.5f);
+			props(s);
+			std::vector<chem::Zone> z{{{8, 8, 8}, 40}};
+			s.outside_water = [](Vec3 p) { return p.y < 4; };
+			// A resting cell below the line is not activated by the water hook alone.
+			chem::SeedCell warm{16, 24, 16, {}};
+			warm.v[chem::F_temperature] = 100;
+			s.seed({warm});
+			s.tick(v, z, 0.1f, out);
+			out.clear();
+			int below_active = 0;
+			s.each_stored([&](int, int y, int, const float *) {
+				if ((y + 0.5f) * 0.5f < 4) below_active++;
+			});
+			CHECK(below_active == 0, "the water hook activated %d resting cells below 4 m", below_active);
+			// Light the column above the line: it burns, the cells below it do not.
+			std::vector<std::array<int, 3>> column;
+			for (int k = 0; k < 32; k++)
+				for (int xc = 15; xc <= 16; xc++)
+					for (int zc = 15; zc <= 16; zc++)
+						if (v.get(xc, k, zc).d >= 128) column.push_back({xc, k, zc});
+			s.add_element(fire({8.0f, 5.25f, 8.0f}, 1.0f));
+			int burnt_above = 0, burnt_below = 0;
+			for (int i = 0; i < 600; i++) {
+				s.tick(v, z, 0.1f, out);
+				v.apply_cells(out);
+				out.clear();
+				for (const auto &c : column) {
+					const bool below = (c[1] + 0.5f) * 0.5f < 4;
+					const bool gone = v.get(c[0], c[1], c[2]).d < 128;
+					const bool alight = s.field(c[0], c[1], c[2], chem::F_burn) > 0;
+					if (below) burnt_below += gone || alight;
+					else burnt_above += gone || alight;
+				}
+			}
+			printf("  outside water: %d cell-ticks burnt above, %d below\n", burnt_above, burnt_below);
+			CHECK(burnt_above > 0, "the fire above the line never burnt");
+			CHECK(burnt_below == 0, "%d cell-ticks below the water line burnt", burnt_below);
+		}
+	}
+
 	printf(failures ? "FAILED (%d)\n" : "ALL CORE TESTS PASSED\n", failures);
 	return failures ? 1 : 0;
 }

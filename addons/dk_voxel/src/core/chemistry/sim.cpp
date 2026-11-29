@@ -120,6 +120,7 @@ Sim::Cell *Sim::cell_at(int x, int y, int z) {
 }
 
 bool Sim::touches_water(int x, int y, int z) const {
+	if (outside_water && outside_water(Vec3((x + 0.5f) * cell, (y + 0.5f) * cell, (z + 0.5f) * cell))) return true;
 	if (water_id < 0) return false;
 	return water_at(x, y, z) || water_at(x + 1, y, z) || water_at(x - 1, y, z) || water_at(x, y + 1, z) || water_at(x, y - 1, z) ||
 			water_at(x, y, z + 1) || water_at(x, y, z - 1);
@@ -163,18 +164,21 @@ size_t Sim::active_count() const {
 	return n;
 }
 
-void Sim::copy_voxels(const Volume &vol) {
+void Sim::copy_voxels(const Volume &vol, const std::vector<Element> &extra) {
 	++now;
 	std::vector<ChunkKey> roots;
 	roots.reserve(storage.size());
 	for (const auto &kv : storage) roots.push_back(kv.first);
-	for (const auto &kv : elements) { // an element writes cells that had no storage, so its chunks are roots too
+	auto root_element = [&](const Element &e) { // an element writes cells that had no storage, so its chunks are roots too
 		int lo[3], hi[3];
-		element_bounds(kv.second, lo, hi);
+		element_bounds(e, lo, hi);
 		for (int z = floordiv(lo[2] - 1, CHUNK); z <= floordiv(hi[2] + 1, CHUNK); z++)
 			for (int y = floordiv(lo[1] - 1, CHUNK); y <= floordiv(hi[1] + 1, CHUNK); y++)
 				for (int x = floordiv(lo[0] - 1, CHUNK); x <= floordiv(hi[0] + 1, CHUNK); x++) roots.push_back(ChunkKey(x, y, z));
-	}
+	};
+	for (const auto &kv : elements) root_element(kv.second);
+	for (const Element &e : extra) root_element(e);
+	for (const SeedCell &s : seeds) roots.push_back(ChunkKey(floordiv(s.x, CHUNK), floordiv(s.y, CHUNK), floordiv(s.z, CHUNK)));
 	for (const auto &kv : bodies) { // a body exchanges with cells that had no storage, so its chunks are roots too
 		const Body &b = kv.second;
 		const int lo0 = (int)std::floor((b.center.x - b.radius) / cell), hi0 = (int)std::ceil((b.center.x + b.radius) / cell);
@@ -222,6 +226,18 @@ void Sim::drop_air() {
 	}
 }
 
+void Sim::apply_seeds() {
+	for (const SeedCell &s : seeds) {
+		if (skipped.count(key(s.x, s.y, s.z))) continue; // over the cap
+		if (!holds_state(voxel_at(s.x, s.y, s.z))) continue; // a seed on air is ignored
+		activate(s.x, s.y, s.z);
+		Cell *c = cell_at(s.x, s.y, s.z);
+		if (!c || !c->v) continue;
+		for (int f = 0; f < FIELD_COUNT; f++) c->v[f] += s.v[f];
+	}
+	seeds.clear();
+}
+
 void Sim::cap_cells() {
 	skipped.clear();
 	if (!zones || zones->empty() || !world.cell_cap) return;
@@ -249,7 +265,8 @@ void Sim::cap_cells() {
 	for (size_t i = world.cell_cap; i < rank.size(); i++) skipped.insert(rank[i].second);
 }
 
-void Sim::step_elements(float dt) {
+void Sim::step_elements(float dt, const std::vector<Element> &extra) {
+	for (const Element &e : extra) write_element(e, dt); // this tick only: no id, no life
 	for (auto it = elements.begin(); it != elements.end();) {
 		write_element(it->second, dt);
 		it->second.life -= dt;
@@ -399,18 +416,36 @@ void Sim::settle() {
 	}
 }
 
-void Sim::tick(const Volume &vol, const std::vector<Zone> &z, float dt, std::vector<CellChange> &out) {
+void Sim::begin(const Volume &vol, const std::vector<Zone> &z, const std::vector<Element> &extra, float dt) {
 	zones = &z;
-	copy_voxels(vol);
+	copy_voxels(vol, extra);
 	drop_air();
 	cap_cells();
-	step_elements(dt);
-	step_bodies(dt);
+	apply_seeds();
+	step_elements(dt, extra);
+	step_bodies(dt); // before the rules, as the body step requires
+}
+
+void Sim::rules(float dt) {
 	for (int i = 0; i < RULE_COUNT; i++) RULES[i].fn(*this, dt);
+}
+
+void Sim::end(std::vector<CellChange> &out) {
 	settle();
 	zones = nullptr;
 	out.insert(out.end(), pending.begin(), pending.end());
 	pending.clear();
+}
+
+void Sim::tick(const Volume &vol, const std::vector<Zone> &z, float dt, std::vector<CellChange> &out) {
+	static const std::vector<Element> none;
+	begin(vol, z, none, dt);
+	rules(dt);
+	end(out);
+}
+
+void Sim::seed(std::vector<SeedCell> cells) {
+	seeds.insert(seeds.end(), cells.begin(), cells.end());
 }
 
 } // namespace dkv::chem
