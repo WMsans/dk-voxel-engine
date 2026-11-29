@@ -26,6 +26,18 @@ static const float BURN_HEAT_RATE = 2.0f; // per second, pull toward burn_temper
 DKV_CHEM_FIELD(burn, 0, 0.001f, nullptr, nullptr);
 DKV_CHEM_FIELD(fire_strength, 0.5f, 0.001f, nullptr, nullptr);
 
+// Contact fire: a burning cell heats the touching cell toward its burn_temperature and offers its strength,
+// exactly the radiant terms the cell rule uses. The target's own fire rule ignites it on the next tick.
+static void fire_pair(const ContactCell &from, const ContactCell &to, ContactOut &out, float dt) {
+	if (!from.v || !(from.v[F_burn] > 0)) return;
+	const float strength = from.v[F_fire_strength];
+	const float f = std::min(1.0f, RADIANT_RATE * strength * dt);
+	out.pull(F_temperature, from.p.burn_temperature - to.rest[F_temperature], f);
+	if (!(to.v && to.v[F_burn] > 0)) out.raise(F_fire_strength, strength);
+}
+
+DKV_CHEM_CONTACT(fire, 1, fire_pair, nullptr);
+
 // Every offset within RADIANT_REACH cells, plus one extra cell straight up: fire climbs faster than it spreads.
 static const std::vector<std::array<int, 3>> RADIANT = [] {
 	std::vector<std::array<int, 3>> v;

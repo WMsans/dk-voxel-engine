@@ -27,11 +27,10 @@ static float resistivity(const MaterialProps &p, float wetness) {
 	return wetness > 0 ? std::min(r, WET_RESISTIVITY) : r;
 }
 
-DKV_CHEM_RULE(charge) {
+// One tick's sweeps: each reads the values the previous sweep left and applies its writes after the pass, so
+// a sweep advances the front exactly one cell. Shared by the rule and the contact pass's after().
+static void charge_sweep(Sim &sim) {
 	static const int N[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
-	// Each sweep reads the values the previous sweep left and applies its writes after the pass, so a sweep
-	// advances the front exactly one cell. A pointer into a chunk's array survives activation: chunks are
-	// heap-allocated once and never moved.
 	struct Write {
 		float *v;
 		float q;
@@ -63,6 +62,10 @@ DKV_CHEM_RULE(charge) {
 		});
 		for (const Write &w : writes) w.v[F_charge] = std::max(w.v[F_charge], w.q);
 	}
+}
+
+DKV_CHEM_RULE(charge) {
+	charge_sweep(sim);
 	// Joule heating and the fire offer are per tick, not per sweep. The offer is this cell's own write; fire
 	// reads it next tick, after heat has been added here.
 	sim.each_active([&](Sim::Cell &c) {
@@ -73,3 +76,19 @@ DKV_CHEM_RULE(charge) {
 		if (q > OFFER_CHARGE) c.v[F_fire_strength] = std::max(c.v[F_fire_strength], 1.0f);
 	});
 }
+
+// Contact charge: the same offer formula as a sweep, one hop across the contact. The target's after() sweep
+// then carries it through the target's own cells, so a chain of bars advances several bars per tick.
+static void charge_pair(const ContactCell &from, const ContactCell &to, ContactOut &out, float) {
+	const float own = from.v ? from.v[F_charge] : 0.0f;
+	if (own <= MIN_CHARGE) return;
+	const float r = resistivity(to.p, to.v ? to.v[F_wetness] : 0.0f);
+	if (!(r < CONDUCTS_BELOW)) return;
+	const float offer = own * std::exp(-ATTENUATION * r);
+	if (offer < MIN_CHARGE) return;
+	out.raise(F_charge, offer);
+}
+
+static void charge_after(Sim &sim, float) { charge_sweep(sim); }
+
+DKV_CHEM_CONTACT(charge, 4, charge_pair, charge_after);

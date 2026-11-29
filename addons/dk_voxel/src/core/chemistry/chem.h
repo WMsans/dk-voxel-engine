@@ -83,7 +83,40 @@ struct CellChange {
 	int16_t to; // REMOVE or a material id
 };
 
+// One cell as a contact rule sees it: its material, its deviations (null = at rest) and its rest values, so
+// a rule can work in absolute values without asking the Sim. `p` refers to the owning Sim's props table.
+struct ContactCell {
+	const MaterialProps &p;
+	const float *v;
+	float rest[FIELD_COUNT];
+};
+
+// The writes a contact rule makes into the target cell. Pulls accumulate as fractions of the gap; a total
+// above 1 is scaled back, so several sources share the approach instead of stacking past the target.
+struct ContactOut {
+	float wsum[FIELD_COUNT] = {};  // sum of fraction * target deviation
+	float frac[FIELD_COUNT] = {};  // sum of fractions
+	float raised[FIELD_COUNT] = {}; // max raise
+	void pull(FieldId f, float target_deviation, float fraction) {
+		if (!(fraction > 0)) return;
+		wsum[f] += target_deviation * fraction;
+		frac[f] += fraction;
+	}
+	void raise(FieldId f, float deviation) { if (deviation > raised[f]) raised[f] = deviation; }
+	void clear() {
+		for (int f = 0; f < FIELD_COUNT; f++) wsum[f] = frac[f] = raised[f] = 0;
+	}
+};
+
+struct ContactDef {
+	const char *name;
+	int passes;
+	void (*pair)(const ContactCell &from, const ContactCell &to, ContactOut &out, float dt);
+	void (*after)(Sim &, float dt); // run after each pass on sims that received something; may be null
+};
+
 } // namespace dkv::chem
 
 #define DKV_CHEM_FIELD(id, ...) extern const ::dkv::chem::FieldDef chem_field_##id; const ::dkv::chem::FieldDef chem_field_##id{#id, __VA_ARGS__}
 #define DKV_CHEM_RULE(id) void chem_rule_##id(::dkv::chem::Sim &sim, float dt)
+#define DKV_CHEM_CONTACT(id, ...) extern const ::dkv::chem::ContactDef chem_contact_##id; const ::dkv::chem::ContactDef chem_contact_##id{#id, __VA_ARGS__}
