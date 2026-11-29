@@ -30,6 +30,7 @@ void ChemState::copy_props(const WorldProps &wp) {
 	sim->set_rules(wp.props, w, wp.water_id);
 	if (wp.flood) sim->set_flood(wp.flood_up, wp.flood_height);
 	else sim->clear_flood();
+	sim->set_up(wp.up);
 }
 
 void ChemState::start(const Volume &v, uint64_t g) {
@@ -115,6 +116,12 @@ void ChemState::set_flood(const Vec3 &up, float height) {
 	props.flood = flood;
 	props.flood_up = up;
 	props.flood_height = height;
+	mark_props();
+}
+
+void ChemState::set_up(const Vec3 &up) {
+	if (props.up.x == up.x && props.up.y == up.y && props.up.z == up.z) return;
+	props.up = up;
 	mark_props();
 }
 

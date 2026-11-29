@@ -25,6 +25,9 @@ namespace dkv::chem {
 
 constexpr int CHUNK_CELLS = CHUNK * CHUNK * CHUNK;
 
+// Integer lattice offset (squared length 3..6) closest in direction to `up`, or (0, 2, 0) if zero-length.
+void nearest_up_cell(Vec3 up, int out[3]);
+
 // A deviation handed to the next begin(): the caller's fragment or strike writes state into cells that may
 // have no storage yet. A seed on air is ignored.
 struct SeedCell {
@@ -59,6 +62,7 @@ public:
 
 	MaterialProps props[256];
 	World world;
+	int up_cell[3] = {0, 2, 0}; // extra fire climb offset in this Sim's cell frame
 	int water_id = -1; // the material set's liquid (Volume::water_id); -1 = none
 	bool holds_state(Voxel v) const { return v.d >= 128 || (water_id >= 0 && has_liquid_bit(v)); }
 	// A fragment's transitions are applied by the main thread a batch later: until the voxel actually goes,

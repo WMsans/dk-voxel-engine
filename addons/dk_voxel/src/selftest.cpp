@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <map>
 #include <set>
@@ -1438,6 +1439,83 @@ int main() {
 			for (int k = 0; k < 32; k++) left += v.get(16, 16, k).d >= 128;
 			CHECK(solid == 20, "column is %d cells", solid);
 			CHECK(left == 0, "%d of %d column cells left", left, solid);
+		}
+
+		{ // nearest_up_cell and upright vertical column baseline
+			int u[3];
+			chem::nearest_up_cell({0, 1, 0}, u);
+			CHECK(u[0] == 0 && u[1] == 2 && u[2] == 0, "up (0,1,0) -> (%d,%d,%d)", u[0], u[1], u[2]);
+			chem::nearest_up_cell({0, -1, 0}, u);
+			CHECK(u[0] == 0 && u[1] == -2 && u[2] == 0, "up (0,-1,0) -> (%d,%d,%d)", u[0], u[1], u[2]);
+			chem::nearest_up_cell({0, 0, 0}, u);
+			CHECK(u[0] == 0 && u[1] == 2 && u[2] == 0, "zero up -> (%d,%d,%d)", u[0], u[1], u[2]);
+			chem::nearest_up_cell({1, 1, 0}, u);
+			const int d2_110 = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+			const float dot_110 = Vec3((float)u[0], (float)u[1], (float)u[2]).norm().dot(Vec3(1, 1, 0).norm());
+			CHECK(d2_110 >= 3 && d2_110 <= 6 && dot_110 >= 0.94f, "up (1,1,0) -> (%d,%d,%d) d2=%d dot=%.4f",
+					u[0], u[1], u[2], d2_110, dot_110);
+
+			uint64_t rng = 0x9e3779b97f4a7c15ull;
+			auto next_f = [&]() {
+				rng ^= rng >> 12;
+				rng ^= rng << 25;
+				rng ^= rng >> 27;
+				return ((float)((rng * 0x2545F4914F6CDD1Dull) >> 40) / 16777216.0f) * 2.0f - 1.0f;
+			};
+			float min_dot = 2.0f;
+			for (int i = 0; i < 200; i++) {
+				Vec3 up;
+				do {
+					up = {next_f(), next_f(), next_f()};
+				} while (up.len() < 0.05f);
+				chem::nearest_up_cell(up, u);
+				const int d2 = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+				const bool in_radiant = std::abs(u[0]) <= 1 && std::abs(u[1]) <= 1 && std::abs(u[2]) <= 1 && d2 <= 2;
+				const float dot = Vec3((float)u[0], (float)u[1], (float)u[2]).norm().dot(up.norm());
+				min_dot = std::min(min_dot, dot);
+				CHECK(d2 >= 3 && d2 <= 6 && !in_radiant && dot >= 0.85f,
+						"random up %d (%.3f,%.3f,%.3f) -> (%d,%d,%d) d2=%d dot=%.4f",
+						i, up.x, up.y, up.z, u[0], u[1], u[2], d2, dot);
+			}
+			printf("  nearest_up_cell: 200 random ups min dot %.4f\n", min_dot);
+
+			// Upright 1x1x20 column: cell-by-cell burn equals the pre-task run every tick.
+			Volume v(2, 4, 2, 0.5f);
+			v.edit(BOX, BUILD, {8.0f, 7.25f, 8.0f}, {0.4f, 5.0f, 0.4f}, ID, 1, 0, 1, false);
+			std::vector<int> ys;
+			for (int y = 0; y < 64; y++)
+				if (v.get(16, y, 16).d >= 128) ys.push_back(y);
+			CHECK(ys.size() == 20, "upright column has %zu cells", ys.size());
+			chem::Sim s(0.5f);
+			props(s);
+			CHECK(s.up_cell[0] == 0 && s.up_cell[1] == 2 && s.up_cell[2] == 0, "default Sim::up_cell");
+			std::vector<chem::Zone> z{{{8, 8, 8}, 40}};
+			s.add_element(fire({8.0f, 2.75f, 8.0f}, 1.0f));
+			uint64_t h = 14695981039346656037ull;
+			auto mix_u32 = [&](uint32_t x) {
+				for (int b = 0; b < 4; b++) {
+					h ^= (x >> (b * 8)) & 0xff;
+					h *= 1099511628211ull;
+				}
+			};
+			for (int i = 0; i < 100; i++) {
+				s.tick(v, z, 0.1f, out);
+				v.apply_cells(out);
+				out.clear();
+				for (int y : ys) {
+					const float b = s.field(16, y, 16, chem::F_burn);
+					const uint32_t sol = v.get(16, y, 16).d >= 128 ? 1u : 0u;
+					uint32_t bits = 0;
+					std::memcpy(&bits, &b, 4);
+					mix_u32(bits);
+					mix_u32(sol);
+				}
+			}
+			int left = 0;
+			for (int y : ys) left += v.get(16, y, 16).d >= 128;
+			CHECK(left == 0, "upright column left %d cells", left);
+			CHECK(h == 0xfdb540709e188ba5ull, "upright Sim column hash %016llx != pre-task fdb540709e188ba5",
+					(unsigned long long)h);
 		}
 
 		{ // a grass plane: the fire spreads past 6 m and stops before 15 m, and everything settles.
@@ -3423,6 +3501,135 @@ int main() {
 				out.clear();
 				fout.clear();
 				CHECK(!set.fragment(2)->outside_water, "drained chunk piece kept outside_water hook");
+			}
+		}
+
+		{ // fire climbs world up on tilted, inverted, and upright fragment columns
+			const float cell = 0.5f;
+			chem::Sim tmp(cell);
+			props(tmp, -1);
+			chem::MaterialProps tab[256];
+			copy_table(tmp, tab);
+			auto make_col = [&]() {
+				SdfGrid g;
+				g.cell = cell;
+				g.n[0] = 5; g.n[1] = 24; g.n[2] = 5;
+				g.origin[0] = -1.0f; g.origin[1] = -5.75f; g.origin[2] = -1.0f;
+				const size_t total = (size_t)g.n[0] * g.n[1] * g.n[2];
+				g.sd.assign(total, 127);
+				g.mat.assign(total, 1);
+				for (int y = 2; y < 22; y++) g.sd[2 + g.n[0] * (y + g.n[1] * 2)] = -127;
+				const Volume rules(1, 1, 1, cell);
+				return FragmentCore::make(g, {0, 0, 0}, rules);
+			};
+			auto turn_x = [PI](float deg) {
+				Pose p;
+				const float t = deg * PI / 180.0f, c = std::cos(t), s = std::sin(t);
+				p.b[0] = 1; p.b[1] = 0;  p.b[2] = 0;
+				p.b[3] = 0; p.b[4] = c;  p.b[5] = -s;
+				p.b[6] = 0; p.b[7] = s;  p.b[8] = c;
+				return p;
+			};
+			auto seed_cell = [](int x, int y, int z) {
+				chem::SeedCell s{};
+				s.x = x; s.y = y; s.z = z;
+				s.v[chem::F_burn] = 3.0f;
+				s.v[chem::F_fire_strength] = 1.0f;
+				s.v[chem::F_temperature] = 600.0f;
+				return s;
+			};
+			Volume terr(1, 1, 1, cell);
+			std::vector<chem::Zone> z{{{8, 8, 8}, 40}};
+
+			// Upright piece: cell-by-cell burn matches the pre-task run every tick.
+			{
+				auto core = make_col();
+				CHECK(core->solid_cells() == 20, "col solid cells %d", core->solid_cells());
+				chem::SimSet set(cell);
+				set.set_rules(tab, tmp.world, -1);
+				Pose p;
+				p.t = {8, 8, 8};
+				set.put(1, core, p, {seed_cell(3, 3, 3)});
+				uint64_t h = 14695981039346656037ull;
+				auto mix_u32 = [&](uint32_t x) {
+					for (int b = 0; b < 4; b++) {
+						h ^= (x >> (b * 8)) & 0xff;
+						h *= 1099511628211ull;
+					}
+				};
+				for (int i = 0; i < 100; i++) {
+					set.tick(terr, z, 0.1f, out, fout);
+					out.clear();
+					if (fout.count(1)) core->vol.apply_cells(fout[1]);
+					fout.clear();
+					for (int k = 0; k < 20; k++) {
+						const float b = set.fragment(1)->field(3, 3 + k, 3, chem::F_burn);
+						const uint32_t sol = core->vol.get(3, 3 + k, 3).d >= 128 ? 1u : 0u;
+						uint32_t bits = 0;
+						std::memcpy(&bits, &b, 4);
+						mix_u32(bits);
+						mix_u32(sol);
+					}
+				}
+				CHECK(core->solid_cells() == 0, "upright frag column left %d cells", core->solid_cells());
+				CHECK(h == 0xd709c32fa9cf60c9ull, "upright frag column hash %016llx != pre-task d709c32fa9cf60c9",
+						(unsigned long long)h);
+			}
+
+			// A 1x1x20 column lit at one end burns to the far end at 0, 45, 90, 180 degrees.
+			for (float deg : {0.0f, 45.0f, 90.0f, 180.0f}) {
+				auto core = make_col();
+				chem::SimSet set(cell);
+				set.set_rules(tab, tmp.world, -1);
+				Pose p = turn_x(deg);
+				p.t = {8, 8, 8};
+				const int end_y = deg > 90.0f ? 22 : 3; // world-low end at 0/45/180, one end at 90
+				set.put(1, core, p, {seed_cell(3, end_y, 3)});
+				for (int i = 0; i < 600; i++) {
+					set.tick(terr, z, 0.1f, out, fout);
+					out.clear();
+					if (fout.count(1)) core->vol.apply_cells(fout[1]);
+					fout.clear();
+				}
+				const int left = core->solid_cells();
+				printf("  tilted column %.0f deg: %d cells left\n", deg, left);
+				CHECK(left == 0, "column at %.0f deg left %d cells", deg, left);
+			}
+
+			// Middle cell (y=13): 10 from y=3, 9 from y=22. With world up toward -Y (either piece turned 180 or
+			// set_up(0, -1, 0)), y=3 is world-top and lights before y=22 (world-bottom).
+			auto run_mid_lit = [&](const char *label, const Pose &p, Vec3 up) {
+				auto core = make_col();
+				chem::SimSet set(cell);
+				set.set_rules(tab, tmp.world, -1);
+				set.set_up(up);
+				set.put(1, core, p, {seed_cell(3, 13, 3)});
+				int top_lit = -1, bot_lit = -1;
+				for (int i = 0; i < 200; i++) {
+					set.tick(terr, z, 0.1f, out, fout);
+					out.clear();
+					if (fout.count(1)) core->vol.apply_cells(fout[1]);
+					fout.clear();
+					if (top_lit < 0 && set.fragment(1)->field(3, 3, 3, chem::F_burn) > 0) top_lit = i;
+					if (bot_lit < 0 && set.fragment(1)->field(3, 22, 3, chem::F_burn) > 0) bot_lit = i;
+				}
+				printf("  %s: world-top tick %d, world-bottom tick %d\n", label, top_lit, bot_lit);
+				CHECK(top_lit >= 0 && bot_lit >= 0 && top_lit < bot_lit,
+						"%s: world-top %d did not light before world-bottom %d", label, top_lit, bot_lit);
+			};
+			{
+				Pose p = turn_x(180.0f);
+				p.t = {8, 8, 8};
+				run_mid_lit("180-deg piece mid-lit", p, {0, 1, 0});
+			}
+			{
+				Pose p;
+				p.t = {8, 8, 8};
+				run_mid_lit("inverted-up piece mid-lit", p, {0, -1, 0});
+				chem::SimSet set(cell);
+				set.set_up({0, -1, 0});
+				CHECK(set.terrain().up_cell[0] == 0 && set.terrain().up_cell[1] == -2 && set.terrain().up_cell[2] == 0,
+						"terrain up_cell (%d,%d,%d)", set.terrain().up_cell[0], set.terrain().up_cell[1], set.terrain().up_cell[2]);
 			}
 		}
 	}

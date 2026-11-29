@@ -27,6 +27,7 @@ public:
 	void set_rules(const MaterialProps table[256], const World &w, int water_id); // terrain and all fragments
 	void set_flood(Vec3 up, float height);                                      // terrain-volume space
 	void clear_flood();
+	void set_up(Vec3 up);                                                       // terrain-volume space
 	void tick(const Volume &vol, const std::vector<Zone> &zones, float dt, std::vector<CellChange> &out,
 			std::unordered_map<int, std::vector<CellChange>> &fragment_out);
 	int stepped_fragments() const { return stepped_; } // in the last tick, for tests and stats
@@ -67,6 +68,7 @@ private:
 	bool flood_ = false;
 	Vec3 flood_up_;
 	float flood_height_ = 0;
+	Vec3 up_{0, 1, 0};
 	size_t cap_left_ = 0;
 	int stepped_ = 0;
 };

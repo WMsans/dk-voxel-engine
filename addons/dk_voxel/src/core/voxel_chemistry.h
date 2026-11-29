@@ -52,6 +52,7 @@ struct ChemState {
 		bool flood = false; // a global water plane over the terrain (VoxelWorld::flood_height)
 		Vec3 flood_up; // terrain-volume space, not necessarily unit
 		float flood_height = 0.0f;
+		Vec3 up{0, 1, 0}; // terrain-volume space, not necessarily unit
 	};
 
 	// One transition, tagged with the fragment it belongs to (0 = terrain).
@@ -91,6 +92,8 @@ struct ChemState {
 	void set_charge_speed(float v);
 	// The global water plane, in terrain-volume space (up not necessarily unit). NAN height = none.
 	void set_flood(const Vec3 &up, float height);
+	// World up in terrain-volume space (not necessarily unit).
+	void set_up(const Vec3 &up);
 	// The viewer the shader cube follows (volume space); `have` false = the first viewer.
 	void set_focus(const Vec3 &pos, bool have);
 

@@ -1269,6 +1269,8 @@ void VoxelWorld::chem_process(double delta) {
 	} else {
 		st->chem->set_focus({}, false);
 	}
+	const Vector3 world_up = gx().basis.inverse().xform(Vector3(0, 1, 0));
+	st->chem->set_up({world_up.x, world_up.y, world_up.z});
 	// VoxelWorld::flood_height is a global y; the SimSet's plane is in terrain-volume space.
 	if (std::isnan(st->flood_height)) {
 		st->chem->set_flood({}, NAN);

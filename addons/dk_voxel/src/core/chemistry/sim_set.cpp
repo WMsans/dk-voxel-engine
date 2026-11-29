@@ -319,7 +319,16 @@ void SimSet::set_flood(Vec3 up, float height) {
 
 void SimSet::clear_flood() { flood_ = false; }
 
+void SimSet::set_up(Vec3 up) {
+	up_ = up;
+	nearest_up_cell(up, terrain_.up_cell);
+}
+
 void SimSet::begin_fragment(Frag &f, float dt) {
+	const float *b = f.pose.b;
+	nearest_up_cell(Vec3(up_.x * b[0] + up_.y * b[3] + up_.z * b[6], up_.x * b[1] + up_.y * b[4] + up_.z * b[7],
+					up_.x * b[2] + up_.y * b[5] + up_.z * b[8]),
+			f.sim->up_cell);
 	f.sim->world.cell_cap = f.cap;
 	f.sim->begin(f.core->vol, f.zones, f.elements, dt);
 	f.seed.clear(); // the Sim has taken them

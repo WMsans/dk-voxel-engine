@@ -29,6 +29,45 @@ bool cell_in_volume(const Volume &vol, int x, int y, int z) {
 
 Sim::Sim(float cell) : cell(cell) {}
 
+void nearest_up_cell(Vec3 up, int out[3]) {
+	const float len = up.len();
+	if (!(len > 1e-12f)) {
+		out[0] = 0;
+		out[1] = 2;
+		out[2] = 0;
+		return;
+	}
+	const Vec3 u = up * (1.0f / len);
+	struct Cand {
+		int8_t x, y, z;
+		float inv_len;
+	};
+	static const std::vector<Cand> cands = [] {
+		std::vector<Cand> v;
+		v.reserve(62);
+		for (int x = -2; x <= 2; x++)
+			for (int y = -2; y <= 2; y++)
+				for (int z = -2; z <= 2; z++) {
+					const int d2 = x * x + y * y + z * z;
+					if (d2 >= 3 && d2 <= 6) v.push_back({(int8_t)x, (int8_t)y, (int8_t)z, 1.0f / std::sqrt((float)d2)});
+				}
+		return v;
+	}();
+	float best = -2.0f;
+	out[0] = 0;
+	out[1] = 2;
+	out[2] = 0;
+	for (const Cand &c : cands) {
+		const float d = (c.x * u.x + c.y * u.y + c.z * u.z) * c.inv_len;
+		if (d > best) {
+			best = d;
+			out[0] = c.x;
+			out[1] = c.y;
+			out[2] = c.z;
+		}
+	}
+}
+
 uint64_t Sim::key(int x, int y, int z) {
 	const uint64_t ox = (uint64_t)(uint32_t)(x + (1 << 20)) & 0x1fffff;
 	const uint64_t oy = (uint64_t)(uint32_t)(y + (1 << 20)) & 0x1fffff;

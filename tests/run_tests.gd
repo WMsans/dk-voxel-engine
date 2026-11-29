@@ -1189,6 +1189,46 @@ func fragment_chem_checks() -> void:
 	w16.free()
 	v16.free()
 
+	# On a world turned 180 degrees about x, a mid-lit piece burns toward global up first.
+	var w17 := VoxelWorld.new()
+	w17.bounds_size = Vector3i(4, 4, 4)
+	w17.cell_size = 0.5
+	w17.material_set = slow_fire_set()
+	w17.rotation_degrees = Vector3(180, 0, 0)
+	root.add_child(w17)
+	var col17 := Vector3(16, -16, -16)
+	w17.build_box(Transform3D(Basis(), col17), Vector3(0.75, 7.0, 0.75), 1)
+	var v17 := VoxelViewer.new()
+	v17.position = col17 + Vector3(0, 0, 6)
+	v17.chemistry_distance = 30.0
+	root.add_child(v17)
+	check(await await_ready(w17, AABB(Vector3(12, -24, -20), Vector3(8, 16, 8))), "fragchem: the inverted-world column is ready")
+	var f17: VoxelFragment = w17.tear_box(Transform3D(Basis(), col17), Vector3(1.0, 7.5, 1.0), 0)
+	check(f17 != null, "fragchem: the inverted-world column was torn")
+	if f17 != null:
+		var b17 := Node3D.new()
+		b17.position = f17.get_center()
+		b17.rotation_degrees = Vector3(180, 0, 0)
+		root.add_child(b17)
+		w17.track_fragment(f17, b17)
+		var top17 := col17 + Vector3(0, 5.75, 0)
+		var bot17 := col17 + Vector3(0, -5.75, 0)
+		check(f17.get_density(top17) > 0.5 and f17.get_density(bot17) > 0.5, "fragchem: both ends of the inverted column are solid")
+		w17.add_element_sphere(col17, 0.8, {"temperature": 600.0, "fire_strength": 1.0}, 1.0)
+		var top_first := [false]
+		var saw_any := await await_chem(10.0, func() -> bool:
+			var t: bool = f17.get_chemistry(top17).burning
+			var b: bool = f17.get_chemistry(bot17).burning
+			if t or b:
+				top_first[0] = t and not b
+				return true
+			return false)
+		check(saw_any and top_first[0], "fragchem: on a world turned 180 about x, a mid-lit piece burns toward global up first (top %s, bot %s)"
+				% [f17.get_chemistry(top17).burning, f17.get_chemistry(bot17).burning])
+		b17.queue_free()
+	w17.free()
+	v17.free()
+
 
 ## A fragment's per-vertex chemistry (CUSTOM0, RGBA8): the mesh's local positions and its bytes, read off one
 ## surface, so byte 4*i belongs to vertex i.
