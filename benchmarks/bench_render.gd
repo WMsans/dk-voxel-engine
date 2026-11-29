@@ -344,7 +344,8 @@ func fragments(main: Node, profile: String) -> void:
 			"target_added_frame_p99_ms": 2.0,
 			"met_frame": headless if headless else burn.p99 - bare.p99 <= 2.0, "ticks": burn.ticks,
 			"tick_p50_ms": burn.tick_p50_ms, "tick_p95_ms": burn.tick_p95_ms, "tick_max_ms": burn.tick_max_ms,
-			"tick_period_ms": burn.period_p50_ms, "target_tick_ms": 50.0, "met_tick": burn.tick_p95_ms <= 50.0})
+			"tick_period_ms": burn.period_p50_ms, "target_tick_ms": 50.0,
+			"met_tick": "unmeasured" if burn.ticks == 0 else burn.tick_p95_ms <= 50.0})
 
 	# 10 carves a second into pieces the burn never touched, each one until its new mesh and boxes are both ready.
 	var carves := await lib.carve_window(world, far.slice(0, 30), node_of)

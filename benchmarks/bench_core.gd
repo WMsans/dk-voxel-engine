@@ -265,7 +265,8 @@ func fragments() -> void:
 			"target_added_frame_ms": 0.2, "met_frame": rest.mean - bare.mean <= 0.2,
 			"frame_p99_ms": rest.p99, "bare_frame_p99_ms": bare.p99, "ticks": rest.ticks,
 			"tick_p50_ms": rest.tick_p50_ms, "tick_p95_ms": rest.tick_p95_ms, "tick_max_ms": rest.tick_max_ms,
-			"tick_period_ms": rest.period_p50_ms, "target_tick_ms": 1.0, "met_tick": rest.tick_p95_ms <= 1.0})
+			"tick_period_ms": rest.period_p50_ms, "target_tick_ms": 1.0,
+			"met_tick": "unmeasured" if rest.ticks == 0 else rest.tick_p95_ms <= 1.0})
 
 	# 30 pieces near the middle lit at once, then the body gliding 2 m/s around a 3 m circle (a body's motion,
 	# without the solver): the added frame time while they burn and every piece's transform changes.
@@ -299,7 +300,8 @@ func fragments() -> void:
 			"bare_frame_p99_ms": bare.p99, "added_frame_p99_ms": burn.p99 - bare.p99, "target_added_frame_p99_ms": 2.0,
 			"met_frame": burn.p99 - bare.p99 <= 2.0, "ticks": burn.ticks, "tick_p50_ms": burn.tick_p50_ms,
 			"tick_p95_ms": burn.tick_p95_ms, "tick_max_ms": burn.tick_max_ms, "tick_period_ms": burn.period_p50_ms,
-			"target_tick_ms": 50.0, "met_tick": burn.tick_p95_ms <= 50.0})
+			"target_tick_ms": 50.0,
+			"met_tick": "unmeasured" if burn.ticks == 0 else burn.tick_p95_ms <= 50.0})
 
 	# 10 carves a second into pieces the burn never touched, each one until its new mesh and boxes are both ready.
 	var carves := await lib.carve_window(w, far.slice(0, 30), node_of)
@@ -321,7 +323,8 @@ func fragments() -> void:
 	lib.record("fragments rain over all 300", {"fragments": rain.stats.fragments, "stepped": rain.stepped,
 			"ticks": rain.ticks, "tick_p50_ms": rain.tick_p50_ms, "tick_p95_ms": rain.tick_p95_ms,
 			"tick_max_ms": rain.tick_max_ms, "tick_period_ms": rain.period_p50_ms, "target_tick_ms": 100.0,
-			"met_tick": rain.tick_p95_ms <= 100.0, "chem_bytes": rain.stats.chem_bytes, "frame_p99_ms": rain.p99,
+			"met_tick": "unmeasured" if rain.ticks == 0 else rain.tick_p95_ms <= 100.0,
+			"chem_bytes": rain.stats.chem_bytes, "frame_p99_ms": rain.p99,
 			"chem_bytes_note": "the snapshot cube"})
 	body.free()
 	viewer.free()

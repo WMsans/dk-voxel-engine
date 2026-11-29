@@ -89,6 +89,11 @@ func tick_window(w: VoxelWorld, want: int, timeout: float, per_frame := Callable
 			last_tick = s.chem_tick_ms
 			last_at = t
 		stepped = maxi(stepped, s.fragments_stepped)
+	if ticks.is_empty(): # no tick ran, so nothing was measured: the row must not pass on percentile's 0.0
+		push_error("tick_window: no chemistry tick in %.1f s, nothing measured" % timeout)
+		tree.quit(1)
+		# shortcut: the bench's closing quit(0) overrides this code, as it does for the carve guard; the callers'
+		# "unmeasured" verdict is what keeps the row from passing, so change both together
 	return {"frames": times.size(), "mean": mean(times), "p50": percentile(times, 50), "p99": percentile(times, 99),
 			"max": percentile(times, 100), "elapsed_ms": now_ms() - start, "ticks": ticks.size(),
 			"tick_p50_ms": percentile(ticks, 50), "tick_p95_ms": percentile(ticks, 95),
