@@ -11,7 +11,9 @@ extends SceneTree
 ## and under it across the bed, straight up and grazing up at the surface, each "full" and "dry" (the same view with
 ## no water drawn, no scene copy and no underwater look); every row records its render scale and the lowest it hit,
 ## then flies an orbit around the spawn (streaming while rendering), then plays: walks while digging and
-## bombing, lights the grove and circles a 6 m ring in it while it burns, and sprints in fly mode (see play()).
+## bombing, lights the grove and circles a 6 m ring in it while it burns, and sprints in fly mode (see play()),
+## then runs the fragments phase: 300 tracked pieces, 30 of them burning while the body moves, then 10 carves a
+## second (see fragments()).
 ## VSync is off and max_fps is 0.
 ## GPU and render-CPU times come from the RenderingServer's viewport measurements.
 ## Writes benchmarks/results/render_<time>.json.
@@ -19,6 +21,7 @@ extends SceneTree
 const Lib := preload("res://benchmarks/bench_lib.gd")
 const MAIN := preload("res://demo/main.tscn")
 const FIRE_RING := 6.0 # the procedural fire phase's walk radius around the grove: 7 m/s at 7/6 rad/s
+const WOOD := 19 # material id in demo/materials.tres: burns for 3 s, then goes
 
 const WATER_VIEWS: Array[String] = ["water shore", "water grazing", "water sun", "underwater across", "underwater up",
 		"underwater grazing"]
@@ -117,6 +120,7 @@ func run_profile(profile: String) -> void:
 			"frame_p95_ms": Lib.percentile(times, 95), "frame_p99_ms": Lib.percentile(times, 99), "frame_max_ms": Lib.percentile(times, 100),
 			"triangles": s.triangles, "meshes": s.meshes, "render_scale": root.scaling_3d_scale})
 	await play(main, profile)
+	await fragments(main, profile)
 	main.free()
 	for i in 5:
 		await process_frame
@@ -258,6 +262,107 @@ func light_grove(main: Node, profile: String) -> void:
 	if not lit:
 		push_error("bench_render: the fire phase lit no cell near %s (profile %s)" % [centre, profile])
 		quit(1)
+
+
+## Live fragments in the real scene (design: Benchmark and targets): 300 2 m pieces torn from a block of wood
+## above the spawn and carried by one compound body, 30 of them burning while the body glides, then 10 carves a
+## second. "Added" is against the same view with the block standing and no pieces in it. The viewer's chemistry
+## zone is widened to 30 m here, so all 300 pieces are in it the way a player standing in the middle would be.
+func fragments(main: Node, profile: String) -> void:
+	var world: VoxelWorld = main.world
+	var player: FlyWalkController = main.player
+	var cam: Camera3D = player.cam
+	player.fly = true
+	(player.get_node("Viewer") as VoxelViewer).chemistry_distance = 30.0
+	var centre: Vector3 = VoxelUtil.ground(world, main.spawn_position()) + Vector3(0.0, 12.0, 0.0) # above the ground, so the block is solid
+	var half := Vector3(12, 4, 12)
+	await place(world, player, cam, centre + Vector3(0, 0, 14), centre)
+	world.build_box(Transform3D(Basis(), centre), half, WOOD, true) # wood, so 30 of the pieces can burn
+	await lib.await_idle(world, 120000.0, 10)
+	var bare := await lib.frame_times(world, 300) # the block, and no pieces
+	var spots: Array[Vector3] = []
+	for layer in 3:
+		for i in 10:
+			for k in 10:
+				spots.append(centre + Vector3(-10.8 + i * 2.4, layer * 2.5 - 2.5, -10.8 + k * 2.4))
+	var frags: Array[VoxelFragment] = []
+	for at in spots:
+		var f: VoxelFragment = world.tear_sphere(at, 1.0, 0) # 2 m across
+		if f != null:
+			frags.append(f)
+	world.dig_box(Transform3D(Basis(), centre), half, 255, true)
+	if frags.size() != 300:
+		push_error("bench_render: the block gave %d pieces, not 300" % frags.size())
+		quit(1)
+		return
+	var body := RigidBody3D.new()
+	body.freeze = true
+	body.freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+	body.position = centre
+	world.get_parent().add_child(body)
+	var nodes := lib.fragment_rig(world, frags, body)
+	await lib.await_idle(world, 120000.0, 10)
+
+	# 30 pieces near the middle lit at once, then the body gliding 2 m/s around a 3 m circle while they burn.
+	var lit: Array[VoxelFragment] = []
+	var far: Array[VoxelFragment] = []
+	var node_of := {}
+	for i in frags.size():
+		node_of[frags[i]] = nodes[i]
+		var d := frags[i].get_center().distance_to(centre)
+		if d <= 8.0 and lit.size() < 30:
+			lit.append(frags[i])
+		elif d > 10.0:
+			far.append(frags[i])
+	if lit.size() != 30 or far.size() < 30:
+		push_error("bench_render: the block did not give 30 pieces near the middle and 30 away from it")
+		quit(1)
+		return
+	for f in lit:
+		world.add_element_sphere(f.get_center(), 1.2, {temperature = 600.0, fire_strength = 1.0}, 6.0)
+	var until := Lib.now_ms() + 5000.0
+	var burning := 0
+	while Lib.now_ms() < until and burning < 30:
+		await process_frame
+		burning = 0
+		for f in lit:
+			burning += int(f.is_burning())
+	var from := body.position
+	var glide_at := Lib.now_ms()
+	var glide := func() -> void:
+		var a := (Lib.now_ms() - glide_at) / 1000.0 * 0.67
+		body.position = from + Vector3(cos(a), 0.0, sin(a)) * 3.0
+	var burn := await lib.tick_window(world, 6, 6.0, glide)
+	# Headless frames are paced at ~6.9 ms, so a 2 ms target cannot be judged from them; the row says so.
+	var headless := "headless" if DisplayServer.get_name() == "headless" else ""
+	burning = 0
+	for f in lit:
+		burning += int(f.is_burning())
+	lib.record("%s fragments 30 burning, body moving" % profile, {"fragments": burn.stats.fragments,
+			"stepped": burn.stepped, "burning_at_end": burning, "frames": burn.frames, "frame_p99_ms": burn.p99,
+			"bare_frame_p99_ms": bare.p99, "added_frame_p99_ms": burn.p99 - bare.p99,
+			"target_added_frame_p99_ms": 2.0,
+			"met_frame": headless if headless else burn.p99 - bare.p99 <= 2.0, "ticks": burn.ticks,
+			"tick_p50_ms": burn.tick_p50_ms, "tick_p95_ms": burn.tick_p95_ms, "tick_max_ms": burn.tick_max_ms,
+			"tick_period_ms": burn.period_p50_ms, "target_tick_ms": 50.0,
+			"met_tick": "unmeasured" if burn.ticks == 0 else burn.tick_p95_ms <= 50.0})
+
+	# 10 carves a second into pieces the burn never touched, each one until its new mesh and boxes are both ready.
+	var carves := await lib.carve_window(world, far.slice(0, 30), node_of)
+	if carves.carved != carves.n:
+		push_error("bench_render: %d carves but %d changes measured" % [carves.n, carves.carved])
+		quit(1)
+		return
+	lib.record("%s fragments 10 carves a second" % profile, {"carves": carves.n, "splits": carves.splits,
+			"frame_p99_ms": carves.p99, "bare_frame_p99_ms": bare.p99,
+			"added_frame_p99_ms": carves.p99 - bare.p99, "target_added_frame_p99_ms": 2.0,
+			"met_frame": headless if headless else carves.p99 - bare.p99 <= 2.0, "hole_p50_ms": carves.hole_p50_ms,
+			"hole_p95_ms": carves.hole_p95_ms, "hole_max_ms": carves.hole_max_ms, "carved": carves.carved,
+			"boxes_min": carves.boxes_min, "target_hole_ms": 100.0, "met_hole": carves.hole_p95_ms <= 100.0})
+	for f: VoxelFragment in frags:
+		world.untrack_fragment(f)
+	body.free()
+	await create_timer(0.5).timeout
 
 
 ## [camera position, look-at] pairs, the demo's own beauty-shot views.

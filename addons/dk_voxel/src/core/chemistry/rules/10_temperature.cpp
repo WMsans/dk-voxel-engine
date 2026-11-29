@@ -17,6 +17,18 @@ static float temp_conductance(const dkv::chem::MaterialProps &p) {
 
 DKV_CHEM_FIELD(temperature, 0.05f, 0.5f, temp_rest, temp_conductance);
 
+// Contact conduction between touching cells: the target is pulled toward the source's deviation by the same
+// fraction the cell rule uses, so two equal cubes exchange heat symmetrically (both directions read the old
+// values, and the writes are applied together).
+static void temperature_pair(const ContactCell &from, const ContactCell &to, ContactOut &out, float dt) {
+	if (!(from.p.heat_capacity > 0) || !(to.p.heat_capacity > 0)) return;
+	const float k = std::min(temp_conductance(from.p), temp_conductance(to.p)) * dt;
+	const float cap = to.p.heat_capacity;
+	out.pull(F_temperature, from.v ? from.v[F_temperature] : 0.0f, std::min(k, cap / 6) / cap);
+}
+
+DKV_CHEM_CONTACT(temperature, 1, temperature_pair, nullptr);
+
 // Conduction and relaxation, for every field that has a conductance. Flows are differences of deviations, so
 // two materials resting at different temperatures exchange nothing; a neighbour without state reads as 0.
 DKV_CHEM_RULE(conduction) {

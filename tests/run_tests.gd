@@ -98,6 +98,74 @@ func fire_set() -> VoxelMaterialSet:
 	return set
 
 
+## Wood and grass that burn for 10 s and 5 s: the two-viewer and moved-world checks need the fires to overlap.
+func slow_fire_set() -> VoxelMaterialSet:
+	var defs: Array[VoxelMaterialDef] = []
+	for i in 3:
+		var d := VoxelMaterialDef.new()
+		if i == 1:
+			d.chem_ignition_temperature = 250.0
+			d.chem_burn_duration = 10.0
+			d.chem_burn_temperature = 700.0
+			d.chem_fire_spread = 1.0
+			d.chem_thermal_conductivity = 0.5
+		elif i == 2:
+			d.chem_ignition_temperature = 200.0
+			d.chem_burn_duration = 5.0
+			d.chem_burn_temperature = 500.0
+			d.chem_fire_spread = 0.9
+			d.chem_thermal_conductivity = 0.5
+		defs.append(d)
+	var set := VoxelMaterialSet.new()
+	set.materials = defs
+	return set
+
+
+## Wood that burns for 2 s: the late-torn check needs a known remaining burn.
+func short_fire_set() -> VoxelMaterialSet:
+	var defs: Array[VoxelMaterialDef] = []
+	for i in 2:
+		var d := VoxelMaterialDef.new()
+		if i == 1:
+			d.chem_ignition_temperature = 250.0
+			d.chem_burn_duration = 1.5
+			d.chem_burn_temperature = 700.0
+			d.chem_fire_spread = 1.0
+			d.chem_thermal_conductivity = 0.5
+		defs.append(d)
+	var set := VoxelMaterialSet.new()
+	set.materials = defs
+	return set
+
+
+## Ice (id 1) that melts into the one liquid (id 9) at 0 C: a chemistry batch that removes cells without fire.
+func melt_set() -> VoxelMaterialSet:
+	var defs: Array[VoxelMaterialDef] = []
+	for i in 10:
+		var d := VoxelMaterialDef.new()
+		if i == 1:
+			d.chem_rest_temperature_enabled = true
+			d.chem_rest_temperature = -10.0
+			d.chem_melt_temperature_enabled = true
+			d.chem_melt_temperature = 0.0
+			d.chem_melted_material = 9
+			d.chem_thermal_conductivity = 1.0
+		elif i == 9:
+			d.liquid = true
+		defs.append(d)
+	var set := VoxelMaterialSet.new()
+	set.materials = defs
+	return set
+
+
+## Vertices the drawn mesh has, 0 when it has no surface left (an emptied fragment).
+func surface_vertices(m: Mesh) -> int:
+	var am := m as ArrayMesh
+	if am == null or am.get_surface_count() == 0:
+		return 0
+	return (am.surface_get_arrays(0)[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
+
+
 ## Chemistry ticks on its own thread in real time, so a wait for it is in seconds, not frames: headless runs
 ## _process far faster than the 60 fps the brief's frame budgets assume.
 func await_seconds(seconds: float) -> void:
@@ -462,7 +530,7 @@ func demo_checks() -> void:
 	gw.fragment_burned_out.connect(func(f: VoxelFragment) -> void: gone.append(f))
 	if burning_chunk:
 		var body: RigidBody3D = ggrab._held.body
-		check(await await_chem(5.0, func() -> bool: return not ggrab.is_holding()), "demo: a held chunk that burns out is dropped")
+		check(await await_chem(9.0, func() -> bool: return not ggrab.is_holding()), "demo: a held chunk that burns out is dropped")
 		check(not is_instance_valid(body), "demo: the burned-out chunk's body is freed")
 		gone.clear()
 
@@ -495,12 +563,1027 @@ func demo_checks() -> void:
 		ggrab._settle(settle_c)
 		check(not gw.is_fragment_tracked(settle_f), "demo: a settled chunk is untracked")
 
+	# --- A loose chunk is terrain to the tools too: the dig tool carves the one it aims at, the bomb carves the
+	# ones in its blast, and a chunk the dig cuts in two drops its piece as a new loose chunk ---
+	gw.build_box(Transform3D(Basis(), Vector3(13, 4, 8)), Vector3(0.75, 0.75, 0.75), 1)
+	gw.build_box(Transform3D(Basis(), Vector3(19, 4, 8)), Vector3(0.75, 0.75, 0.75), 1)
+	gw.build_box(Transform3D(Basis(), Vector3(16, 4, 8)), Vector3(3, 0.25, 0.25), 1) # two lumps on a thin neck
+	var bar_f: VoxelFragment = gw.tear_box(Transform3D(Basis(), Vector3(16, 4, 8)), Vector3(3.2, 1.0, 1.0), 0)
+	check(bar_f != null, "demo: the barred chunk is torn from the ground")
+	if bar_f != null:
+		var bar_c := ggrab._spawn(bar_f)
+		bar_c.body.freeze = true # still, so the pick ray cannot miss it between frames
+		bar_c.body.collision_layer = VoxelGrab.PICK_LAYER
+		ggrab._loose.append(bar_c)
+		check(is_equal_approx(bar_c.body.mass, maxf(bar_f.get_volume() * 8.0, 1.0)),
+				"demo: a chunk's mass is its volume (%0.1f kg)" % bar_c.body.mass)
+		await settle(2)
+		check(ggrab._loose.size() == 1, "demo: one loose chunk before the cut (%d)" % ggrab._loose.size())
+		gcam.global_position = Vector3(16, 4, 12)
+		gcam.look_at(Vector3(16, 4, 8))
+		check(gtools.dig(), "demo: the dig tool cuts the loose chunk it aims at")
+		check(await await_chem(5.0, func() -> bool: return ggrab._loose.size() == 2),
+				"demo: the cut piece falls as a new loose chunk (%d)" % ggrab._loose.size())
+		check(gw.get_fragments_in(AABB(Vector3(11, 0, 4), Vector3(10, 10, 8))).size() == 2, "demo: both halves stay tracked")
+
+	gw.build_box(Transform3D(Basis(), Vector3(22, 4, 8)), Vector3(1.5, 1.5, 1.5), 1)
+	var aim_f: VoxelFragment = gw.tear_box(Transform3D(Basis(), Vector3(22, 4, 8)), Vector3(1.5, 1.5, 1.5), 0)
+	check(aim_f != null, "demo: the aim-test chunk is torn from the ground")
+	if aim_f != null:
+		var aim_c := ggrab._spawn(aim_f)
+		aim_c.body.freeze = true
+		aim_c.body.collision_layer = VoxelGrab.PICK_LAYER
+		ggrab._loose.append(aim_c)
+		await settle(2)
+		gcam.global_position = Vector3(22, 4, 12)
+		gcam.look_at(Vector3(22, 4, 8))
+		var aim_before := aim_f.get_volume()
+		var drawn_before: Mesh = aim_c.mesh.mesh
+		var verts_before := surface_vertices(drawn_before)
+		check(gtools.dig() and aim_f.get_volume() < aim_before,
+				"demo: the dig tool carves the loose chunk it aims at (%.2f -> %.2f)" % [aim_before, aim_f.get_volume()])
+		# The remesh lands on a worker: wait for the fragment's own mesh to be replaced, then the drawn mesh must
+		# be that one, not the shape the chunk was born with.
+		check(await await_chem(5.0, func() -> bool: return aim_f.get_mesh() != drawn_before),
+				"demo: the carved chunk remeshes")
+		check(aim_c.mesh.mesh == aim_f.get_mesh(),
+				"demo: a carved chunk draws its new mesh (%d -> %d vertices)" % [verts_before, surface_vertices(aim_f.get_mesh())])
+		check(await await_chem(5.0, func() -> bool: return aim_f.get_collision_boxes().size() > 0),
+				"demo: a carved chunk has merged collision boxes")
+		check(aim_c.body.get_shape_owners().size() == aim_f.get_collision_boxes().size(),
+				"demo: the chunk's body carries those boxes (%d)" % aim_c.body.get_shape_owners().size())
+		var bomb := VoxelBomb.new()
+		bomb.world = gw
+		bomb.fuse = 999.0
+		gwroot.add_child(bomb)
+		bomb.global_position = aim_c.body.global_position + Vector3.UP * 4.0
+		var bomb_before := aim_f.get_volume()
+		bomb._explode()
+		check(aim_f.get_volume() < bomb_before,
+				"demo: the bomb digs the loose chunk in its blast (%.2f -> %.2f)" % [bomb_before, aim_f.get_volume()])
+		# Dug to nothing: there is no surface left to draw or collide with, so the body goes too.
+		var empty_body: RigidBody3D = aim_c.body
+		var empty_res: Dictionary = aim_f.dig_box(Transform3D(Basis(), aim_f.get_center()), Vector3(10, 10, 10), 0, false)
+		check(empty_res.get("empty", false), "demo: the chunk is dug to nothing")
+		check(await await_chem(5.0, func() -> bool: return not ggrab._loose.has(aim_c)),
+				"demo: a chunk dug to nothing leaves the loose list (%d)" % ggrab._loose.size())
+		await settle(2)
+		check(not is_instance_valid(empty_body), "demo: a chunk dug to nothing frees its body")
+
 	dw.free()
 	dwroot.free()
 	dview.free()
 	gw.free()
 	gwroot.free()
 	gview.free()
+
+
+## Live fragments Task 5: per-cell chemistry in tracked fragments, co-op queries and flood_height.
+func fragment_chem_checks() -> void:
+	# A wooden fragment lit at one end loses volume, announces chemistry edits, then burns out once.
+	var w1 := VoxelWorld.new()
+	w1.bounds_size = Vector3i(4, 4, 4)
+	w1.cell_size = 0.5
+	w1.material_set = wood_set(1)
+	root.add_child(w1)
+	w1.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3) # ground, top y = 2
+	w1.build_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(1, 1, 1), 1) # wooden block
+	var v1 := VoxelViewer.new()
+	v1.position = Vector3(16, 8, 16)
+	root.add_child(v1)
+	check(await await_ready(w1, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the block is ready")
+	w1.add_element_sphere(Vector3(15, 3, 16), 1.0, {"temperature": 600.0, "fire_strength": 1.0}, 5.0)
+	check(await await_chem(8.0, func() -> bool: return w1.get_chemistry(Vector3(15, 3, 16)).burning), "fragchem: the block end caught fire")
+	var f1: VoxelFragment = w1.tear_box(Transform3D(Basis(), Vector3(15.5, 3, 16)), Vector3(0.9, 0.9, 0.9), 0)
+	check(f1 != null and f1.is_burning(), "fragchem: the torn piece is burning")
+	if f1 != null:
+		var b1 := Node3D.new()
+		b1.position = f1.get_center()
+		root.add_child(b1)
+		var start1 := f1.get_volume()
+		var chem1 := [0]
+		var all1 := [0]
+		var gone1: Array = []
+		w1.fragment_changed.connect(func(_f: VoxelFragment, r: Dictionary) -> void:
+			all1[0] += 1
+			if r.get("chemistry", false): chem1[0] += 1)
+		w1.fragment_burned_out.connect(func(f: VoxelFragment) -> void: gone1.append(f))
+		w1.track_fragment(f1, b1)
+		var lost1 := await await_chem(12.0, func() -> bool: return f1.get_volume() < start1 - 0.2)
+		check(lost1, "fragchem: the burning piece loses volume (%.2f of %.2f)" % [f1.get_volume(), start1])
+		check(await await_chem(5.0, func() -> bool: return all1[0] > 0), "fragchem: fragment_changed fires for the chemistry remesh")
+		check(chem1[0] > 0, "fragchem: fragment_changed carries chemistry = true (%d of %d)" % [chem1[0], all1[0]])
+		var out1 := await await_chem(8.0, func() -> bool: return not gone1.is_empty())
+		check(out1 and gone1.size() == 1 and gone1[0] == f1, "fragchem: fragment_burned_out fires once at the end (%d)" % gone1.size())
+		b1.queue_free()
+	w1.free()
+	v1.free()
+
+	# Burning through the middle splits the fragment, and the piece is still burning once tracked.
+	var w2 := VoxelWorld.new()
+	w2.bounds_size = Vector3i(4, 4, 4)
+	w2.cell_size = 0.5
+	w2.material_set = wood_set(1)
+	root.add_child(w2)
+	w2.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	w2.build_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(3, 1, 0.5), 1)
+	var v2 := VoxelViewer.new()
+	v2.position = Vector3(16, 8, 16)
+	root.add_child(v2)
+	check(await await_ready(w2, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the wall is ready")
+	var f2: VoxelFragment = w2.tear_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(3, 1, 0.5), 0)
+	check(f2 != null, "fragchem: the wall slab was torn")
+	if f2 != null:
+		var b2 := Node3D.new()
+		b2.position = f2.get_center()
+		root.add_child(b2)
+		var pieces2: Array = []
+		w2.fragment_split.connect(func(_f: VoxelFragment, ps: Array) -> void: pieces2.append_array(ps))
+		w2.track_fragment(f2, b2)
+		w2.add_element_sphere(Vector3(16, 3, 16), 1.0, {"temperature": 600.0, "fire_strength": 1.0}, 8.0)
+		check(await await_chem(8.0, func() -> bool: return f2.is_burning()), "fragchem: the middle of the slab caught fire")
+		f2.dig_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(0.25, 2.0, 1.0), 0, false)
+		var split2 := await await_chem(8.0, func() -> bool: return not pieces2.is_empty())
+		check(split2, "fragchem: burning through the middle fires fragment_split (%d)" % pieces2.size())
+		var burning2 := false
+		for p in pieces2:
+			var piece: VoxelFragment = p
+			var bp := Node3D.new()
+			bp.position = piece.get_center()
+			root.add_child(bp)
+			w2.track_fragment(piece, bp)
+			if piece.is_burning():
+				burning2 = true
+			bp.queue_free()
+		check(burning2, "fragchem: a split piece is still burning once tracked")
+		b2.queue_free()
+	w2.free()
+	v2.free()
+
+	# A piece torn 1 s before burn-out is out within 1.5 s: it keeps the remaining burn, not a fresh one.
+	var w3 := VoxelWorld.new()
+	w3.bounds_size = Vector3i(4, 4, 4)
+	w3.cell_size = 0.5
+	w3.material_set = short_fire_set()
+	root.add_child(w3)
+	w3.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	w3.build_box(Transform3D(Basis(), Vector3(16, 5, 16)), Vector3(2, 2, 0.5), 1)
+	var v3 := VoxelViewer.new()
+	v3.position = Vector3(16, 10, 16)
+	root.add_child(v3)
+	check(await await_ready(w3, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the burn-out wall is ready")
+	w3.add_element_sphere(Vector3(16, 5, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 5.0)
+	check(await await_chem(8.0, func() -> bool: return w3.get_chemistry(Vector3(16, 5, 16)).burning), "fragchem: the wall caught fire")
+	await await_seconds(0.5) # about 1 s of the 1.5 s burn left
+	var f3: VoxelFragment = w3.tear_sphere(Vector3(16, 5, 16), 1.2, 0)
+	check(f3 != null and f3.is_burning(), "fragchem: the late-torn piece is still burning")
+	if f3 != null:
+		var b3 := Node3D.new()
+		b3.position = f3.get_center()
+		root.add_child(b3)
+		var gone3: Array = []
+		w3.fragment_burned_out.connect(func(f: VoxelFragment) -> void: gone3.append(f))
+		w3.track_fragment(f3, b3)
+		var out3 := await await_chem(1.5, func() -> bool: return not gone3.is_empty())
+		check(out3, "fragchem: the late-torn piece burns out within 1.5 s")
+		b3.queue_free()
+	w3.free()
+	v3.free()
+
+	# Untrack then track on another node resumes the fire where it was.
+	var w4 := VoxelWorld.new()
+	w4.bounds_size = Vector3i(4, 4, 4)
+	w4.cell_size = 0.5
+	w4.material_set = fire_set()
+	root.add_child(w4)
+	w4.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	w4.build_box(Transform3D(Basis(), Vector3(16, 5, 16)), Vector3(2, 2, 0.5), 1)
+	var v4 := VoxelViewer.new()
+	v4.position = Vector3(16, 10, 16)
+	root.add_child(v4)
+	check(await await_ready(w4, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the re-track wall is ready")
+	w4.add_element_sphere(Vector3(16, 5, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 5.0)
+	check(await await_chem(8.0, func() -> bool: return w4.get_chemistry(Vector3(16, 5, 16)).burning), "fragchem: the re-track wall caught fire")
+	var f4: VoxelFragment = w4.tear_sphere(Vector3(16, 5, 16), 1.2, 0)
+	if f4 != null:
+		var b4a := Node3D.new()
+		b4a.position = f4.get_center()
+		root.add_child(b4a)
+		w4.track_fragment(f4, b4a)
+		await await_seconds(0.4)
+		var before4 := f4.get_volume()
+		w4.untrack_fragment(f4)
+		var b4b := Node3D.new()
+		b4b.position = f4.get_center() + Vector3(0.5, 0, 0)
+		root.add_child(b4b)
+		w4.track_fragment(f4, b4b)
+		check(f4.is_burning(), "fragchem: the re-tracked piece is still burning")
+		check(f4.get_volume() <= before4 + 0.01, "fragchem: re-tracking did not restart the burn (%.2f -> %.2f)" % [before4, f4.get_volume()])
+		var gone4: Array = []
+		w4.fragment_burned_out.connect(func(f: VoxelFragment) -> void: gone4.append(f))
+		check(await await_chem(6.0, func() -> bool: return not gone4.is_empty()), "fragchem: the re-tracked piece burns out")
+		b4a.queue_free()
+		b4b.queue_free()
+	w4.free()
+	v4.free()
+
+	# Two viewers 200 m apart: the queries and a torn fragment's state are right at both fires.
+	var w5 := VoxelWorld.new()
+	w5.bounds_size = Vector3i(104, 2, 4)
+	w5.cell_size = 2.0
+	w5.material_set = slow_fire_set()
+	root.add_child(w5)
+	for x in [4.0, 204.0]:
+		w5.build_box(Transform3D(Basis(), Vector3(x, 1, 16)), Vector3(4, 1, 4), 3) # ground, top y = 2
+		w5.build_box(Transform3D(Basis(), Vector3(x, 3.5, 16)), Vector3(1.5, 1.5, 1.5), 1) # wood block
+	var v5a := VoxelViewer.new()
+	v5a.position = Vector3(4, 9, 16)
+	root.add_child(v5a)
+	var v5b := VoxelViewer.new()
+	v5b.position = Vector3(204, 9, 16)
+	root.add_child(v5b)
+	check(await await_ready(w5, AABB(Vector3(0, 0, 8), Vector3(208, 12, 24)), false, 60.0), "fragchem: the two-fire area is ready")
+	w5.add_element_sphere(Vector3(4, 3.5, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0, "burn": 10.0}, 20.0)
+	w5.add_element_sphere(Vector3(204, 3.5, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0, "burn": 10.0}, 20.0)
+	var both5 := await await_chem(10.0, func() -> bool:
+		return w5.get_chemistry(Vector3(4, 3.5, 16)).burning and w5.get_chemistry(Vector3(204, 3.5, 16)).burning)
+	check(both5, "fragchem: both fires burn 200 m apart")
+	check(w5.get_burning_points(AABB(Vector3(0, 0, 8), Vector3(8, 12, 16)), 32).size() > 0, "fragchem: burning points at the first fire")
+	check(w5.get_burning_points(AABB(Vector3(200, 0, 8), Vector3(8, 12, 16)), 32).size() > 0, "fragchem: burning points at the second fire")
+	var f5: VoxelFragment = w5.tear_sphere(Vector3(4, 3.5, 16), 3.0, 0)
+	check(f5 != null and f5.is_burning(), "fragchem: the far-fire fragment is burning")
+	if f5 != null:
+		var b5 := Node3D.new()
+		b5.position = f5.get_center()
+		root.add_child(b5)
+		w5.track_fragment(f5, b5)
+		check(await await_chem(3.0, func() -> bool: return f5.get_temperature() > 250.0), "fragchem: the far-fire fragment carries its heat (%.0f)" % f5.get_temperature())
+		b5.queue_free()
+	w5.free()
+	v5a.free()
+	v5b.free()
+
+	# flood_height: a global water plane puts a burning wall out, and NAN disables it.
+	var w6 := VoxelWorld.new()
+	w6.bounds_size = Vector3i(4, 4, 4)
+	w6.cell_size = 0.5
+	w6.material_set = fire_set()
+	root.add_child(w6)
+	w6.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	w6.build_box(Transform3D(Basis(), Vector3(16, 4, 16)), Vector3(2, 1, 0.5), 1)
+	var v6 := VoxelViewer.new()
+	v6.position = Vector3(16, 10, 16)
+	root.add_child(v6)
+	check(await await_ready(w6, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the flood wall is ready")
+	w6.add_element_sphere(Vector3(16, 4, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 6.0)
+	check(await await_chem(8.0, func() -> bool: return w6.get_chemistry(Vector3(16, 4, 16)).burning), "fragchem: the flood wall caught fire")
+	w6.flood_height = 6.0
+	check(await await_chem(7.0, func() -> bool: return not w6.get_chemistry(Vector3(16, 4, 16)).burning), "fragchem: flood_height puts the wall out")
+	w6.free()
+	v6.free()
+
+	# NAN disables the water plane, on a fresh wall: the flooded one keeps its heat and may burn away.
+	var w6n := VoxelWorld.new()
+	w6n.bounds_size = Vector3i(4, 4, 4)
+	w6n.cell_size = 0.5
+	w6n.material_set = fire_set()
+	w6n.flood_height = NAN
+	root.add_child(w6n)
+	w6n.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	w6n.build_box(Transform3D(Basis(), Vector3(16, 4, 16)), Vector3(2, 1, 0.5), 1)
+	var v6n := VoxelViewer.new()
+	v6n.position = Vector3(16, 10, 16)
+	root.add_child(v6n)
+	check(await await_ready(w6n, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the NAN flood wall is ready")
+	w6n.add_element_sphere(Vector3(16, 4, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 6.0)
+	check(await await_chem(8.0, func() -> bool: return w6n.get_chemistry(Vector3(16, 4, 16)).burning), "fragchem: NAN flood_height disables the water plane")
+	w6n.free()
+	v6n.free()
+
+	# The same on a world moved by (0, 30, 0): flood_height is still a global y.
+	var w7 := VoxelWorld.new()
+	w7.bounds_size = Vector3i(4, 4, 4)
+	w7.cell_size = 0.5
+	w7.material_set = fire_set()
+	w7.position = Vector3(0, 30, 0)
+	root.add_child(w7)
+	w7.build_box(Transform3D(Basis(), Vector3(16, 31, 16)), Vector3(14, 1, 14), 3)
+	w7.build_box(Transform3D(Basis(), Vector3(16, 34, 16)), Vector3(2, 1, 0.5), 1)
+	var v7 := VoxelViewer.new()
+	v7.position = Vector3(16, 40, 16)
+	root.add_child(v7)
+	check(await await_ready(w7, AABB(Vector3(8, 30, 8), Vector3(16, 16, 16))), "fragchem: the moved flood wall is ready")
+	w7.add_element_sphere(Vector3(16, 34, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 20.0)
+	check(await await_chem(6.0, func() -> bool: return w7.get_chemistry(Vector3(16, 34, 16)).burning), "fragchem: the moved wall caught fire")
+	w7.flood_height = 36.0
+	check(await await_chem(8.0, func() -> bool: return not w7.get_chemistry(Vector3(16, 34, 16)).burning), "fragchem: a moved world's flood_height is a global y")
+	w7.free()
+	v7.free()
+
+	# Freeing a tracked burning node, and reset() inside fragment_burned_out, are quiet.
+	var w8 := VoxelWorld.new()
+	w8.bounds_size = Vector3i(4, 4, 4)
+	w8.cell_size = 0.5
+	w8.material_set = fire_set()
+	root.add_child(w8)
+	w8.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	w8.build_box(Transform3D(Basis(), Vector3(16, 5, 16)), Vector3(2, 2, 0.5), 1)
+	var v8 := VoxelViewer.new()
+	v8.position = Vector3(16, 10, 16)
+	root.add_child(v8)
+	check(await await_ready(w8, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the freed-node wall is ready")
+	w8.add_element_sphere(Vector3(16, 5, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 5.0)
+	check(await await_chem(8.0, func() -> bool: return w8.get_chemistry(Vector3(16, 5, 16)).burning), "fragchem: the freed-node wall caught fire")
+	var f8: VoxelFragment = w8.tear_sphere(Vector3(16, 5, 16), 1.2, 0)
+	if f8 != null:
+		var b8 := Node3D.new()
+		b8.position = f8.get_center()
+		root.add_child(b8)
+		var gone8: Array = []
+		w8.fragment_burned_out.connect(func(_f: VoxelFragment) -> void: gone8.append(true))
+		w8.track_fragment(f8, b8)
+		b8.queue_free()
+		await await_seconds(1.0)
+		check(not is_instance_valid(b8) and gone8.is_empty(), "fragchem: a freed burning body is dropped quietly")
+	w8.free()
+	v8.free()
+
+	var w9 := VoxelWorld.new()
+	w9.bounds_size = Vector3i(4, 4, 4)
+	w9.cell_size = 0.5
+	w9.material_set = fire_set()
+	root.add_child(w9)
+	w9.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	w9.build_box(Transform3D(Basis(), Vector3(16, 5, 16)), Vector3(2, 2, 0.5), 1)
+	var v9 := VoxelViewer.new()
+	v9.position = Vector3(16, 10, 16)
+	root.add_child(v9)
+	check(await await_ready(w9, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the reset-handler wall is ready")
+	w9.add_element_sphere(Vector3(16, 5, 16), 2.0, {"temperature": 600.0, "fire_strength": 1.0}, 5.0)
+	check(await await_chem(8.0, func() -> bool: return w9.get_chemistry(Vector3(16, 5, 16)).burning), "fragchem: the reset-handler wall caught fire")
+	var f9: VoxelFragment = w9.tear_sphere(Vector3(16, 5, 16), 1.2, 0)
+	if f9 != null:
+		var b9 := Node3D.new()
+		b9.position = f9.get_center()
+		root.add_child(b9)
+		var resets9 := [0]
+		w9.fragment_burned_out.connect(func(_f: VoxelFragment) -> void:
+			resets9[0] += 1
+			w9.reset())
+		w9.track_fragment(f9, b9)
+		check(await await_chem(8.0, func() -> bool: return resets9[0] >= 1), "fragchem: reset() inside fragment_burned_out is quiet")
+		await await_seconds(0.5)
+		check(resets9[0] == 1, "fragchem: the reset handler emits once (%d)" % resets9[0])
+		b9.queue_free()
+	w9.free()
+	v9.free()
+
+	# Merging a half-burning fragment leaves the burning half burning and the other half at rest.
+	var w10 := VoxelWorld.new()
+	w10.bounds_size = Vector3i(4, 4, 4)
+	w10.cell_size = 0.5
+	w10.material_set = fire_set()
+	root.add_child(w10)
+	w10.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	w10.build_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(2, 0.5, 0.5), 1)
+	var v10 := VoxelViewer.new()
+	v10.position = Vector3(16, 8, 16)
+	root.add_child(v10)
+	check(await await_ready(w10, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the merge wall is ready")
+	var f10: VoxelFragment = w10.tear_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(2, 0.5, 0.5), 0)
+	if f10 != null:
+		var b10 := Node3D.new()
+		b10.position = f10.get_center()
+		root.add_child(b10)
+		w10.track_fragment(f10, b10)
+		w10.add_element_sphere(Vector3(14.5, 3, 16), 0.6, {"temperature": 600.0, "fire_strength": 1.0}, 6.0)
+		check(await await_chem(8.0, func() -> bool: return f10.get_chemistry(Vector3(14.5, 3.25, 16)).burning), "fragchem: one end of the fragment is burning")
+		w10.merge_fragment(f10, b10.global_transform)
+		var lit10 := await await_chem(2.0, func() -> bool: return w10.get_chemistry(Vector3(14.5, 3.25, 16)).burning)
+		check(lit10, "fragchem: the merged burning half keeps burning")
+		check(not w10.get_chemistry(Vector3(17.5, 3.25, 16)).burning, "fragchem: the merged unlit half is at rest")
+		b10.queue_free()
+	w10.free()
+	v10.free()
+
+	# A lone burning fragment on inert terrain: terrain chemistry produces no transitions, so the fragment
+	# queue must still drain (the guard used to return on the empty terrain queue).
+	var w11 := VoxelWorld.new()
+	w11.bounds_size = Vector3i(4, 4, 4)
+	w11.cell_size = 0.5
+	w11.material_set = wood_set(1)
+	root.add_child(w11)
+	w11.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3) # inert ground, top y = 2
+	w11.build_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(0.5, 0.5, 0.5), 1) # wood, clear of the ground
+	var v11 := VoxelViewer.new()
+	v11.position = Vector3(16, 8, 16)
+	root.add_child(v11)
+	check(await await_ready(w11, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the lone fragment is ready")
+	var f11: VoxelFragment = w11.tear_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(0.5, 0.5, 0.5), 0)
+	check(f11 != null, "fragchem: the lone fragment was torn")
+	if f11 != null:
+		var b11 := Node3D.new()
+		b11.position = f11.get_center()
+		root.add_child(b11)
+		w11.track_fragment(f11, b11)
+		var start11 := f11.get_volume()
+		var gone11: Array = []
+		w11.fragment_burned_out.connect(func(_f: VoxelFragment) -> void: gone11.append(true))
+		# The element stays inside the fragment, so no terrain cell is heated and terrain chemistry stays quiet.
+		w11.add_element_sphere(Vector3(15.5, 3, 16), 0.5, {"temperature": 600.0, "fire_strength": 1.0}, 6.0)
+		check(await await_chem(8.0, func() -> bool: return f11.is_burning()), "fragchem: the lone fragment catches fire")
+		check(await await_chem(12.0, func() -> bool: return f11.get_volume() < start11 - 0.2), "fragchem: the lone fragment loses volume with no terrain chemistry (%.2f of %.2f)" % [f11.get_volume(), start11])
+		check(await await_chem(12.0, func() -> bool: return not gone11.is_empty()), "fragchem: the lone fragment burns out (%d)" % gone11.size())
+		b11.queue_free()
+	w11.free()
+	v11.free()
+
+	# A flame point is the centre of a burning cell of the piece, so it reads back as burning and solid there,
+	# also after the piece's body turns.
+	var w12 := VoxelWorld.new()
+	w12.bounds_size = Vector3i(4, 4, 4)
+	w12.cell_size = 0.5
+	w12.material_set = wood_set(1)
+	root.add_child(w12)
+	w12.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3) # inert ground, top y = 2
+	w12.build_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(6, 0.5, 0.5), 1) # a 12 m wooden bar
+	var v12 := VoxelViewer.new()
+	v12.position = Vector3(16, 8, 16)
+	root.add_child(v12)
+	check(await await_ready(w12, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the flame bar is ready")
+	var f12: VoxelFragment = w12.tear_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(6, 0.5, 0.5), 0)
+	check(f12 != null, "fragchem: the flame bar was torn")
+	if f12 != null:
+		var b12 := Node3D.new()
+		b12.position = f12.get_center()
+		root.add_child(b12)
+		w12.track_fragment(f12, b12)
+		w12.add_element_sphere(Vector3(12, 3, 16), 0.6, {"temperature": 600.0, "fire_strength": 1.0}, 6.0)
+		check(await await_chem(8.0, func() -> bool: return f12.is_burning()), "fragchem: the flame bar caught fire")
+		await await_seconds(0.3) # a few ticks of spread, so more than the element's own cell burns
+		var box12 := AABB(Vector3(9, 2.2, 9), Vector3(14, 1.6, 14)) # the bar, clear of the ground's cells
+		var pts12 := w12.get_burning_points(box12, 256)
+		var inside12 := 0
+		for p in pts12:
+			if f12.get_density(p) > 0.0 and f12.get_chemistry(p).burning:
+				inside12 += 1
+		check(pts12.size() >= 4 and inside12 == pts12.size(),
+				"fragchem: every flame point sits in a burning cell of the piece (%d of %d)" % [inside12, pts12.size()])
+		b12.rotation_degrees.y = 90.0
+		await await_seconds(0.5) # a snapshot at the turned pose
+		var pts12b := w12.get_burning_points(box12, 256)
+		var inside12b := 0
+		for p in pts12b:
+			if f12.get_density(p) > 0.0 and f12.get_chemistry(p).burning:
+				inside12b += 1
+		check(pts12b.size() >= 4 and inside12b == pts12b.size(),
+				"fragchem: turned, every flame point still sits in a burning cell (%d of %d)" % [inside12b, pts12b.size()])
+		b12.queue_free()
+	w12.free()
+	v12.free()
+
+	# A released piece leaves the world's chemistry: no stats entry, no tracking, and no more cells burnt away.
+	var w13 := VoxelWorld.new()
+	w13.bounds_size = Vector3i(4, 4, 4)
+	w13.cell_size = 0.5
+	w13.material_set = slow_fire_set()
+	root.add_child(w13)
+	w13.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	w13.build_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(1, 1, 1), 1)
+	var v13 := VoxelViewer.new()
+	v13.position = Vector3(16, 8, 16)
+	root.add_child(v13)
+	check(await await_ready(w13, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the release-test block is ready")
+	w13.add_element_sphere(Vector3(15.5, 3, 16), 1.0, {"temperature": 600.0, "fire_strength": 1.0}, 6.0)
+	check(await await_chem(8.0, func() -> bool: return w13.get_chemistry(Vector3(15.5, 3, 16)).burning), "fragchem: the release-test block caught fire")
+	var f13: VoxelFragment = w13.tear_box(Transform3D(Basis(), Vector3(15.5, 3, 16)), Vector3(0.9, 0.9, 0.9), 0)
+	check(f13 != null and f13.is_burning(), "fragchem: the release-test piece is burning")
+	if f13 != null:
+		var b13 := Node3D.new()
+		b13.position = f13.get_center()
+		root.add_child(b13)
+		w13.track_fragment(f13, b13)
+		var before13: int = w13.get_stats()["fragments"]
+		w13.release_fragment(f13)
+		check(not w13.is_fragment_tracked(f13), "fragchem: a released piece is untracked")
+		check(w13.get_stats()["fragments"] == before13 - 1,
+				"fragchem: a released piece leaves get_stats (%d -> %d)" % [before13, w13.get_stats()["fragments"]])
+		var vol13 := f13.get_volume()
+		await await_seconds(1.0)
+		check(absf(f13.get_volume() - vol13) < 1e-5,
+				"fragchem: a released piece stops burning (%.2f -> %.2f)" % [vol13, f13.get_volume()])
+		b13.queue_free()
+	w13.free()
+	v13.free()
+
+	# A piece cut from a burning fragment before its first tick keeps the fire: its cells come from the tear's
+	# own seeds, not from a snapshot that has not seen it yet.
+	var w14 := VoxelWorld.new()
+	w14.bounds_size = Vector3i(4, 4, 4)
+	w14.cell_size = 0.5
+	w14.material_set = slow_fire_set()
+	root.add_child(w14)
+	w14.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3) # inert ground, top y = 2
+	w14.build_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(5, 0.5, 0.5), 1) # a 10 m wooden bar
+	var v14 := VoxelViewer.new()
+	v14.position = Vector3(16, 8, 16)
+	root.add_child(v14)
+	check(await await_ready(w14, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the fresh-cut bar is ready")
+	w14.add_element_sphere(Vector3(12.5, 3, 16), 1.0, {"temperature": 600.0, "fire_strength": 1.0}, 20.0)
+	check(await await_chem(8.0, func() -> bool: return w14.get_chemistry(Vector3(12.5, 3, 16)).burning), "fragchem: the fresh-cut bar caught fire")
+	var f14: VoxelFragment = w14.tear_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(4.5, 0.5, 0.5), 0)
+	check(f14 != null and f14.is_burning(), "fragchem: the fresh-cut bar is burning as a whole")
+	if f14 != null:
+		var bp14 := Node3D.new() # a dig needs a tracked node; tracking does not re-seed the piece
+		bp14.position = f14.get_center()
+		root.add_child(bp14)
+		w14.track_fragment(f14, bp14)
+		var pieces14: Array = []
+		w14.fragment_split.connect(func(_f: VoxelFragment, ps: Array) -> void: pieces14.append_array(ps))
+		# Cut in the same frame as the tear, so no chemistry tick has seen the parent yet. The fire is in the
+		# smaller half (x < 14), which is the one that becomes a piece.
+		f14.dig_box(Transform3D(Basis(), Vector3(14, 3, 16)), Vector3(0.25, 1.0, 1.0), 0, false)
+		check(await await_chem(5.0, func() -> bool: return not pieces14.is_empty()), "fragchem: the fresh tear splits (%d)" % pieces14.size())
+		if not pieces14.is_empty():
+			var piece14: VoxelFragment = pieces14[0]
+			check(piece14.is_burning(), "fragchem: a piece cut before the parent's first tick is still burning")
+			var bq14 := Node3D.new()
+			bq14.position = piece14.get_center()
+			root.add_child(bq14)
+			w14.track_fragment(piece14, bq14)
+			check(piece14.is_burning(), "fragchem: the fresh-cut piece is still burning once tracked")
+			bq14.queue_free()
+		bp14.queue_free()
+	w14.free()
+	v14.free()
+
+	# A chemistry hole reaches collision too: once the piece has merged boxes, update_body installs them, not
+	# the hull it had while uncarved. Melting ice removes cells through the same transition path a burn uses.
+	var w15 := VoxelWorld.new()
+	w15.bounds_size = Vector3i(4, 4, 4)
+	w15.cell_size = 0.5
+	w15.material_set = melt_set()
+	root.add_child(w15)
+	w15.build_box(Transform3D(Basis(), Vector3(16, 8, 16)), Vector3(4.5, 0.5, 4.5), 1) # an ice slab
+	var v15 := VoxelViewer.new()
+	v15.position = Vector3(16, 12, 16)
+	root.add_child(v15)
+	check(await await_ready(w15, AABB(Vector3(8, 4, 8), Vector3(16, 10, 16))), "fragchem: the melt-collision slab is ready")
+	var f15: VoxelFragment = w15.tear_box(Transform3D(Basis(), Vector3(16, 8, 16)), Vector3(4, 0.5, 4), 0)
+	check(f15 != null, "fragchem: the melt-collision piece was torn")
+	if f15 != null:
+		var b15 := Node3D.new()
+		b15.position = f15.get_center()
+		root.add_child(b15)
+		w15.track_fragment(f15, b15)
+		var body15 := RigidBody3D.new()
+		root.add_child(body15)
+		f15.update_body(body15) # uncarved: the hull, one shape
+		check(body15.get_shape_owners().size() == 1, "fragchem: an uncarved piece's body is one hull (%d)" % body15.get_shape_owners().size())
+		await await_seconds(0.2) # the tear's own state lands before the measurement
+		var start15 := f15.get_volume()
+		w15.add_element_sphere(Vector3(16, 8, 16), 1.5, {"temperature": 100.0}, 20.0) # a hole through the middle
+		check(await await_chem(10.0, func() -> bool: return f15.get_volume() < start15 - 0.5),
+				"fragchem: the melt-collision piece loses cells (%.2f of %.2f)" % [f15.get_volume(), start15])
+		check(await await_chem(5.0, func() -> bool: return f15.get_collision_boxes().size() > 1),
+				"fragchem: after the chemistry hole the piece has merged boxes (%d)" % f15.get_collision_boxes().size())
+		f15.update_body(body15)
+		check(body15.get_shape_owners().size() == f15.get_collision_boxes().size(),
+				"fragchem: a chemistry hole reaches collision (%d shapes, %d boxes)" % [body15.get_shape_owners().size(), f15.get_collision_boxes().size()])
+		body15.free()
+		b15.queue_free()
+	w15.free()
+	v15.free()
+
+
+## A fragment's per-vertex chemistry (CUSTOM0, RGBA8): the mesh's local positions and its bytes, read off one
+## surface, so byte 4*i belongs to vertex i.
+func vertex_chem(f: VoxelFragment) -> Array:
+	if f.get_mesh() == null or f.get_mesh().get_surface_count() == 0:
+		return [PackedVector3Array(), PackedByteArray()]
+	var arrays := f.get_mesh().surface_get_arrays(0)
+	return [arrays[Mesh.ARRAY_VERTEX], f.get_vertex_chemistry()]
+
+
+## The lowest local x a fragment's mesh reaches; the body is at the local origin, so it is also where an end is.
+func look_low_x(f: VoxelFragment) -> float:
+	var lo := 1e20
+	for p in vertex_chem(f)[0]:
+		lo = minf(lo, p.x)
+	return lo
+
+
+## Which of a fragment's two x ends carry fire (CUSTOM0's B byte): x = the low x end, y = the high x end.
+## The body sits at the fragment's local origin unrotated, so local x orders the ends as the world does.
+func look_fire_ends(f: VoxelFragment) -> Vector2i:
+	var vc := vertex_chem(f)
+	var pos: PackedVector3Array = vc[0]
+	var chem: PackedByteArray = vc[1]
+	if pos.is_empty() or chem.size() != pos.size() * 4:
+		return Vector2i.ZERO
+	var lo := 1e20
+	var hi := -1e20
+	for p in pos:
+		lo = minf(lo, p.x)
+		hi = maxf(hi, p.x)
+	var out := Vector2i.ZERO
+	for i in pos.size():
+		if chem[i * 4 + 2] == 0:
+			continue
+		if pos[i].x < (lo + hi) * 0.5:
+			out.x = 1
+		else:
+			out.y = 1
+	return out
+
+
+## Live fragments Task 6: a fragment's look (per-vertex CUSTOM0) carries the fire at the lit end only, and a
+## resting fragment's bytes never change.
+func fragment_look_checks() -> void:
+	var w := VoxelWorld.new()
+	w.bounds_size = Vector3i(4, 4, 4)
+	w.cell_size = 0.5
+	w.material_set = wood_set(1)
+	root.add_child(w)
+	w.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3) # ground, top y = 2
+	w.build_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(6, 0.5, 0.5), 1) # a 12 m wooden bar
+	w.build_box(Transform3D(Basis(), Vector3(16, 3, 4)), Vector3(4, 0.5, 0.5), 1) # a second bar, away from the fire
+	var v := VoxelViewer.new()
+	v.position = Vector3(16, 8, 16)
+	root.add_child(v)
+	check(await await_ready(w, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fraglook: the bars are ready")
+	# The long bar, torn resting, then its low x end lit from inside: the look must follow the cells, not the body.
+	var f: VoxelFragment = w.tear_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(6, 0.5, 0.5), 0)
+	check(f != null, "fraglook: the long bar was torn")
+	if f != null:
+		var b := Node3D.new()
+		b.position = f.get_center()
+		root.add_child(b)
+		w.track_fragment(f, b)
+		w.add_element_sphere(f.get_center() + Vector3(look_low_x(f) + 0.5, 0.0, 0.0), 0.4,
+			{"temperature": 600.0, "fire_strength": 1.0}, 6.0)
+		var shown := await await_chem(2.0, func() -> bool: return look_fire_ends(f) == Vector2i(1, 0))
+		var ends := look_fire_ends(f)
+		check(shown and ends.x > 0, "fraglook: within 2 s the lit end's vertices carry fire")
+		check(ends.y == 0, "fraglook: every vertex at the far end stays dark (ends %s)" % ends)
+		b.queue_free()
+	# A resting bar: its bytes must not change at all over 2 s.
+	var r: VoxelFragment = w.tear_box(Transform3D(Basis(), Vector3(16, 3, 4)), Vector3(4, 0.5, 0.5), 0)
+	check(r != null, "fraglook: the resting bar was torn")
+	if r != null:
+		var rb := Node3D.new()
+		rb.position = r.get_center()
+		root.add_child(rb)
+		w.track_fragment(r, rb)
+		await process_frame # its first snapshot
+		var before: PackedByteArray = r.get_vertex_chemistry()
+		check(before.size() > 0 and before.size() % 4 == 0, "fraglook: the resting fragment has per-vertex chemistry (%d bytes)" % before.size())
+		await await_seconds(2.0)
+		check(before == r.get_vertex_chemistry(), "fraglook: the resting fragment's bytes do not change over 2 s")
+		rb.queue_free()
+	w.free()
+	v.free()
+
+
+## Live fragments Task 2: carving, splitting, box collision, tear_box, signals and the worker jobs.
+func fragment_checks() -> void:
+	# Builds a block of stone at `at` and tears a `half`-sized slab out of it. The block is only as thick as the
+	# slab, so a ball that falls through the slab falls into open air below.
+	var make_slab := func(w: VoxelWorld, at: Vector3, half: Vector3) -> VoxelFragment:
+		w.build_box(Transform3D(Basis(), at), Vector3(half.x + 2.0, half.y, half.z + 2.0), 3)
+		return w.tear_box(Transform3D(Basis(), at), half, 0)
+	# Puts a fragment on a body, tracks it and gives it collision.
+	var spawn := func(w: VoxelWorld, f: VoxelFragment, at: Vector3, frozen: bool) -> RigidBody3D:
+		var body := RigidBody3D.new()
+		body.mass = maxf(f.get_volume() * 8.0, 1.0)
+		var mi := MeshInstance3D.new()
+		mi.mesh = f.get_mesh()
+		body.add_child(mi)
+		body.position = at
+		body.freeze = frozen
+		root.add_child(body)
+		w.track_fragment(f, body)
+		f.update_body(body)
+		return body
+	# A 0.5 m ball at `from`.
+	var drop := func(from: Vector3) -> RigidBody3D:
+		var ball := RigidBody3D.new()
+		var cs := CollisionShape3D.new()
+		cs.shape = SphereShape3D.new()
+		ball.add_child(cs)
+		ball.position = from
+		root.add_child(ball)
+		return ball
+
+	# --- a ball rests on an uncarved slab, then falls through a 1 m hole dug in it ---
+	var w1 := VoxelWorld.new()
+	w1.bounds_size = Vector3i(8, 4, 8)
+	w1.cell_size = 0.5
+	root.add_child(w1)
+	var at1 := Vector3(16, 8, 16)
+	var slab1 := make_slab.call(w1, at1, Vector3(4, 0.5, 2)) as VoxelFragment
+	check(slab1 != null and slab1.get_volume() > 30.0, "fragment: tear_box cuts a slab (%.2f m³)" % (slab1.get_volume() if slab1 else 0.0))
+	var body1 := spawn.call(w1, slab1, slab1.get_center(), true) as RigidBody3D
+	var ball1 := drop.call(at1 + Vector3(0, 6, 0)) as RigidBody3D
+	await settle(180)
+	check(absf(ball1.position.y - (at1.y + 1.0)) < 0.1, "fragment: an uncarved slab rests the ball (y = %.2f)" % ball1.position.y)
+	ball1.free()
+	var changes1 := [0]
+	w1.fragment_changed.connect(func(_f: VoxelFragment, _r: Dictionary) -> void: changes1[0] += 1)
+	var res1: Dictionary = slab1.dig_sphere(at1, 1.0, 0)
+	check(res1.get("changed", false), "fragment: a dig changes the slab")
+	check(await await_chem(5.0, func() -> bool: return changes1[0] >= 1), "fragment: fragment_changed fires once per dig")
+	slab1.update_body(body1) # the game rewrites the body's shapes when the fragment changes
+	check(slab1.get_collision_boxes().size() > 1, "fragment: the boxes show the hole (%d)" % slab1.get_collision_boxes().size())
+	check(slab1.get_density(at1) < 0.5, "fragment: the mesh and the hole agree (density %.2f)" % slab1.get_density(at1))
+	var ball2 := drop.call(at1 + Vector3(0, 6, 0)) as RigidBody3D
+	await settle(180)
+	check(ball2.position.y < at1.y - 0.5, "fragment: the ball falls through the hole (y = %.2f)" % ball2.position.y)
+	ball2.free()
+	var miss: Dictionary = slab1.dig_sphere(at1 + Vector3(50, 0, 0), 0.5, 0)
+	check(not miss.get("changed", true), "fragment: a dig that misses changes nothing")
+	await process_frame
+	await process_frame
+	check(changes1[0] == 1, "fragment: a miss fires no fragment_changed (%d)" % changes1[0])
+	body1.free()
+	w1.free()
+
+	# --- the hole follows a body turned and moved, and a body scaled by 2 is treated as unscaled ---
+	var w2 := VoxelWorld.new()
+	w2.bounds_size = Vector3i(8, 4, 8)
+	w2.cell_size = 0.5
+	root.add_child(w2)
+	var at2 := Vector3(16, 8, 16)
+	var slab2 := make_slab.call(w2, at2, Vector3(3, 0.5, 3)) as VoxelFragment
+	var body2 := spawn.call(w2, slab2, at2, true) as RigidBody3D
+	body2.rotation_degrees.y = 40.0
+	body2.position = Vector3(20, 10, 20)
+	var pin2 := body2.global_transform * Vector3(1.0, 0, 0)
+	var pout2 := body2.global_transform * Vector3(2.5, 0, 0)
+	slab2.dig_sphere(pin2, 1.0, 0)
+	check(slab2.get_density(pin2) < 0.5, "fragment: a turned body's hole follows it (%.2f)" % slab2.get_density(pin2))
+	check(slab2.get_density(pout2) > 0.5, "fragment: outside the turned body's hole is solid (%.2f)" % slab2.get_density(pout2))
+	var at3 := Vector3(40, 8, 16)
+	var slab3 := make_slab.call(w2, at3, Vector3(3, 0.5, 3)) as VoxelFragment
+	var body3 := spawn.call(w2, slab3, at3, true) as RigidBody3D
+	body3.scale = Vector3(2, 2, 2)
+	slab3.dig_sphere(body3.global_position, 1.0, 0)
+	check(slab3.get_density(body3.global_position + Vector3(0.9, 0, 0)) < 0.5, "fragment: a body scaled by 2 is treated as unscaled (inside)")
+	check(slab3.get_density(body3.global_position + Vector3(1.5, 0, 0)) > 0.5, "fragment: a body scaled by 2 is treated as unscaled (outside)")
+	body2.free()
+	body3.free()
+	w2.free()
+
+	# --- the same on a VoxelWorld that is itself moved and turned ---
+	var w2r := VoxelWorld.new()
+	w2r.bounds_size = Vector3i(8, 4, 8)
+	w2r.cell_size = 0.5
+	w2r.position = Vector3(5, 0, -5)
+	w2r.rotation_degrees.y = 30.0
+	root.add_child(w2r)
+	var at4 := Vector3(16, 8, 16)
+	var slab4 := make_slab.call(w2r, at4, Vector3(3, 0.5, 3)) as VoxelFragment
+	var c4 := slab4.get_center()
+	var body4 := spawn.call(w2r, slab4, c4, true) as RigidBody3D
+	slab4.dig_sphere(c4, 1.0, 0)
+	check(slab4.get_density(c4) < 0.5, "fragment: a moved and turned world's hole follows the global point")
+	var com4 := slab4.get_center_of_mass()
+	check(slab4.get_density(body4.global_transform * (com4 + Vector3(0.5, 0, 0))) > 0.5, "fragment: outside the moved world's hole is solid")
+	body4.free()
+	w2r.free()
+
+	# --- cutting a slab fires fragment_split with one piece and conserves volume ---
+	var w4 := VoxelWorld.new()
+	w4.bounds_size = Vector3i(8, 4, 8)
+	w4.cell_size = 0.5
+	root.add_child(w4)
+	var at5 := Vector3(16, 8, 16)
+	var slab5 := make_slab.call(w4, at5, Vector3(4, 0.5, 2)) as VoxelFragment
+	var body5 := spawn.call(w4, slab5, slab5.get_center(), true) as RigidBody3D
+	var start5 := slab5.get_volume()
+	var pieces5: Array = []
+	var results5: Array = []
+	w4.fragment_split.connect(func(_f: VoxelFragment, ps: Array) -> void: pieces5.append_array(ps))
+	w4.fragment_changed.connect(func(_f: VoxelFragment, r: Dictionary) -> void: results5.append(r))
+	slab5.dig_box(Transform3D(Basis(), at5), Vector3(0.25, 1.0, 3.0), 0, false)
+	check(await await_chem(5.0, func() -> bool: return pieces5.size() >= 1), "fragment: cutting fires fragment_split")
+	check(pieces5.size() == 1, "fragment: one cut gives one piece (%d)" % pieces5.size())
+	var piece5: VoxelFragment = pieces5[0]
+	var removed5 := 0.0
+	for r in results5:
+		removed5 += (r as Dictionary).get("volume", 0.0)
+	check(absf(slab5.get_volume() + piece5.get_volume() + removed5 - start5) < start5 * 0.02,
+		"fragment: volume is conserved (%.2f + %.2f + %.2f vs %.2f)" % [slab5.get_volume(), piece5.get_volume(), removed5, start5])
+	body5.free()
+	w4.free()
+
+	# --- two cutting digs in one frame give two distinct pieces, volume conserved ---
+	var w5 := VoxelWorld.new()
+	w5.bounds_size = Vector3i(8, 4, 8)
+	w5.cell_size = 0.5
+	root.add_child(w5)
+	var at6 := Vector3(16, 8, 16)
+	var slab6 := make_slab.call(w5, at6, Vector3(4, 0.5, 2)) as VoxelFragment
+	var body6 := spawn.call(w5, slab6, slab6.get_center(), true) as RigidBody3D
+	var start6 := slab6.get_volume()
+	var pieces6: Array = []
+	var results6: Array = []
+	w5.fragment_split.connect(func(_f: VoxelFragment, ps: Array) -> void: pieces6.append_array(ps))
+	w5.fragment_changed.connect(func(_f: VoxelFragment, r: Dictionary) -> void: results6.append(r))
+	slab6.dig_box(Transform3D(Basis(), at6 + Vector3(-2, 0, 0)), Vector3(0.25, 1.0, 3.0), 0, false)
+	slab6.dig_box(Transform3D(Basis(), at6 + Vector3(2, 0, 0)), Vector3(0.25, 1.0, 3.0), 0, false)
+	check(await await_chem(5.0, func() -> bool: return pieces6.size() >= 2), "fragment: two cuts in one frame fire two splits")
+	check(pieces6.size() == 2, "fragment: two cuts give two pieces (%d)" % pieces6.size())
+	var uniq := {}
+	for p in pieces6:
+		uniq[(p as VoxelFragment).get_instance_id()] = true
+	check(uniq.size() == 2, "fragment: the two pieces are distinct")
+	var removed6 := 0.0
+	for r in results6:
+		removed6 += (r as Dictionary).get("volume", 0.0)
+	var kept6 := slab6.get_volume()
+	for p in pieces6:
+		kept6 += (p as VoxelFragment).get_volume()
+	check(absf(kept6 + removed6 - start6) < start6 * 0.02,
+		"fragment: two cuts conserve volume (%.2f + %.2f vs %.2f)" % [kept6, removed6, start6])
+	body6.free()
+	w5.free()
+
+	# --- digging everything reports empty once; the next dig changes nothing ---
+	var w6 := VoxelWorld.new()
+	w6.bounds_size = Vector3i(8, 4, 8)
+	w6.cell_size = 0.5
+	root.add_child(w6)
+	var at7 := Vector3(16, 8, 16)
+	var slab7 := make_slab.call(w6, at7, Vector3(2, 0.5, 2)) as VoxelFragment
+	var body7 := spawn.call(w6, slab7, slab7.get_center(), true) as RigidBody3D
+	var changes7 := [0]
+	var last7: Array = [{}]
+	w6.fragment_changed.connect(func(_f: VoxelFragment, r: Dictionary) -> void:
+		changes7[0] += 1
+		last7[0] = r)
+	var res7: Dictionary = slab7.dig_box(Transform3D(Basis(), at7), Vector3(10, 10, 10), 0, false)
+	check(res7.get("empty", false), "fragment: digging everything reports empty")
+	check(await await_chem(5.0, func() -> bool: return changes7[0] >= 1), "fragment: the empty change fires")
+	check((last7[0] as Dictionary).get("empty", false), "fragment: fragment_changed carries empty")
+	var res7b: Dictionary = slab7.dig_sphere(at7, 1.0, 0)
+	check(not res7b.get("changed", true), "fragment: the next dig on an empty fragment changes nothing")
+	body7.free()
+	w6.free()
+
+	# --- freeing the body the frame after a dig, and reset() inside a handler, are quiet ---
+	var w7 := VoxelWorld.new()
+	w7.bounds_size = Vector3i(8, 4, 8)
+	w7.cell_size = 0.5
+	root.add_child(w7)
+	var at8 := Vector3(16, 8, 16)
+	var slab8 := make_slab.call(w7, at8, Vector3(2, 0.5, 2)) as VoxelFragment
+	var body8 := spawn.call(w7, slab8, at8, true) as RigidBody3D
+	slab8.dig_sphere(at8, 1.0, 0)
+	body8.queue_free()
+	for i in 60:
+		await process_frame
+	check(true, "fragment: freeing the body the frame after a dig is quiet")
+	w7.free()
+
+	var w7b := VoxelWorld.new()
+	w7b.bounds_size = Vector3i(8, 4, 8)
+	w7b.cell_size = 0.5
+	root.add_child(w7b)
+	var at9 := Vector3(16, 8, 16)
+	var slab9 := make_slab.call(w7b, at9, Vector3(2, 0.5, 2)) as VoxelFragment
+	var body9 := spawn.call(w7b, slab9, at9, true) as RigidBody3D
+	var resets := [0]
+	w7b.fragment_changed.connect(func(_f: VoxelFragment, _r: Dictionary) -> void:
+		resets[0] += 1
+		w7b.reset())
+	slab9.dig_sphere(at9, 1.0, 0)
+	for i in 60:
+		await process_frame
+	check(true, "fragment: reset() inside fragment_changed does not crash")
+	body9.free()
+	w7b.free()
+
+	# --- a carved slab lying on the ground stays put ---
+	var w8 := VoxelWorld.new()
+	w8.bounds_size = Vector3i(8, 4, 8)
+	w8.cell_size = 0.5
+	root.add_child(w8)
+	w8.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(10, 1, 10), 3) # ground, top y = 2
+	var view8 := VoxelViewer.new()
+	view8.position = Vector3(16, 6, 16)
+	root.add_child(view8)
+	check(await await_ready(w8, AABB(Vector3(10, 0, 10), Vector3(12, 6, 12))), "fragment: the carved-slab ground is ready")
+	var at10 := Vector3(16, 2.5, 16)
+	var slab10 := make_slab.call(w8, at10, Vector3(2, 0.5, 2)) as VoxelFragment
+	var box10 := slab10.get_mesh().get_aabb()
+	var rest10 := Vector3(16, 2.0 - box10.position.y + 0.02, 20) # clear ground, bottom on the surface
+	var body10 := spawn.call(w8, slab10, rest10, false) as RigidBody3D
+	slab10.dig_sphere(rest10 + Vector3(1, 0, 0), 0.5, 0) # off-centre, so the slab keeps its support
+	await await_chem(5.0, func() -> bool: return slab10.get_collision_boxes().size() > 0)
+	slab10.update_body(body10) # the carved boxes replace the hull
+	await settle(240) # settle onto the boxes first
+	var p0 := body10.global_position
+	await settle(120)
+	check(body10.global_position.distance_to(p0) < 0.05, "fragment: a carved slab at rest stays put (%.3f m)" % body10.global_position.distance_to(p0))
+	body10.free()
+	view8.free()
+	w8.free()
+
+	# --- update_body keeps velocity and is idempotent ---
+	var w9 := VoxelWorld.new()
+	w9.bounds_size = Vector3i(8, 4, 8)
+	w9.cell_size = 0.5
+	root.add_child(w9)
+	var at11 := Vector3(16, 8, 16)
+	var slab11 := make_slab.call(w9, at11, Vector3(2, 0.5, 2)) as VoxelFragment
+	var body11 := RigidBody3D.new()
+	root.add_child(body11)
+	body11.linear_velocity = Vector3(1, 2, 3)
+	slab11.update_body(body11)
+	var n1 := PhysicsServer3D.body_get_shape_count(body11.get_rid())
+	slab11.update_body(body11)
+	var n2 := PhysicsServer3D.body_get_shape_count(body11.get_rid())
+	check(body11.linear_velocity.distance_to(Vector3(1, 2, 3)) < 0.01, "fragment: update_body keeps linear_velocity")
+	check(n1 == n2 and n1 >= 1, "fragment: update_body twice leaves the shape count (%d, %d)" % [n1, n2])
+	body11.free()
+	w9.free()
+
+	# --- fragments_touch and get_fragments_in ---
+	var w10 := VoxelWorld.new()
+	w10.bounds_size = Vector3i(8, 4, 8)
+	w10.cell_size = 0.5
+	root.add_child(w10)
+	var atA := Vector3(14, 8, 16)
+	var atB := Vector3(16, 8, 16)
+	var fa := make_slab.call(w10, atA, Vector3(1, 0.5, 1)) as VoxelFragment
+	var fb := make_slab.call(w10, atB, Vector3(1, 0.5, 1)) as VoxelFragment
+	var ba := spawn.call(w10, fa, atA, true) as RigidBody3D
+	var bb := spawn.call(w10, fb, atB, true) as RigidBody3D
+	check(w10.fragments_touch(fa, fb), "fragment: two slabs placed flush touch")
+	var in10: Array = w10.get_fragments_in(AABB(Vector3(10, 6, 10), Vector3(10, 4, 10)))
+	check(in10.size() == 2, "fragment: get_fragments_in finds both slabs (%d)" % in10.size())
+	fa.dig_box(Transform3D(Basis(), atA + Vector3(1, 0, 0)), Vector3(0.6, 1.0, 1.5), 0, false) # the whole touching face
+	check(not w10.fragments_touch(fa, fb), "fragment: digging the touching part away breaks contact")
+	ba.free()
+	bb.free()
+	w10.free()
+
+	# --- merging after carving keeps the hole ---
+	var w11 := VoxelWorld.new()
+	w11.bounds_size = Vector3i(8, 4, 8)
+	w11.cell_size = 0.5
+	root.add_child(w11)
+	var at12 := Vector3(16, 8, 16)
+	var slab12 := make_slab.call(w11, at12, Vector3(2, 0.5, 2)) as VoxelFragment
+	var body12 := spawn.call(w11, slab12, slab12.get_center(), true) as RigidBody3D
+	slab12.dig_sphere(at12 + Vector3(0.5, 0, 0), 0.75, 0)
+	var merged := w11.merge_fragment(slab12, Transform3D(Basis(), at12))
+	check(merged.get("changed", false), "fragment: merging after carving changes the terrain")
+	check(w11.get_density(at12 + Vector3(0.5, 0, 0)) < 0.5, "fragment: the carved hole survives the merge (%.2f)" % w11.get_density(at12 + Vector3(0.5, 0, 0)))
+	body12.free()
+	w11.free()
+
+	# --- merging a piece cut from a carved slab keeps the hole ---
+	var w14 := VoxelWorld.new()
+	w14.bounds_size = Vector3i(8, 4, 8)
+	w14.cell_size = 0.5
+	root.add_child(w14)
+	var at14 := Vector3(16, 8, 16)
+	var slab14 := make_slab.call(w14, at14, Vector3(4, 0.5, 2)) as VoxelFragment
+	var body14 := spawn.call(w14, slab14, slab14.get_center(), true) as RigidBody3D
+	slab14.dig_sphere(at14 + Vector3(1.5, 0, 0), 0.75, 0) # the hole, in the part that stays
+	var pieces14: Array = []
+	w14.fragment_split.connect(func(_f: VoxelFragment, ps: Array) -> void: pieces14.append_array(ps))
+	slab14.dig_box(Transform3D(Basis(), at14), Vector3(0.25, 1.0, 3.0), 0, false) # cut the left part off
+	check(await await_chem(5.0, func() -> bool: return pieces14.size() >= 1), "fragment: the cut gives a piece to merge")
+	var piece14: VoxelFragment = pieces14[0]
+	var merged14 := w14.merge_fragment(piece14, body14.global_transform)
+	check(merged14.get("changed", false), "fragment: merging a split piece changes the terrain")
+	check(w14.get_density(at14 + Vector3(1.5, 0, 0)) < 0.5, "fragment: the hole survives merging a split piece (%.2f)" % w14.get_density(at14 + Vector3(1.5, 0, 0)))
+	body14.free()
+	w14.free()
+
+	# --- an untracked fragment refuses a dig ---
+	var w12 := VoxelWorld.new()
+	w12.bounds_size = Vector3i(8, 4, 8)
+	w12.cell_size = 0.5
+	root.add_child(w12)
+	var at13 := Vector3(16, 8, 16)
+	var slab13 := make_slab.call(w12, at13, Vector3(2, 0.5, 2)) as VoxelFragment
+	var r12: Dictionary = slab13.dig_sphere(at13, 1.0, 0)
+	check(not r12.get("changed", true), "fragment: an untracked fragment refuses a dig (changed %s)" % r12.get("changed", true))
+	w12.free()
+
+	# --- tear_box rejects a half extent over 8 m ---
+	var w13 := VoxelWorld.new()
+	w13.bounds_size = Vector3i(8, 4, 8)
+	w13.cell_size = 0.5
+	root.add_child(w13)
+	w13.build_box(Transform3D(Basis(), Vector3(16, 8, 16)), Vector3(10, 2, 10), 3)
+	var bad: VoxelFragment = w13.tear_box(Transform3D(Basis(), Vector3(16, 8, 16)), Vector3(8.5, 1, 1), 0)
+	check(bad == null, "fragment: tear_box rejects a half extent over 8 m")
+	w13.free()
 
 
 func _initialize() -> void:
@@ -1623,7 +2706,7 @@ func _initialize() -> void:
 	var f9: VoxelFragment = c9.tear_sphere(Vector3(16, 5, 16), 1.2, 0)
 	check(f9 != null and f9.is_burning(), "chemistry: the torn fragment is burning")
 	if f9 != null:
-		check(f9.get_temperature() > 250.0 and f9.get_chem_color().b > 0.0, "chemistry: the fragment carries its heat and fire colour")
+		check(f9.get_temperature() > 250.0, "chemistry: the fragment carries its heat")
 		var b9 := Node3D.new()
 		b9.position = f9.get_center()
 		root.add_child(b9)
@@ -1768,6 +2851,9 @@ func _initialize() -> void:
 	c13.free()
 	cv13.free()
 
+	await fragment_chem_checks()
+	await fragment_look_checks()
+	await fragment_checks()
 	await water_checks()
 	await demo_checks()
 

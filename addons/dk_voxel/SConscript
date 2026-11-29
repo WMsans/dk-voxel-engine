@@ -53,6 +53,8 @@ sources = [obj.File(name) for name in (
 	"core/sdf_grid.cpp",
 	"core/voxel_chunks.cpp",
 	"core/voxel_chemistry.cpp",
+	"core/fragment_core.cpp",
+	"core/voxel_fragment.cpp",
 	"core/voxel_far.cpp",
 	"core/voxel_materials.cpp",
 	"core/voxel_mesher.cpp",
@@ -66,6 +68,6 @@ sources = [obj.File(name) for name in (
 	"terrain/level_terrain.cpp",
 	"terrain/terrain_resources.cpp",
 )]
-chem_sources = ["src/core/chemistry/sim.cpp"] + ["src/core/chemistry/rules/" + f.name for f in rule_files] + ["build/gen/chem_registry.gen.cpp"]
+chem_sources = ["src/core/chemistry/sim.cpp", "src/core/chemistry/sim_set.cpp"] + ["src/core/chemistry/rules/" + f.name for f in rule_files] + ["build/gen/chem_registry.gen.cpp"]
 sources += [obj.File(name[len("src/"):]) if name.startswith("src/core/") else here.File(name) for name in chem_sources]
 Return("sources", "src", "chem_sources")

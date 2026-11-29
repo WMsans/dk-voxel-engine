@@ -114,22 +114,65 @@ cell vanish, so scale small props up. The demo plants the anime-tree-rendering t
 
 ### Tearing terrain off and fusing it back
 
-`tear_sphere(center, radius, power)` cuts a rough ball out of the terrain and returns a `VoxelFragment`: its
-voxels, a mesh centred on its centre of mass, `get_center()`, `get_volume()` and `get_materials()` (shaped like
-an edit's `removed`). It returns null if the ball held almost nothing breakable. Put the mesh on any body with
-`get_fragment_material()`, which keeps the texture on the moving mesh. `merge_fragment(fragment, transform)`
-builds the fragment back into the terrain at any position and rotation, keeping its materials.
-`demo/voxel_grab.gd` is the full carry, throw, shatter and fuse loop.
+`tear_sphere(center, radius, power)` cuts a rough ball out of the terrain and returns a `VoxelFragment`;
+`tear_box(transform, half_extents, power)` cuts a box (half extents up to 8 m) for the cutting tools and flat
+slabs. A fragment is a live voxel object, not a frozen mesh: its own voxels at the world's cell size, hardness
+and inner materials, a mesh in its own frame centred on the centre of mass at tear time, and `get_volume()`,
+`get_materials()` (shaped like an edit's `removed`), `get_center()` and `get_center_of_mass()`. Both return null
+if the shape held almost nothing breakable. Put the mesh on any body with `get_fragment_material()`, which
+keeps the texture on the moving mesh; the body is what places the piece, the mesh stays in the piece's frame.
+
+`track_fragment(fragment, node)` hands the piece to the chemistry layer and follows that node from then on:
+carving, burning and querying all map through the node's transform, so a piece works at any position and
+rotation, also while welded inside a moving assembly. Carve it with the shapes the world takes:
 
 ```gdscript
 var chunk := world.tear_sphere(hit.position, 2.0, 1)
+world.track_fragment(chunk, body)
 body.position = chunk.get_center()
 mesh_instance.mesh = chunk.get_mesh()
 mesh_instance.material_override = world.get_fragment_material()
-shape.shape = chunk.get_mesh().create_convex_shape()
-# ...later, wherever the body ended up:
-world.merge_fragment(chunk, body.global_transform)
+chunk.update_body(body) # the hull while uncarved, its merged boxes after the first dig
+
+var r := chunk.dig_sphere(hit.position, 1.6, 1) # same result dictionary as world.dig_sphere
+chunk.dig_box(Transform3D(Basis(Vector3.UP, 1.2), at), Vector3(2, 1, 0.5), 1)
+for f in world.get_fragments_in(bomb_box): # a bomb: the terrain and the loose pieces
+	f.dig_sphere(bomb_at, 2.0, 2)
 ```
+
+Coordinates are global. A dig returns `changed`, `removed` (per material id, m³), `volume` and `empty` (no
+solid cell left); hardness and inner materials behave as on terrain. A tracked body's scale is ignored: the
+piece is carved and placed by the node's position and rotation only, so scale the mesh, not the body. There is no
+fragment build or smooth yet: welding is how players add. `fragment_changed(fragment, result)` fires once the new
+mesh and its collision boxes are both ready, after an edit or after a chemistry batch with
+`result["chemistry"] == true`. Call
+`fragment.update_body(body)` there and set the body's mesh: it rewrites the body's shapes from the fragment in one
+off-space pass, so no physics step sees the body half-rewritten. A piece welded into a tk_build assembly needs
+`BondServer.refresh_parts(parts)` from the game after that, which re-copies the parts' shapes into the assembly.
+
+After every removal the solid cells are grouped by face connectivity. The largest group stays; every other group
+of 8 cells or more becomes a new `VoxelFragment` in the same frame, with its cells' chemistry; smaller groups are
+deleted and counted in `removed`. `fragment_split(fragment, pieces)` hands the pieces over — put them on bodies at
+the old transform. `world.fragments_touch(a, b)` is the contact test, so a game re-bonds each former neighbour to
+whichever piece it still touches and drops the bonds the cut took away. A piece carved to nothing returns
+`empty`, or emits `fragment_burned_out` when chemistry emptied it.
+
+Collision is the mesh's convex hull until the first change, then greedy merged boxes over the solid samples
+(`get_collision_boxes()`, boxes in the piece's frame): holes exact to one cell, 8 boxes for an 8×4×1 m wall with
+a hole, 155 for a 4 m ball, about 30 µs to compute. Round pieces therefore get stepped collision under a smooth
+mesh.
+
+`merge_fragment(fragment, transform)` builds the live volume back into the terrain at any position and rotation,
+keeping its materials and its cells' chemical state (it untracks the piece itself). `demo/voxel_grab.gd` is the
+full carry, throw, carve, split and fuse loop; `demo/bomb.gd` carves the loose pieces a blast reaches;
+`demo/voxel_tools.gd` carves whichever the crosshair hits.
+
+What it does not do, all deliberate: a round piece's collision is stepped boxes under a smooth mesh; `BondServer`
+(tk_build) has no anchor, so an assembly cannot be anchored to the world yet; there is no networking — every
+change to a piece goes through one per-fragment cell-change list, the single place a later sync would listen; a
+piece released with `release_fragment` keeps its voxels and volume but loses its chemistry, so the game frees its
+body itself; and a tracked piece's chemistry storage is per active chunk (99 KB per 16³ chunk of 0.5 m cells),
+which is why a piece up to about 2 m radius fits one.
 
 ### Reacting to the world
 
@@ -211,30 +254,44 @@ smoke, as `demo/voxel_flames.gd` uses it. `chemistry_enabled` turns the layer of
 
 ### Fragments
 
-A torn piece takes part as one chemical body, not per voxel. `track_fragment(fragment, node)` follows the
-body that carries it and writes the piece's state back on the fragment; the game frees the body when
-`fragment_burned_out` fires. Its properties are those of its dominant material by volume. While tracked it
-exchanges with the terrain as a sphere at its centre: hot or burning it lights the grass it lands on, and
-dropped into a fire it heats up. `merge_fragment` writes the fragment's state into the cells it builds, so
-a burning chunk fused into a wall keeps burning there; call `untrack_fragment` first. A torn burning piece
-gets a whole `burn_duration`, not the mean remaining burn time of the cells it came from: the snapshot
-carries fire strength, not each cell's remaining burn.
+A torn piece is chemistry of its own: one small volume per tracked piece with its own `Sim`, so every cell of it
+heats, wets, burns, carries charge and crosses phase thresholds with the same rule files the terrain uses.
+`track_fragment(fragment, node)` is all it takes; `untrack_fragment` (or freeing the node) stops it, and
+`release_fragment(fragment)` despawns a piece: it untracks it and drops its chemistry, so its fire stops and
+`get_stats()` no longer counts it. A piece outside every viewer's `chemistry_distance` has none of its cells
+stepped, but it still pays its per-piece tick setup (the bounds and zone conversion the at-rest figures in
+`benchmarks/README.md` measure).
+
+Heat, fire and charge cross between touching pieces and between pieces and terrain: flush faces couple at any
+relative rotation or grid offset, and surfaces one cell (0.5 m) apart never conduct. What crosses is declared in
+the rule files with `DKV_CHEM_CONTACT`, so a piece dropped in a fire heats up, a burning one lights the grass it
+lands on, and a charge front runs across a welded mast. The world's cell cap covers terrain and pieces together.
+
+Queries: `get_temperature()`, `get_wetness()` and `get_charge()` are means over the piece's solid cells and
+`is_burning()` is true while any cell burns; `get_chemistry(global_pos)` gives the fields at a point, with the
+same keys as `world.get_chemistry`; `get_burning_points` includes fragment cells. A fragment draws its own state
+through per-vertex data (the mesh's `CUSTOM0`, refreshed at 2 Hz while a cell of it is active), which the
+`VOXEL_FRAGMENT` shader variant reads. Every query covers every viewer's zone, so a host serving four players
+answers correctly around each of them; only the shader's state cube follows the viewer nearest the camera.
 
 ```gdscript
 world.track_fragment(chunk, body)
-body.position = chunk.get_center()
-mesh.material_override = world.get_fragment_material()
-mesh.set_instance_shader_parameter(&"chem_instance", chunk.get_chem_color())
-# later: world.merge_fragment(chunk, body.global_transform) after world.untrack_fragment(chunk)
+chunk.update_body(body)
+print(chunk.get_chemistry(flame_tip), chunk.is_burning())
+# later: world.merge_fragment(chunk, body.global_transform)   # it untracks the piece itself
 ```
 
-`demo/voxel_grab.gd` is the working loop; `demo/voxel_tools.gd` keys 7/8/9/0 are fire, frost, splash and
-lightning, and `demo/materials.tres` has the demo's chemistry values.
+`merge_fragment` writes the piece's live per-cell state into the cells it builds, so a burning chunk fused into a
+wall keeps burning there. A burning piece loses cells one by one and emits `fragment_burned_out` when the last
+one is gone — the game frees the body then. `flood_height` (a global y, NaN = none, the default) puts every cell
+below it under water: soaked, not ignitable, and put out while burning, pieces included. It activates nothing by
+itself, so a submerged floor costs nothing. The demo's keys 7/8/9/0 are fire, frost, splash and lightning, and
+`demo/materials.tres` has the demo's chemistry values.
 
 ### Adding a state
 
 A state and its rules are one C++ file in `src/core/chemistry/rules/`, named with a numeric prefix. The
-build globs that folder, scans each file for the two macros and generates `build/gen/chem_registry.gen.{h,cpp}`,
+build globs that folder, scans each file for the macros and generates `build/gen/chem_registry.gen.{h,cpp}`,
 so no shared registry is edited. Rules run in file-name order (rename a file to reorder them); fields are
 indexed in the same order, by appearance within a file.
 
@@ -261,6 +318,24 @@ what an element's `values` dictionary takes, so `world.add_element_sphere(p, 2.0
 with no API change. A state that needs per-material data also adds that property to `VoxelMaterialDef` (the
 single place a material is described), to `chem::MaterialProps` and to `apply_chem_props` (which copies one
 to the other); the demo's values are examples.
+
+What crosses between touching grids — terrain to terrain, piece to piece, piece to terrain — is declared in the
+same files with a third macro, so a new state couples across contacts without touching the contact pass:
+
+```cpp
+// from src/core/chemistry/rules/10_temperature.cpp
+static void temperature_pair(const ContactCell &from, const ContactCell &to, ContactOut &out, float dt) {
+	const float k = std::min(from.p.thermal_conductivity, to.p.thermal_conductivity) * dt;
+	out.pull(F_temperature, from.v ? from.v[F_temperature] : 0.0f, std::min(k, to.p.heat_capacity / 6) / to.p.heat_capacity);
+}
+
+DKV_CHEM_CONTACT(temperature, 1, temperature_pair, nullptr); // field, passes, pair fn, after fn
+```
+
+The pair function reads both cells' old values and writes only through `out`, so the exchange is symmetric and
+does not depend on which grid the pass walked first. `passes` runs it again in one tick (charge uses 4 so a front
+crosses several joints per tick); `after` runs once per receiving grid after its writes (charge sweeps the
+front there). The build's generator collects all three macros; nothing else is edited.
 
 ### BotW evidence
 

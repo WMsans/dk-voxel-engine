@@ -4,6 +4,7 @@ extends Node
 ##   G tear off / pick up a loose chunk / drop   LMB throw   RMB fuse into the aimed surface
 ## A hard impact shatters a chunk (reported through tools.dug). A chunk left too far away, or over the
 ## max_loose cap, fuses into the terrain where it lies: terrain collision only exists near the player.
+## A chunk the tools cut in two drops its piece as a new loose chunk at the parent's transform and speed.
 
 signal torn(result: Dictionary, at: Vector3, force: float, radius: float) ## connect VoxelDebris.burst
 
@@ -39,6 +40,8 @@ class Chunk:
 
 func _ready() -> void:
 	world.fragment_burned_out.connect(_on_burned_out)
+	world.fragment_changed.connect(_on_changed)
+	world.fragment_split.connect(_on_split)
 
 
 func is_holding() -> bool:
@@ -122,9 +125,7 @@ func _physics_process(dt: float) -> void:
 		var b := camera.global_basis
 		var to := camera.global_position + b.y * (_held.radius + 0.8) - b.z * (_held.radius + 0.5) # overhead, clear of the crosshair
 		_held.body.global_position = _held.body.global_position.lerp(to, 1.0 - exp(-14.0 * dt))
-		_show_chem(_held)
 	for c in _loose.duplicate():
-		_show_chem(c)
 		c.age += dt
 		if c.age > IMPACT_GRACE and (c.velocity - c.body.linear_velocity).length() > shatter_speed:
 			_shatter(c)
@@ -151,9 +152,39 @@ func _on_burned_out(f: VoxelFragment) -> void:
 			c.body.queue_free()
 
 
-## A chunk's whole-body chemistry drives its shader look (heat, fire, wetness, charge).
-func _show_chem(c: Chunk) -> void:
-	c.mesh.set_instance_shader_parameter(&"chem_instance", c.fragment.get_chem_color())
+## A carve landed on a chunk we carry: its mesh and collision follow the new surface (hull, then merged boxes).
+func _on_changed(f: VoxelFragment, result: Dictionary) -> void:
+	var c := _chunk_of(f)
+	if c == null:
+		return
+	if result.get("empty", false): # dug to nothing: no surface left to carry, settle or draw
+		_loose.erase(c)
+		if _held == c:
+			_set_held(null)
+		if is_instance_valid(c.body):
+			c.body.queue_free()
+		return
+	if is_instance_valid(c.body):
+		c.mesh.mesh = f.get_mesh() # set_mesh_data swaps in a new ArrayMesh: the drawn mesh must follow it
+		f.update_body(c.body)
+
+
+## A carve cut a chunk in two: each piece becomes its own body where the parent is, carrying its speed on.
+func _on_split(parent: VoxelFragment, pieces: Array) -> void:
+	var c := _chunk_of(parent)
+	if c == null:
+		return
+	for p: VoxelFragment in pieces:
+		_loosen(_spawn_at(p, c.body.transform), c.body.linear_velocity)
+
+
+func _chunk_of(f: VoxelFragment) -> Chunk:
+	if _held and _held.fragment == f:
+		return _held
+	for c in _loose:
+		if c.fragment == f:
+			return c
+	return null
 
 
 ## Fuses a chunk where it rests. One still in the air fuses where it would land; over the void it is gone.
@@ -193,21 +224,25 @@ func _is_clear(p: Vector3, radius: float) -> bool:
 
 
 func _spawn(f: VoxelFragment) -> Chunk:
+	return _spawn_at(f, Transform3D(Basis(), f.get_center()))
+
+
+## Builds a body for `f` at `at`. The fragment's mesh is in its own local frame, so the body is what places it.
+func _spawn_at(f: VoxelFragment, at: Transform3D) -> Chunk:
 	var c := Chunk.new()
 	c.fragment = f
 	var box := f.get_mesh().get_aabb()
 	c.radius = maxf(box.size.x, maxf(box.size.y, box.size.z)) * 0.5
 	c.body = RigidBody3D.new()
 	c.body.mass = maxf(f.get_volume() * 8.0, 1.0)
+	c.body.set_meta(&"fragment", f)
 	var mi := MeshInstance3D.new()
 	mi.mesh = f.get_mesh()
 	mi.material_override = world.get_fragment_material()
-	var cs := CollisionShape3D.new()
-	cs.shape = f.get_mesh().create_convex_shape()
 	c.body.add_child(mi)
-	c.body.add_child(cs)
-	c.body.position = f.get_center()
+	c.body.transform = at
 	world.get_parent().add_child(c.body)
+	f.update_body(c.body) # in a space already: the hull while uncarved, its merged boxes after the first dig
 	world.track_fragment(f, c.body) # its chemistry follows the body from here on
 	c.mesh = mi
 	return c
@@ -224,8 +259,14 @@ func _hold(c: Chunk) -> void:
 func _release(velocity: Vector3) -> void:
 	var c := _held
 	_set_held(null)
-	c.age = 0.0
 	c.body.global_position = _clear_spot(c.body.global_position, c.radius)
+	_loosen(c, velocity)
+	c.body.angular_velocity = Vector3(randf() - 0.5, randf() - 0.5, randf() - 0.5) * 3.0
+
+
+## Hands a chunk to the physics: solid, pickable, and out of the player's way for a moment.
+func _loosen(c: Chunk, velocity: Vector3) -> void:
+	c.age = 0.0
 	c.body.collision_layer = 1 | PICK_LAYER # layer 1: the player can stand on it
 	c.body.collision_mask = 1 | 2
 	c.body.add_collision_exception_with(carrier) # let it clear the player first
@@ -234,7 +275,6 @@ func _release(velocity: Vector3) -> void:
 			c.body.remove_collision_exception_with(carrier))
 	c.body.freeze = false
 	c.body.linear_velocity = velocity
-	c.body.angular_velocity = Vector3(randf() - 0.5, randf() - 0.5, randf() - 0.5) * 3.0
 	c.velocity = velocity
 	_loose.append(c)
 

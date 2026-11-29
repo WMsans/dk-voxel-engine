@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <bitset>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -23,6 +24,13 @@ class Volume;
 namespace dkv::chem {
 
 constexpr int CHUNK_CELLS = CHUNK * CHUNK * CHUNK;
+
+// A deviation handed to the next begin(): the caller's fragment or strike writes state into cells that may
+// have no storage yet. A seed on air is ignored.
+struct SeedCell {
+	int x, y, z;
+	float v[FIELD_COUNT];
+};
 
 // One 16^3 chunk of deviations, cell-major so Sim::Cell::v indexes the fields of one cell. `dv` accumulates
 // one field's conduction before anything is applied, so a pass reads only old values.
@@ -49,21 +57,14 @@ public:
 
 	explicit Sim(float cell);
 
-	// A whole body (a torn fragment): one state for the piece, exchanging with the cells (solid or water)
-	// inside its sphere. `v` is absolute, like an element's target.
-	struct Body {
-		uint8_t material;
-		Vec3 center;
-		float radius;
-		float v[FIELD_COUNT];
-		bool burned_out = false;
-	};
-
 	MaterialProps props[256];
 	World world;
 	int water_id = -1; // the material set's liquid (Volume::water_id); -1 = none
 	bool holds_state(Voxel v) const { return v.d >= 128 || (water_id >= 0 && has_liquid_bit(v)); }
-	uint8_t material_of(Voxel v) const { return water_id >= 0 && has_liquid_bit(v) ? (uint8_t)water_id : mat_of(v); } // chemistry material
+	// A fragment's transitions are applied by the main thread a batch later: until the voxel actually goes,
+	// the cell must not re-ignite or transition twice. Terrain applies its own changes before the next tick.
+	bool defer_removal = false;
+	bool is_removing(int x, int y, int z) const { return removing.count(key(x, y, z)) > 0; }	uint8_t material_of(Voxel v) const { return water_id >= 0 && has_liquid_bit(v) ? (uint8_t)water_id : mat_of(v); } // chemistry material
 	bool water_at(int x, int y, int z) const { return water_id >= 0 && has_liquid_bit(voxel_at(x, y, z)); }
 	bool touches_water(int x, int y, int z) const; // the cell or one of its 6 neighbours is water
 
@@ -73,15 +74,19 @@ public:
 	void move_element(int id, Vec3 center, const float basis[9]);
 	void remove_element(int id);
 
-	int add_body(uint8_t material, Vec3 center, float radius, const float init[FIELD_COUNT], int id = 0);
-	void move_body(int id, Vec3 center);
-	void remove_body(int id);
-	const Body *body(int id) const;
-	const std::unordered_map<int, Body> &all_bodies() const { return bodies; }
-	std::vector<int> take_burned_out();
-
-	// One tick. `vol` is read through copy_chunk only. Appends transitions to `out`.
+	// One tick, in three phases. `begin` copies the voxels, drops air, applies the cap, seeds and elements;
+	// `rules` runs the rule list; `end` settles and appends the transitions to `out`. `tick` is the three.
+	// `extra` elements run for this tick only: they are not stored and need no id.
+	void begin(const Volume &vol, const std::vector<Zone> &zones, const std::vector<Element> &extra, float dt);
+	void rules(float dt);
+	void end(std::vector<CellChange> &out);
 	void tick(const Volume &vol, const std::vector<Zone> &zones, float dt, std::vector<CellChange> &out);
+
+	// Deviations applied by the next begin().
+	void seed(std::vector<SeedCell> cells);
+	const std::unordered_map<int, Element> &all_elements() const { return elements; }
+	// Local metres: a cell this returns true for counts as touching water. Null = none.
+	std::function<bool(Vec3)> outside_water;
 
 	// Visits every active cell inside a zone, chunk by chunk. This is one pass: a cell activated while it
 	// runs is visited by the next pass, so a rule reads one consistent set of values.
@@ -109,6 +114,18 @@ public:
 				const uint8_t m = material_of(sm->vox[idx]);
 				Cell cell{x, y, z, m, &c.v[idx][0], &c.dv[idx], props[m]};
 				f(cell);
+			}
+		}
+	}
+
+	// Visits every active cell as (x, y, z, v), in any order. No zone or cap filter: this is the stored
+	// state, not what a rule would see.
+	template <class F> void each_stored(F &&f) const {
+		for (const auto &kv : storage) {
+			const ChemChunk &c = *kv.second;
+			for (const int idx : c.active) {
+				const int x = kv.first.x * CHUNK + (idx & 15), y = kv.first.y * CHUNK + ((idx >> 4) & 15), z = kv.first.z * CHUNK + (idx >> 8);
+				f(x, y, z, c.v[idx]);
 			}
 		}
 	}
@@ -157,13 +174,14 @@ private:
 		uint32_t tick = 0;
 	};
 
-	void copy_voxels(const Volume &vol); // every stored chunk + its face neighbours, once each
+	void copy_voxels(const Volume &vol, const std::vector<Element> &extra); // every stored chunk + its face neighbours, once each
 	void element_bounds(const Element &e, int lo[3], int hi[3]) const; // cell box the element can write
 	void drop_air();
+	void clear_landed(); // forgets queued transitions whose change the caller has applied
 	void cap_cells();
-	void step_elements(float dt);
+	void apply_seeds();
+	void step_elements(float dt, const std::vector<Element> &extra);
 	void write_element(const Element &e, float dt);
-	void step_bodies(float dt);
 	bool point_in_zone(Vec3 p) const;
 	void settle(); // deactivates cells at rest, frees chunks with none
 
@@ -177,8 +195,8 @@ private:
 	std::unordered_map<ChunkKey, std::unique_ptr<ChemChunk>, ChunkKeyHash> storage;
 	std::unordered_map<ChunkKey, std::unique_ptr<Sample>, ChunkKeyHash> samples;
 	std::unordered_map<int, Element> elements;
-	std::unordered_map<int, Body> bodies;
-	std::vector<int> burned; // ids marked burned_out, removed by take_burned_out()
+	std::vector<SeedCell> seeds; // applied by the next begin()
+	std::unordered_map<uint64_t, int16_t> removing; // cell -> the material its queued transition lands on
 	std::unordered_set<uint64_t> skipped; // over world.cell_cap: the cells farthest from every zone
 	std::vector<CellChange> pending;
 	std::optional<Cell> nb; // the one Cell neighbor() and cell_at() hand out
@@ -186,7 +204,6 @@ private:
 	uint32_t now = 0;
 	uint32_t pass = 0;
 	int next_element = 1;
-	int next_body = 1;
 };
 
 } // namespace dkv::chem

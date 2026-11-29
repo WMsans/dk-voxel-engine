@@ -1,6 +1,7 @@
 class_name VoxelBomb
 extends RigidBody3D
-## A thrown charge: after `fuse` seconds it digs a sphere out of `world`, flashes and frees itself.
+## A thrown charge: after `fuse` seconds it digs a sphere out of `world` and out of every loose chunk it reaches,
+## flashes and frees itself.
 
 signal exploded(result: Dictionary, at: Vector3, radius: float)
 
@@ -17,7 +18,10 @@ func _ready() -> void:
 
 func _explode() -> void:
 	var at := global_position
-	exploded.emit(world.dig_sphere(at, radius, power), at, radius)
+	var result := world.dig_sphere(at, radius, power)
+	for f: VoxelFragment in world.get_fragments_in(AABB(at - Vector3.ONE * radius, Vector3.ONE * radius * 2.0)):
+		f.dig_sphere(at, radius, power)
+	exploded.emit(result, at, radius)
 	var flash := OmniLight3D.new()
 	flash.light_color = Color(1.0, 0.6, 0.2)
 	flash.light_energy = 12.0

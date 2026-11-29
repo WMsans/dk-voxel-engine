@@ -3,7 +3,8 @@ extends SceneTree
 ##   godot --headless --path . -s benchmarks/bench_core.gd
 ## Measures generation + meshing throughput (and how it scales with worker threads), endless-world
 ## streaming under a moving viewer, level loading, edit cost and re-mesh latency, raycasts, density
-## queries and glb voxelizing. Prints a table and writes benchmarks/results/core_<time>.json.
+## queries, glb voxelizing, and a live-fragments phase (300 tracked pieces: at rest, burning and moving,
+## carved, rained on). Prints a table and writes benchmarks/results/core_<time>.json.
 ## User args (after --):  --quick  fewer repetitions
 
 const Lib := preload("res://benchmarks/bench_lib.gd")
@@ -47,6 +48,9 @@ func _initialize() -> void:
 	await queries(ew)
 	await voxelize(ew)
 	free_world(ew)
+
+	print("\n-- live fragments: 300 2 m pieces on one compound body --")
+	await fragments()
 
 	lib.save()
 	quit(0)
@@ -184,6 +188,154 @@ func endless_move(speed: float, secs: float) -> void:
 			"drain_after_ms": drain, "area_ready_at_end": w.is_area_ready(behind, false)})
 	w.free()
 	v.free()
+
+
+const WOOD := 7 # the fragments phase's own material set: ids 0-6 are the terrain's, and hold no chemistry
+
+
+## Wood at id 7: ignites, burns for longer than the measured window, and burns out into nothing.
+func frag_materials() -> VoxelMaterialSet:
+	var defs: Array[VoxelMaterialDef] = []
+	for i in WOOD + 1:
+		var d := VoxelMaterialDef.new()
+		if i == WOOD:
+			d.chem_ignition_temperature = 250.0
+			d.chem_burn_duration = 10.0
+			d.chem_burn_temperature = 700.0
+			d.chem_fire_spread = 1.0
+			d.chem_thermal_conductivity = 0.5
+		defs.append(d)
+	var set := VoxelMaterialSet.new()
+	set.materials = defs
+	return set
+
+
+## Live fragments (design: Benchmark and targets). 300 2 m pieces torn from a wooden block and carried by one
+## compound body: at rest, 30 burning while the body moves, 10 carves a second, and rain over all 300. Each row
+## carries its target and whether it was met; "added" is against the same world with nothing torn from it.
+func fragments() -> void:
+	var w := VoxelWorld.new()
+	w.cell_size = 0.5
+	w.bounds_size = Vector3i(8, 4, 8)
+	w.material_set = frag_materials()
+	var gen := DemoTerrainGenerator.new()
+	gen.seed = 7
+	w.generator = gen
+	root.add_child(w)
+	var centre := Vector3(32, 24, 32)
+	var viewer := VoxelViewer.new()
+	viewer.position = centre
+	viewer.view_distance = 56.0
+	viewer.chemistry_distance = 40.0 # every piece is inside the zone, so every piece can be stepped
+	root.add_child(viewer)
+	w.reset()
+	await lib.await_idle(w)
+	var bare := await lib.frame_times(w, 120)
+
+	# A block to tear the pieces from, taken away again afterwards: the zone then holds the pieces and nothing else.
+	var half := Vector3(12, 4, 12)
+	w.build_box(Transform3D(Basis(), centre), half, WOOD, true)
+	await lib.await_idle(w)
+	var spots: Array[Vector3] = []
+	for layer in 3:
+		for i in 10:
+			for k in 10:
+				spots.append(centre + Vector3(-10.8 + i * 2.4, layer * 2.5 - 2.5, -10.8 + k * 2.4))
+	var frags: Array[VoxelFragment] = []
+	for at in spots.slice(0, 300):
+		var f := w.tear_sphere(at, 1.0, 0) # 2 m across
+		if f != null:
+			frags.append(f)
+	w.dig_box(Transform3D(Basis(), centre), half, 255, true)
+	if frags.size() != 300:
+		push_error("fragments: the block gave %d pieces, not 300" % frags.size())
+		quit(1)
+		return
+	var body := RigidBody3D.new()
+	body.freeze = true
+	body.freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+	body.position = centre
+	root.add_child(body)
+	var nodes := lib.fragment_rig(w, frags, body)
+	await lib.await_idle(w)
+
+	var rest := await lib.tick_window(w, 8, 4.0)
+	lib.record("fragments 300 at rest", {"fragments": rest.stats.fragments, "stepped": rest.stepped,
+			"frames": rest.frames, "frame_avg_ms": rest.mean, "added_frame_avg_ms": rest.mean - bare.mean,
+			"target_added_frame_ms": 0.2, "met_frame": rest.mean - bare.mean <= 0.2,
+			"frame_p99_ms": rest.p99, "bare_frame_p99_ms": bare.p99, "ticks": rest.ticks,
+			"tick_p50_ms": rest.tick_p50_ms, "tick_p95_ms": rest.tick_p95_ms, "tick_max_ms": rest.tick_max_ms,
+			"tick_period_ms": rest.period_p50_ms, "target_tick_ms": 1.0,
+			"met_tick": "unmeasured" if rest.ticks == 0 else rest.tick_p95_ms <= 1.0})
+
+	# 30 pieces near the middle lit at once, then the body gliding 2 m/s around a 3 m circle (a body's motion,
+	# without the solver): the added frame time while they burn and every piece's transform changes.
+	var lit: Array[VoxelFragment] = []
+	var far: Array[VoxelFragment] = []
+	var node_of := {}
+	for i in frags.size():
+		node_of[frags[i]] = nodes[i]
+		var d := frags[i].get_center().distance_to(centre)
+		if d <= 8.0 and lit.size() < 30:
+			lit.append(frags[i])
+		elif d > 10.0:
+			far.append(frags[i])
+	if lit.size() != 30 or far.size() < 30:
+		push_error("fragments: the block did not give 30 pieces near the middle and 30 away from it")
+		quit(1)
+		return
+	for f in lit:
+		w.add_element_sphere(f.get_center(), 1.2, {temperature = 600.0, fire_strength = 1.0}, 6.0)
+	var until := Lib.now_ms() + 5000.0
+	while Lib.now_ms() < until and _burning(lit) < 30:
+		await process_frame
+	var from := body.position
+	var glide_at := Lib.now_ms()
+	var glide := func() -> void:
+		var a := (Lib.now_ms() - glide_at) / 1000.0 * 0.67
+		body.position = from + Vector3(cos(a), 0.0, sin(a)) * 3.0
+	var burn := await lib.tick_window(w, 6, 6.0, glide)
+	lib.record("fragments 30 burning, body moving", {"fragments": burn.stats.fragments, "stepped": burn.stepped,
+			"burning_at_end": _burning(lit), "frames": burn.frames, "frame_p99_ms": burn.p99,
+			"bare_frame_p99_ms": bare.p99, "added_frame_p99_ms": burn.p99 - bare.p99, "target_added_frame_p99_ms": 2.0,
+			"met_frame": burn.p99 - bare.p99 <= 2.0, "ticks": burn.ticks, "tick_p50_ms": burn.tick_p50_ms,
+			"tick_p95_ms": burn.tick_p95_ms, "tick_max_ms": burn.tick_max_ms, "tick_period_ms": burn.period_p50_ms,
+			"target_tick_ms": 50.0,
+			"met_tick": "unmeasured" if burn.ticks == 0 else burn.tick_p95_ms <= 50.0})
+
+	# 10 carves a second into pieces the burn never touched, each one until its new mesh and boxes are both ready.
+	var carves := await lib.carve_window(w, far.slice(0, 30), node_of)
+	if carves.carved != carves.n or carves.hole_p95_ms <= 0.0:
+		push_error("fragments: %d carves but %d changes measured" % [carves.n, carves.carved])
+		quit(1)
+		return
+	lib.record("fragments 10 carves a second", {"carves": carves.n, "splits": carves.splits,
+			"frame_p99_ms": carves.p99, "bare_frame_p99_ms": bare.p99, "added_frame_p99_ms": carves.p99 - bare.p99,
+			"target_added_frame_p99_ms": 2.0, "met_frame": carves.p99 - bare.p99 <= 2.0,
+			"hole_p50_ms": carves.hole_p50_ms, "hole_p95_ms": carves.hole_p95_ms, "hole_max_ms": carves.hole_max_ms,
+			"carved": carves.carved, "boxes_min": carves.boxes_min, "target_hole_ms": 100.0,
+			"met_hole": carves.hole_p95_ms <= 100.0})
+
+	# Rain over all 300: one element box over every piece, so every piece is stepped in every tick. Ticks are slow
+	# enough here that the window waits for them rather than counting frames.
+	w.add_element_box(Transform3D(Basis(), centre), Vector3(22, 6, 22), {wetness = 1.0}, 6.0)
+	var rain := await lib.tick_window(w, 2, 25.0)
+	lib.record("fragments rain over all 300", {"fragments": rain.stats.fragments, "stepped": rain.stepped,
+			"ticks": rain.ticks, "tick_p50_ms": rain.tick_p50_ms, "tick_p95_ms": rain.tick_p95_ms,
+			"tick_max_ms": rain.tick_max_ms, "tick_period_ms": rain.period_p50_ms, "target_tick_ms": 100.0,
+			"met_tick": "unmeasured" if rain.ticks == 0 else rain.tick_p95_ms <= 100.0,
+			"chem_bytes": rain.stats.chem_bytes, "frame_p99_ms": rain.p99,
+			"chem_bytes_note": "the snapshot cube"})
+	body.free()
+	viewer.free()
+	w.free()
+
+
+func _burning(frags: Array[VoxelFragment]) -> int:
+	var n := 0
+	for f in frags:
+		n += int(f.is_burning())
+	return n
 
 
 ## A point on the surface, from a downward raycast at a random x/z inside the world (away from the edges).

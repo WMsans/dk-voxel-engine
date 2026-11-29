@@ -96,12 +96,15 @@ void dkv::apply_material_rules(WorldState &st) {
 	st.vol->expose_inner = st.expose_inner_material;
 	memset(st.vol->hardness, 0, sizeof(st.vol->hardness));
 	for (int i = 0; i < 256; i++) st.vol->inner[i] = (uint8_t)i;
-	if (!st.material_set.is_valid() || st.material_set->get_materials().is_empty()) return;
-	for (int i = 0; i < 256; i++) {
-		Ref<VoxelMaterialDef> def = material_def(st.material_set, i);
-		st.vol->hardness[i] = (uint8_t)def->get_hardness();
-		if (def->get_inner_material() >= 0) st.vol->inner[i] = (uint8_t)def->get_inner_material();
-	}
+	if (st.material_set.is_valid() && !st.material_set->get_materials().is_empty())
+		for (int i = 0; i < 256; i++) {
+			Ref<VoxelMaterialDef> def = material_def(st.material_set, i);
+			st.vol->hardness[i] = (uint8_t)def->get_hardness();
+			if (def->get_inner_material() >= 0) st.vol->inner[i] = (uint8_t)def->get_inner_material();
+		}
+	// Tracked fragments hold the same rules, so a dig into one obeys the set it was torn under.
+	for (const auto &kv : st.frag_refs)
+		if (kv.second.is_valid() && kv.second->core) kv.second->core->copy_rules(*st.vol);
 }
 
 void dkv::apply_material_set(WorldState &st) {

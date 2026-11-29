@@ -1,6 +1,8 @@
 // VoxelWorld: Godot node around dkv::Volume. Worker threads mesh 16^3-cell chunks nearest-first; the main
 // thread uploads results to the RenderingServer and (near the viewer) to static trimesh bodies.
 #pragma once
+#include "core/chemistry/sim.h"
+#include "voxel_fragment.h"
 #include "voxel_materials.h"
 #include "voxel_resources.h"
 #include "voxel_world_state.h"
@@ -14,49 +16,37 @@
 #include <godot_cpp/variant/color.hpp>
 
 #include <memory>
+#include <array>
 #include <vector>
 
 using namespace godot;
 
-// Terrain torn out of a VoxelWorld: its voxels plus a mesh centred on the centre of mass. Put the mesh on any
-// body; VoxelWorld::merge_fragment turns it back into terrain wherever that body ended up.
-class VoxelFragment : public RefCounted {
-	GDCLASS(VoxelFragment, RefCounted)
-
-protected:
-	static void _bind_methods();
-
-public:
-	dkv::SdfGrid grid; // volume space, at the place it was torn from
-	dkv::Vec3 pivot; // centre of mass, volume space
-	Vector3 center; // centre of mass, global, when torn
-	float volume = 0; // m^3
-	Dictionary materials; // material id -> m^3, the shape of an edit's `removed`
-	Ref<ArrayMesh> mesh;
-	// Chemical state of the whole piece, updated from each snapshot; absolute, like a body's.
-	float temperature = 0.0f, wetness = 0.0f, charge = 0.0f, fire_strength = 0.0f, burn = 0.0f;
-	bool burning = false;
-
-	Ref<ArrayMesh> get_mesh() const { return mesh; }
-	Vector3 get_center() const { return center; }
-	float get_volume() const { return volume; }
-	Dictionary get_materials() const { return materials; }
-	float get_temperature() const { return temperature; }
-	float get_wetness() const { return wetness; }
-	float get_charge() const { return charge; }
-	bool is_burning() const { return burning; }
-	Color get_chem_color() const;
-};
-
 class VoxelWorld : public Node3D {
 	GDCLASS(VoxelWorld, Node3D)
+
+	friend class VoxelFragment; // pose() reads the world transform; dig() queues the remesh job
 
 	struct FragmentTrack {
 		ObjectID node;
 		Ref<VoxelFragment> fragment;
 		int body = 0;
+		dkv::Pose last_pose; // the pose last handed to the chemistry thread
+		bool pose_valid = false;
+		bool chem_live = false; // the last snapshot had cell state for it
 	};
 	std::vector<FragmentTrack> tracks;
+	// A fragment remesh in flight: the parent and its new pieces, and the dig result to announce when it lands.
+	struct FragJob {
+		uint64_t gen = 0;
+		uint64_t id = 0;
+		uint64_t version = 0;
+		Ref<VoxelFragment> parent;
+		std::vector<Ref<VoxelFragment>> pieces;
+		Dictionary result;
+	};
+	std::vector<FragJob> frag_jobs;
+	std::vector<dkv::WorldState::Result> frag_results; // finished fragment meshes, nearest first, 2 ms a frame
+	uint64_t next_fragment_id = 1;
 
 	std::unique_ptr<dkv::WorldState> st;
 
@@ -75,6 +65,12 @@ class VoxelWorld : public Node3D {
 
 
 	void apply(dkv::WorldState::Result &r);
+	// A finished fragment mesh: the parent takes it only when its version is current; pieces are emitted once.
+	void apply_fragment(dkv::WorldState::Result &r);
+	// Uploads finished fragment meshes nearest viewer first, at most `budget_usec` (at least one).
+	void apply_fragment_results(uint64_t start_usec, uint64_t budget_usec);
+	// Queues one urgent remesh job for a parent and its new pieces, and keeps the result to announce.
+	void queue_fragment_job(const Ref<VoxelFragment> &parent, const Dictionary &result, const std::vector<Ref<VoxelFragment>> &pieces);
 	// Re-packs the textures and re-applies hardness when the material set or any def in it changes.
 	void _materials_changed();
 
@@ -90,8 +86,26 @@ class VoxelWorld : public Node3D {
 	void apply_chem_changes();
 	void drain_chem_remesh();
 	// Follows each tracked fragment's body to its node and applies the snapshot to it; a freed node is dropped
-	// quietly. Emits fragment_burned_out once for a body the sim reports burned out.
+	// quietly. Emits fragment_burned_out once for a fragment chemistry emptied.
 	void process_fragments();
+	// Applies the chemistry transitions gathered for one fragment, then (at most every 0.5 s) splits and queues
+	// its remesh. Returns true when the fragment has no cells left.
+	bool apply_fragment_chem(VoxelFragment &f);
+	// Splits a fragment, creates its pieces, seeds their chemistry from the snapshot and returns them.
+	struct FragSplit {
+		std::vector<Ref<VoxelFragment>> pieces;
+		std::array<float, 256> slivers{}; // m^3 per material of the components under 8 cells
+		std::array<float, 256> removed{}; // m^3 per material past the 256-component cap
+	};
+	FragSplit split_fragment(VoxelFragment &f);
+	// Drops a fragment chemistry emptied: untracks it, removes its chemistry and emits fragment_burned_out once.
+	void burn_out(VoxelFragment &f);
+	// Queues the remesh of every fragment whose chemistry changed, at most one per fragment per 0.5 s.
+	void process_fragment_remesh();
+	// Seeds a fragment's chemistry from the snapshot's terrain cells inside its core (a tear).
+	std::vector<dkv::chem::SeedCell> tear_seeds(const VoxelFragment &f) const;
+	// The latest-value pose of a live fragment, for get_burning_points and the queries.
+	bool fragment_pose(uint64_t id, dkv::Pose &out) const;
 	// Pushes water_camera_in (the active camera is in water) to `water_material`; nothing when unchanged.
 	void push_water_camera();
 	// Before each frame is drawn: publishes is_water_in_view() on water_material as meta "water_in_view", which
@@ -130,12 +144,22 @@ public:
 	// Cuts a rough ball out of the terrain and returns it as a fragment; null when it held (almost) nothing
 	// breakable. Voxels harder than `power` stay in the world.
 	Ref<VoxelFragment> tear_sphere(Vector3 center, float radius, int power);
+	// Cuts a box out of the terrain and returns it as a fragment; half extents up to 8 m. Null when it held
+	// (almost) nothing breakable, or a half extent is out of range.
+	Ref<VoxelFragment> tear_box(const Transform3D &xf, Vector3 half, int power);
+	// The tracked fragments whose mesh bounds intersect `aabb` (global).
+	TypedArray<VoxelFragment> get_fragments_in(const AABB &aabb);
+	// True when the two tracked fragments' surfaces touch (the contact probe).
+	bool fragments_touch(const Ref<VoxelFragment> &a, const Ref<VoxelFragment> &b);
 	// Builds the fragment back into the terrain, its centre of mass at xf.origin, turned by xf.basis.
 	Dictionary merge_fragment(const Ref<VoxelFragment> &fragment, const Transform3D &xf);
 	// Ties a fragment's chemistry to a body's node from now on: the body follows the node every frame and its
 	// state comes back on the fragment. Tracking the same fragment again replaces the old body.
 	void track_fragment(const Ref<VoxelFragment> &fragment, Node3D *node);
 	void untrack_fragment(const Ref<VoxelFragment> &fragment);
+	// Drops a piece without fusing it: untracked, its chemistry removed and its fragment/host gone. The game owns
+	// the body from then on. Fusing is merge_fragment, which drops the piece itself.
+	void release_fragment(const Ref<VoxelFragment> &fragment);
 	// True while the world follows the fragment's body (for a game's own bookkeeping and for tests).
 	bool is_fragment_tracked(const Ref<VoxelFragment> &fragment) const;
 	// The terrain material with its texture projection in object space, for meshes of fragments on moving
@@ -161,8 +185,8 @@ public:
 	void move_element(int id, const Transform3D &xf);
 	void remove_element(int id);
 	// The fields at a point: {temperature (absolute), wetness, charge, fire_strength, burning}. Decoded from the
-	// last snapshot's cube; outside it the point is at rest. fire_strength is the strength while burning: a
-	// non-burning cell that merely holds an offer reads 0, because the cube does not carry a separate offer.
+	// last snapshot's sparse cells; outside them the point is at rest. fire_strength is the strength while
+	// burning: a non-burning cell that merely holds an offer reads 0, because the cube does not carry a separate offer.
 	Dictionary get_chemistry(Vector3 pos);
 	// Burning cell centres inside `aabb` (global), for a game's flames and smoke.
 	PackedVector3Array get_burning_points(const AABB &aabb, int max_points = 256);
@@ -204,6 +228,9 @@ public:
 	float get_cell_size() const { return st->cell_size; }
 	void set_chemistry_enabled(bool v) { st->chemistry_enabled = v; }
 	bool get_chemistry_enabled() const { return st->chemistry_enabled; }
+	// A global water plane at this y (NAN = none): cells below it count as touching water, so a fire drowns.
+	void set_flood_height(float v);
+	float get_flood_height() const { return st->flood_height; }
 	// The world's resting temperature, the chemistry tick rate (Hz) and how many cells a charge front moves per tick.
 	void set_ambient_temperature(float v);
 	float get_ambient_temperature() const;

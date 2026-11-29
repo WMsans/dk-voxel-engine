@@ -1,6 +1,8 @@
 // The VoxelWorld node's data, in one place. Everything the node schedules, caches or uploads lives here, so
 // voxel_world.h can stay a thin public API and the .cpp files can work on one state object.
 #pragma once
+#include "fragment_core.h"
+#include "voxel_fragment.h"
 #include "voxel_volume.h"
 
 #include <godot_cpp/classes/global_constants.hpp>
@@ -93,12 +95,18 @@ struct WorldState {
 		int8_t lod = 0;
 		bool collision = false, urgent = false, skirts = false;
 		uint32_t version = 0;
+		// A live-fragment remesh: the parent core and its new pieces, in that order.
+		std::vector<std::shared_ptr<dkv::FragmentCore>> cores;
+		uint64_t fragment_id = 0; // 0 = a terrain chunk job
+		uint64_t fragment_version = 0;
 		bool operator<(const Job &o) const { return prio > o.prio; }
 	};
 	struct Result {
 		Job job;
 		bool has;
 		MeshData mesh;
+		std::vector<MeshData> frag_meshes; // one per Job::cores
+		std::vector<std::vector<LocalBox>> frag_boxes;
 		double ms;
 	};
 
@@ -107,7 +115,11 @@ struct WorldState {
 	// destructor below is out of line, where voxel_chemistry.h is included.
 	std::unique_ptr<ChemState> chem;
 	bool chemistry_enabled = true;
+	float flood_height = NAN; // global y of the water plane; NAN = none
 	std::vector<Chunk> chunks; // bounded: one per chunk in the bounds, indexed as in the Volume
+	std::unordered_map<uint64_t, Ref<VoxelFragment>> frag_refs; // every live fragment by id, tracked or not
+	std::unordered_map<uint64_t, bool> frag_dirty; // chemistry changed this fragment's cells, a remesh is owed
+	std::unordered_map<uint64_t, uint64_t> frag_chem_ms; // the last chemistry remesh of each fragment
 	std::unordered_map<ChunkKey, int32_t, ChunkKeyHash> chunk_lookup; // endless: key -> index in chunks
 	std::unordered_map<ChunkKey, StoredChunk, ChunkKeyHash> store; // endless: unloaded edits
 	String save_directory; // empty = edits never reach disk; the unload store differs, the path is the same

@@ -1,18 +1,22 @@
-// The Godot side of chemistry: the Sim on its own thread, the element op queue, and the snapshot the main
-// thread reads. The sim never touches a RID or a Variant; the main thread never waits on a tick except where it
-// says so (reset, free and predelete join the thread before the Volume goes).
+// The Godot side of chemistry: the SimSet on its own thread, the element and fragment op queues, and the
+// snapshot the main thread reads. The sim never touches a RID or a Variant; the main thread never waits on a
+// tick except where it says so (reset, free and predelete join the thread before the Volume goes).
 #pragma once
+#include "core/chemistry/sim_set.h"
+#include "core/fragment_core.h"
 #include "voxel_volume.h"
 
 #include <godot_cpp/variant/vector3.hpp>
 #include <godot_cpp/variant/vector3i.hpp>
 
+#include <atomic>
 #include <condition_variable>
 #include <cmath>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -20,8 +24,9 @@ using namespace godot;
 
 namespace dkv {
 
-// The one RGBA8 encoding. Task 8's texture and shader and Task 7's get_chem_color read these same bytes:
-// R temperature over -64..956 C, G wetness, B fire (0 = not burning, else at least 1), A charge.
+// The one RGBA8 encoding. The shader cube's texels and a fragment's per-vertex CUSTOM0 attribute (and its
+// get_vertex_chemistry test hook) are these same bytes: R temperature over -64..956 C, G wetness, B fire
+// (0 = not burning, else at least 1), A charge.
 namespace chem_tex {
 inline uint8_t temperature(float t) {
 	const float v = std::round((t + 64.0f) / 4.0f);
@@ -36,14 +41,6 @@ inline float unit_from(uint8_t v) { return v / 255.0f; }
 inline uint8_t fire(float burn, float strength) { return burn > 0.0f ? (uint8_t)std::max(1.0f, std::min(255.0f, std::round(strength * 255.0f))) : 0; }
 } // namespace chem_tex
 
-// One whole chemical body as a snapshot carries it: absolute field values, so a fragment needs no rest handling
-// of its own. `burning` is its own reaction progress, not the fire strength the cells around it hold.
-struct BodyOut {
-	int id = 0;
-	float v[chem::FIELD_COUNT] = {};
-	bool burning = false;
-};
-
 struct ChemState {
 	// Everything the sim copies from the world: the material set's chemistry table and the world's ambient and
 	// charge speed. One struct, so a change is one handoff.
@@ -52,26 +49,38 @@ struct ChemState {
 		float ambient = 20.0f;
 		float charge_speed = 8.0f;
 		int water_id = -1; // Volume::water_id
+		bool flood = false; // a global water plane over the terrain (VoxelWorld::flood_height)
+		Vec3 flood_up; // terrain-volume space, not necessarily unit
+		float flood_height = 0.0f;
 	};
 
-	// One tick's outputs: transitions, the shader's cube and the queries' samples. Handed over by swap, so
+	// One transition, tagged with the fragment it belongs to (0 = terrain).
+	struct PendingChange {
+		int fragment = 0;
+		chem::CellChange c;
+	};
+
+	// One tick's outputs: transitions, the shader's cube and the queries' sparse cells. Handed over by swap, so
 	// neither thread waits on the other.
 	struct Snapshot {
 		uint64_t gen = 0; // the world generation that produced it; another generation's data is dropped
-		std::vector<chem::CellChange> changes;
+		std::vector<chem::CellChange> changes; // terrain transitions
+		std::unordered_map<int, std::vector<chem::CellChange>> fragment_changes; // per tracked fragment id
 		std::vector<uint8_t> tex; // RGBA8, tex_side^3 * 4 bytes, x fastest
 		Vector3i tex_origin; // the cell coordinate (not metres) of tex[0]
 		int tex_side = 0;
 		uint64_t tex_hash = 0; // FNV-1a of `tex`, so an unchanged snapshot is not re-uploaded
 		std::vector<Vector3> burning; // volume space, cell centres
-		std::vector<BodyOut> bodies;
-		std::vector<int> burned_out;
+		// Sparse active cells: the deviations of every cell that holds state. The queries read these, so they
+		// are right at any viewer; the cube is for the shader only.
+		std::unordered_map<uint64_t, chem::SeedCell> cells; // terrain, volume cell coords
+		std::unordered_map<int, std::unordered_map<uint64_t, chem::SeedCell>> fragment_cells; // local sample coords
 	};
 
 	ChemState();
 	~ChemState();
 
-	// Main thread. start() joins any running thread first and builds a fresh Sim, so a reset never carries
+	// Main thread. start() joins any running thread first and builds a fresh SimSet, so a reset never carries
 	// state across. stop() is idempotent.
 	void start(const Volume &vol, uint64_t gen);
 	void stop();
@@ -80,23 +89,36 @@ struct ChemState {
 	void set_material_props(const chem::MaterialProps table[256]); // copies into `props` and queues the update
 	void set_ambient(float v);
 	void set_charge_speed(float v);
+	// The global water plane, in terrain-volume space (up not necessarily unit). NAN height = none.
+	void set_flood(const Vec3 &up, float height);
+	// The viewer the shader cube follows (volume space); `have` false = the first viewer.
+	void set_focus(const Vec3 &pos, bool have);
 
 	int add_element(const chem::Element &e); // hands the id out here, so the call returns at once
 	void move_element(int id, const Vec3 &center, const float basis[9]);
 	void remove_element(int id);
 
-	int add_body(uint8_t material, const Vec3 &center, float radius, const float init[chem::FIELD_COUNT]);
-	void move_body(int id, const Vec3 &center);
-	void remove_body(int id);
+	// A tracked fragment's per-cell chemistry. put() seeds it from the snapshot cells the caller gathered;
+	// move() is a latest-value map (the thread reads it each tick), remove() is an op.
+	void put_fragment(int id, std::shared_ptr<FragmentCore> core, const Pose &pose, std::vector<chem::SeedCell> seed);
+	void move_fragment(int id, const Pose &pose);
+	void remove_fragment(int id);
+	void seed_terrain(std::vector<chem::SeedCell> seed); // applied by the terrain's next begin()
+	bool fragment_pose(int id, Pose &out) const; // the latest-value pose, main thread
 
 	// Takes the newest snapshot into `latest`; false when there is none or it belongs to another generation.
 	bool take(uint64_t gen);
 
 	float get_rate() const { return rate; }
 	WorldProps props; // main-thread copy: get_chemistry's rest values, and what start() hands the new Sim
-	Snapshot latest; // main thread only: the last accepted snapshot (texture, burning points, bodies)
-	std::vector<chem::CellChange> pending; // transitions waiting for the next apply
-	std::vector<chem::CellChange> gathered; // transitions from snapshots, moved into `pending` every 0.25 s
+	Snapshot latest; // main thread only: the last accepted snapshot (texture, sparse cells, transitions)
+	std::vector<PendingChange> pending; // terrain transitions waiting for the next apply
+	std::vector<PendingChange> gathered; // terrain transitions from snapshots, swapped into `pending` every 0.25 s
+	// Fragment transitions have their own queue: a large terrain fire must not push them back, and the swap above
+	// keeps `pending` to one gather. Each fragment cell is queued once (the sim's `removing` set), so this is
+	// bounded by the live fragment cells.
+	std::vector<PendingChange> frag_pending;
+	std::vector<PendingChange> gathered_frags; // fragment transitions from snapshots, moved every 0.25 s
 	// Chunks whose version waits for its bump: at most CHEM_REMESH_MAX are bumped a frame, so a batch's
 	// remesh and collision rebuild are spread rather than landing on one frame. A chunk already queued is
 	// not queued again; its remesh reads the volume when it finally runs, so it sees the newest change.
@@ -111,30 +133,32 @@ struct ChemState {
 	bool drain_chunk_have = false; // an applied slice has set the chunk extent
 	bool drain_changed = false; // apply_cells changed the volume
 	float drain_removed[256] = {};
+	std::atomic<int> last_stepped{0}; // fragments the last tick stepped, for get_stats()
+	std::atomic<double> tick_ms{0.0}; // the last tick's thread time, for get_stats()
 
 private:
 	struct Op {
-		enum Kind : uint8_t { ADD_ELEMENT, MOVE_ELEMENT, REMOVE_ELEMENT, ADD_BODY, MOVE_BODY, REMOVE_BODY } kind = ADD_ELEMENT;
+		enum Kind : uint8_t { ADD_ELEMENT, MOVE_ELEMENT, REMOVE_ELEMENT, PUT_FRAGMENT, REMOVE_FRAGMENT, SEED_TERRAIN } kind = ADD_ELEMENT;
 		uint64_t gen = 0; // queued for a generation that a reset() dropped: the thread skips it
 		int id = 0;
 		chem::Element element;
-		uint8_t material = 0;
-		float radius = 0.0f;
-		float init[chem::FIELD_COUNT] = {};
+		std::shared_ptr<FragmentCore> core;
+		Pose pose;
+		std::vector<chem::SeedCell> seed;
 		Vec3 center;
 		float basis[9] = {};
 	};
 
 	void run();
-	void apply(const Op &o);
+	void apply(Op &o);
 	void copy_props(const WorldProps &wp); // thread: into `sim`
 	void mark_props(); // main thread: the sim's copy is stale, one handoff
-	void fill_snapshot(uint64_t gen, const std::vector<chem::Zone> &zones); // thread: into `scratch`
+	void fill_snapshot(uint64_t gen, const std::vector<chem::Zone> &zn, const Vec3 &focus, bool have_focus); // thread: into `scratch`
 
-	std::unique_ptr<chem::Sim> sim; // the thread's, between start() and stop()
+	std::unique_ptr<chem::SimSet> sim; // the thread's, between start() and stop()
 	Snapshot scratch; // the thread's buffer; swapped with `published` once a tick
 	std::thread thread;
-	std::mutex m;
+	mutable std::mutex m;
 	std::condition_variable cv;
 	const Volume *vol = nullptr; // set by start(), read by the thread
 	uint64_t gen = 0;
@@ -148,7 +172,9 @@ private:
 	bool props_dirty = false; // guarded by m
 	bool fresh = false; // guarded by m
 	int next_element = 1; // main thread only
-	int next_body = 1; // main thread only
+	std::unordered_map<int, Pose> frag_poses; // guarded by m: latest value, written only when it changed
+	Vec3 focus; // guarded by m
+	bool have_focus = false; // guarded by m
 };
 
 } // namespace dkv
