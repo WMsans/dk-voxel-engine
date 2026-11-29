@@ -145,24 +145,53 @@ Write &get_write(std::unordered_map<WriteKey, Write, WriteHash> &writes, Sim *si
 	return writes.emplace(k, w).first->second;
 }
 
+// World box of source sample positions that can reach target T via probe_contact.
+// Fragment T.lo/T.hi already include 1 cell around solid samples; probe reach (<= 1.25 cells) plus
+// rotated trilinear reach (<= sqrt(3) cells) adds up to < 3 cells from solid samples (2 from T.lo/T.hi).
+void target_box(const Body &T, float cell, Vec3 &lo, Vec3 &hi) {
+	const float pad = (T.index == 0 ? 3.0f : 2.0f) * cell;
+	lo = Vec3(T.lo.x - pad, T.lo.y - pad, T.lo.z - pad);
+	hi = Vec3(T.hi.x + pad, T.hi.y + pad, T.hi.z + pad);
+}
+
+bool in_box(Vec3 p, Vec3 lo, Vec3 hi) {
+	return p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y && p.z >= lo.z && p.z <= hi.z;
+}
+
 void find_pairs(const Body &A, const Body &B, const std::unordered_map<uint64_t, ActiveCell> &aa,
 		const std::unordered_map<uint64_t, ActiveCell> &ab, std::vector<PairKey> &pairs,
 		std::unordered_set<PairKey, PairHash> &seen) {
-	for (const auto &kv : aa) {
-		const ActiveCell &a = kv.second;
-		if (!surface(*A.vol, a.x, a.y, a.z)) continue;
+	const float cell = A.vol->cell;
+	Vec3 blo, bhi, alo, ahi;
+	target_box(B, cell, blo, bhi);
+	target_box(A, cell, alo, ahi);
+
+	auto probe_into = [&](const Body &S, const Body &T, int x, int y, int z, Vec3 tlo, Vec3 thi, bool s_is_a) {
+		const float scell = S.vol->cell;
+		if (!in_box(S.vp.to(Vec3(x * scell, y * scell, z * scell)), tlo, thi)) return;
+		if (!surface(*S.vol, x, y, z)) return;
 		int out[3];
-		if (!probe_contact(*A.vol, A.vp, a.x, a.y, a.z, *B.vol, B.vp, out)) continue;
-		PairKey k{A.index, B.index, a.x, a.y, a.z, out[0], out[1], out[2]};
+		if (!probe_contact(*S.vol, S.vp, x, y, z, *T.vol, T.vp, out)) return;
+		PairKey k = s_is_a ? PairKey{A.index, B.index, x, y, z, out[0], out[1], out[2]}
+						   : PairKey{A.index, B.index, out[0], out[1], out[2], x, y, z};
 		if (seen.insert(k).second) pairs.push_back(k);
+	};
+
+	if (A.index == 0) {
+		const int clo[3] = {(int)std::floor(blo.x / cell), (int)std::floor(blo.y / cell), (int)std::floor(blo.z / cell)};
+		const int chi[3] = {(int)std::ceil(bhi.x / cell), (int)std::ceil(bhi.y / cell), (int)std::ceil(bhi.z / cell)};
+		A.sim->each_stored_in(clo, chi, [&](int x, int y, int z, const float *) {
+			probe_into(A, B, x, y, z, blo, bhi, true);
+		});
+	} else {
+		for (const auto &kv : aa) {
+			const ActiveCell &a = kv.second;
+			probe_into(A, B, a.x, a.y, a.z, blo, bhi, true);
+		}
 	}
 	for (const auto &kv : ab) {
 		const ActiveCell &b = kv.second;
-		if (!surface(*B.vol, b.x, b.y, b.z)) continue;
-		int out[3];
-		if (!probe_contact(*B.vol, B.vp, b.x, b.y, b.z, *A.vol, A.vp, out)) continue;
-		PairKey k{A.index, B.index, out[0], out[1], out[2], b.x, b.y, b.z};
-		if (seen.insert(k).second) pairs.push_back(k);
+		probe_into(B, A, b.x, b.y, b.z, alo, ahi, false);
 	}
 }
 

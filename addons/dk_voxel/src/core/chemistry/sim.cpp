@@ -8,6 +8,25 @@
 
 namespace dkv::chem {
 
+namespace {
+
+void clamp_to_volume(const Volume &vol, int lo[3], int hi[3]) {
+	if (!vol.bounded) return;
+	for (int i = 0; i < 3; i++) {
+		lo[i] = std::max(lo[i], vol.bmin[i] * CHUNK);
+		hi[i] = std::min(hi[i], vol.bmax[i] * CHUNK - 1);
+	}
+}
+
+bool cell_in_volume(const Volume &vol, int x, int y, int z) {
+	if (!vol.bounded) return true;
+	return x >= vol.bmin[0] * CHUNK && x < vol.bmax[0] * CHUNK &&
+			y >= vol.bmin[1] * CHUNK && y < vol.bmax[1] * CHUNK &&
+			z >= vol.bmin[2] * CHUNK && z < vol.bmax[2] * CHUNK;
+}
+
+} // namespace
+
 Sim::Sim(float cell) : cell(cell) {}
 
 uint64_t Sim::key(int x, int y, int z) {
@@ -145,9 +164,19 @@ void Sim::copy_voxels(const Volume &vol, const std::vector<Element> &extra) {
 	auto root_element = [&](const Element &e) { // an element writes cells that had no storage, so its chunks are roots too
 		int lo[3], hi[3];
 		element_bounds(e, lo, hi);
-		for (int z = floordiv(lo[2] - 1, CHUNK); z <= floordiv(hi[2] + 1, CHUNK); z++)
-			for (int y = floordiv(lo[1] - 1, CHUNK); y <= floordiv(hi[1] + 1, CHUNK); y++)
-				for (int x = floordiv(lo[0] - 1, CHUNK); x <= floordiv(hi[0] + 1, CHUNK); x++) roots.push_back(ChunkKey(x, y, z));
+		clamp_to_volume(vol, lo, hi);
+		if (lo[0] > hi[0] || lo[1] > hi[1] || lo[2] > hi[2]) return;
+		int cx0 = floordiv(lo[0] - 1, CHUNK), cx1 = floordiv(hi[0] + 1, CHUNK);
+		int cy0 = floordiv(lo[1] - 1, CHUNK), cy1 = floordiv(hi[1] + 1, CHUNK);
+		int cz0 = floordiv(lo[2] - 1, CHUNK), cz1 = floordiv(hi[2] + 1, CHUNK);
+		if (vol.bounded) {
+			cx0 = std::max(cx0, vol.bmin[0]); cx1 = std::min(cx1, vol.bmax[0] - 1);
+			cy0 = std::max(cy0, vol.bmin[1]); cy1 = std::min(cy1, vol.bmax[1] - 1);
+			cz0 = std::max(cz0, vol.bmin[2]); cz1 = std::min(cz1, vol.bmax[2] - 1);
+		}
+		for (int z = cz0; z <= cz1; z++)
+			for (int y = cy0; y <= cy1; y++)
+				for (int x = cx0; x <= cx1; x++) roots.push_back(ChunkKey(x, y, z));
 	};
 	for (const auto &kv : elements) root_element(kv.second);
 	for (const Element &e : extra) root_element(e);
@@ -156,6 +185,7 @@ void Sim::copy_voxels(const Volume &vol, const std::vector<Element> &extra) {
 	for (const ChunkKey &k : roots)
 		for (const auto &d : NEAR) {
 			const ChunkKey nk(k.x + d[0], k.y + d[1], k.z + d[2]);
+			if (vol.bounded && !vol.in_bounds(nk.x, nk.y, nk.z)) continue;
 			std::unique_ptr<Sample> &s = samples[nk];
 			if (!s) s = std::make_unique<Sample>();
 			if (s->tick == now) continue; // already copied this tick
@@ -242,10 +272,10 @@ void Sim::cap_cells() {
 	for (size_t i = world.cell_cap; i < rank.size(); i++) skipped.insert(rank[i].second);
 }
 
-void Sim::step_elements(float dt, const std::vector<Element> &extra) {
-	for (const Element &e : extra) write_element(e, dt); // this tick only: no id, no life
+void Sim::step_elements(const Volume &vol, float dt, const std::vector<Element> &extra) {
+	for (const Element &e : extra) write_element(vol, e, dt); // this tick only: no id, no life
 	for (auto it = elements.begin(); it != elements.end();) {
-		write_element(it->second, dt);
+		write_element(vol, it->second, dt);
 		it->second.life -= dt;
 		if (it->second.life <= 0) it = elements.erase(it); // expired, inside a zone or not
 		else ++it;
@@ -260,12 +290,15 @@ void Sim::element_bounds(const Element &e, int lo[3], int hi[3]) const {
 	}
 }
 
-void Sim::write_element(const Element &e, float dt) {
+void Sim::write_element(const Volume &vol, const Element &e, float dt) {
 	if (!zones || zones->empty()) return;
 	const Vec3 c = e.center;
 	const float *B = e.basis;
-	int lo[3], hi[3];
-	element_bounds(e, lo, hi);
+	int u_lo[3], u_hi[3];
+	element_bounds(e, u_lo, u_hi);
+	int lo[3] = {u_lo[0], u_lo[1], u_lo[2]};
+	int hi[3] = {u_hi[0], u_hi[1], u_hi[2]};
+	clamp_to_volume(vol, lo, hi);
 	auto write = [&](int x, int y, int z) {
 		if (skipped.count(key(x, y, z))) return; // over the cap: an element does not write into a skipped cell
 		activate(x, y, z);
@@ -288,8 +321,22 @@ void Sim::write_element(const Element &e, float dt) {
 			}
 	if (inside_any) return;
 	// Too small to cover a cell centre: the cell holding the shape's centre takes the write.
-	const int x = (int)std::floor(c.x / cell), y = (int)std::floor(c.y / cell), z = (int)std::floor(c.z / cell);
-	if (in_zone(x, y, z)) write(x, y, z);
+	const int cx = (int)std::floor(c.x / cell), cy = (int)std::floor(c.y / cell), cz = (int)std::floor(c.z / cell);
+	if (vol.bounded) {
+		if (!cell_in_volume(vol, cx, cy, cz)) return;
+		// Clamping may hide a covered cell centre outside the volume; check the clipped region before falling back.
+		const bool clipped = lo[0] != u_lo[0] || hi[0] != u_hi[0] || lo[1] != u_lo[1] || hi[1] != u_hi[1] || lo[2] != u_lo[2] || hi[2] != u_hi[2];
+		if (clipped) {
+			for (int z = u_lo[2]; z <= u_hi[2]; z++)
+				for (int y = u_lo[1]; y <= u_hi[1]; y++)
+					for (int x = u_lo[0]; x <= u_hi[0]; x++) {
+						if (x >= lo[0] && x <= hi[0] && y >= lo[1] && y <= hi[1] && z >= lo[2] && z <= hi[2]) continue;
+						if (shape_sdf(e.shape, Vec3((x + 0.5f) * cell, (y + 0.5f) * cell, (z + 0.5f) * cell), c, e.half, B) < 0)
+							return;
+					}
+		}
+	}
+	if (in_zone(cx, cy, cz)) write(cx, cy, cz);
 }
 
 void Sim::settle() {
@@ -321,7 +368,7 @@ void Sim::begin(const Volume &vol, const std::vector<Zone> &z, const std::vector
 	clear_landed();
 	apply_seeds();
 	cap_cells(); // after the seeds: a seed can push the active count over the cap
-	step_elements(dt, extra);
+	step_elements(vol, dt, extra);
 }
 
 void Sim::rules(float dt) {

@@ -130,6 +130,40 @@ public:
 		}
 	}
 
+	// Visits stored cells in the inclusive cell box [lo, hi], walking only the chunks it touches.
+	template <class F> void each_stored_in(const int lo[3], const int hi[3], F &&f) const {
+		if (storage.empty() || lo[0] > hi[0] || lo[1] > hi[1] || lo[2] > hi[2]) return;
+		const int cx0 = floordiv(lo[0], CHUNK), cx1 = floordiv(hi[0], CHUNK);
+		const int cy0 = floordiv(lo[1], CHUNK), cy1 = floordiv(hi[1], CHUNK);
+		const int cz0 = floordiv(lo[2], CHUNK), cz1 = floordiv(hi[2], CHUNK);
+		auto visit_chunk = [&](const ChunkKey &k, const ChemChunk &c) {
+			const int bx = k.x * CHUNK, by = k.y * CHUNK, bz = k.z * CHUNK;
+			for (const int idx : c.active) {
+				const int x = bx + (idx & 15), y = by + ((idx >> 4) & 15), z = bz + (idx >> 8);
+				if (x >= lo[0] && x <= hi[0] && y >= lo[1] && y <= hi[1] && z >= lo[2] && z <= hi[2])
+					f(x, y, z, c.v[idx]);
+			}
+		};
+		const uint64_t nx = (uint64_t)(int64_t(cx1) - cx0 + 1);
+		const uint64_t ny = (uint64_t)(int64_t(cy1) - cy0 + 1);
+		const uint64_t nz = (uint64_t)(int64_t(cz1) - cz0 + 1);
+		if (nx <= storage.size() && ny <= storage.size() / nx && nz <= storage.size() / (nx * ny)) {
+			for (int cz = cz0; cz <= cz1; cz++)
+				for (int cy = cy0; cy <= cy1; cy++)
+					for (int cx = cx0; cx <= cx1; cx++) {
+						const ChunkKey k(cx, cy, cz);
+						auto it = storage.find(k);
+						if (it != storage.end()) visit_chunk(k, *it->second);
+					}
+		} else {
+			for (const auto &kv : storage) {
+				const ChunkKey &k = kv.first;
+				if (k.x < cx0 || k.x > cx1 || k.y < cy0 || k.y > cy1 || k.z < cz0 || k.z > cz1) continue;
+				visit_chunk(k, *kv.second);
+			}
+		}
+	}
+
 	float absolute(const Cell &c, FieldId f) const;
 	void set_absolute(Cell &c, FieldId f, float a);
 	// Null when dry air or the chunk was not copied this tick. The returned Cell is valid until the next call.
@@ -180,8 +214,8 @@ private:
 	void clear_landed(); // forgets queued transitions whose change the caller has applied
 	void cap_cells();
 	void apply_seeds();
-	void step_elements(float dt, const std::vector<Element> &extra);
-	void write_element(const Element &e, float dt);
+	void step_elements(const Volume &vol, float dt, const std::vector<Element> &extra);
+	void write_element(const Volume &vol, const Element &e, float dt);
 	bool point_in_zone(Vec3 p) const;
 	void settle(); // deactivates cells at rest, frees chunks with none
 

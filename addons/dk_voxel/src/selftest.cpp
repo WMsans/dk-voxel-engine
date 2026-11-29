@@ -3068,6 +3068,231 @@ int main() {
 			CHECK(f->active_count() == 0, "a tiny contact activated %zu target cells", f->active_count());
 			CHECK(v == 0, "a tiny contact changed the target field to %.4f", v);
 		}
+
+		{ // an element far larger than a piece writes exactly the piece's solid cells, and costs its own size
+			const float cell = 0.5f;
+			chem::Sim tmp(cell);
+			props(tmp, -1);
+			chem::MaterialProps tab[256];
+			copy_table(tmp, tab);
+			chem::SimSet set(cell);
+			set.set_rules(tab, tmp.world, -1);
+			auto core = cube(2.0f, cell, 1);
+			const auto cells = solid_cells(*core);
+			for (int i = 0; i < 300; i++) {
+				Pose p;
+				place(core, p, (i / 100 - 1) * 3.0f - 1.0f, ((i % 10) - 4.5f) * 3.0f, (((i / 10) % 10) - 4.5f) * 3.0f);
+				set.put(i + 1, core, p, {});
+			}
+			chem::Element rain{};
+			rain.shape = BOX;
+			rain.center = {0, 0, 0};
+			rain.half = {22, 6, 22};
+			for (int i = 0; i < 9; i++) rain.basis[i] = ID[i];
+			rain.mask = 1ull << chem::F_wetness;
+			rain.target[chem::F_wetness] = 1;
+			rain.rate = 1;
+			rain.life = 10;
+			set.terrain().add_element(rain);
+			Volume terrain(1, 1, 1, cell);
+			std::vector<chem::Zone> z{{{0, 0, 0}, 40}};
+			const auto t0 = std::chrono::steady_clock::now();
+			for (int i = 0; i < 5; i++) {
+				set.tick(terrain, z, 0.1f, out, fout);
+				out.clear();
+				fout.clear();
+			}
+			const double ms = ms_since(t0) / 5.0;
+			size_t active = 0, solid = 0;
+			for (int i = 1; i <= 300; i++) {
+				active += set.fragment(i)->active_count();
+				solid += cells.size();
+			}
+			printf("  rain 300: %.1f ms/tick, %zu active / %zu solid\n", ms, active, solid);
+			for (const auto &c : cells) CHECK(set.fragment(1)->field(c[0], c[1], c[2], chem::F_wetness) > 0, "a covered cell stayed dry");
+			CHECK(active == solid, "%zu active cells, %zu solid", active, solid);
+			CHECK(ms < 400, "rain over 300 pieces took %.0f ms a tick", ms); // 3,900 before
+		}
+
+		{ // small elements still take the centre cell: half {0.05}, centre in a solid cell of a piece -> that cell only
+			const float cell = 0.5f;
+			chem::Sim tmp(cell);
+			props(tmp, -1);
+			chem::MaterialProps tab[256];
+			copy_table(tmp, tab);
+			tab[1].thermal_conductivity = 0;
+			chem::SimSet set(cell);
+			set.set_rules(tab, tmp.world, -1);
+			auto core = cube(2.0f, cell, 1);
+			Pose p;
+			place(core, p, 0, 0, 0);
+			set.put(1, core, p, {});
+			const auto cells = solid_cells(*core);
+			const auto &target = cells[cells.size() / 2];
+			const Vec3 world_pos = p.to(core->sample_pos(target[0], target[1], target[2]) + Vec3(0.15f, 0.0f, 0.0f));
+			chem::Element small = heat_element(world_pos, 600, 1.0f);
+			small.shape = BOX;
+			small.half = {0.05f, 0.05f, 0.05f};
+			set.terrain().add_element(small);
+			Volume terrain(1, 1, 1, cell);
+			std::vector<chem::Zone> z{{{0, 0, 0}, 20}};
+			set.tick(terrain, z, 0.1f, out, fout);
+			out.clear();
+			fout.clear();
+			int written = 0;
+			for (const auto &c : cells)
+				if (set.fragment(1)->field(c[0], c[1], c[2], chem::F_temperature) > 0) written++;
+			printf("  small element: %d cells written (target %d,%d,%d)\n", written, target[0], target[1], target[2]);
+			CHECK(written == 1, "%d cells written", written);
+			CHECK(set.fragment(1)->field(target[0], target[1], target[2], chem::F_temperature) > 0, "the target centre cell stayed cold");
+		}
+
+		{ // covers-no-cell-centre fallback: a tilted thin element in a bounded volume keeps unclamped behaviour
+			const float cell = 0.5f;
+			Volume bounded(1, 1, 1, cell);
+			struct SolidCorner : Generator {
+				void generate_block(const int origin[3], float, Voxel out[512]) const override {
+					for (int i = 0; i < 512; i++) out[i] = {};
+					if (origin[0] == 0 && origin[1] == 0 && origin[2] == 0) out[0] = {255, 1};
+				}
+			} gen;
+			bounded.fill_chunk(0, 0, 0, &gen);
+			Volume endless(cell);
+			endless.fill_chunk(0, 0, 0, &gen);
+
+			auto run = [&](Volume &v) {
+				chem::Sim s(cell);
+				props(s, -1);
+				s.props[1].thermal_conductivity = 0;
+				const float s45 = std::sqrt(0.5f);
+				chem::Element e{};
+				e.shape = BOX;
+				e.center = {0.01f, 0.01f, 0.25f};
+				e.half = {2.0f, 0.02f, 0.1f};
+				e.basis[0] = -s45; e.basis[1] = -s45; e.basis[2] = 0;
+				e.basis[3] =  s45; e.basis[4] = -s45; e.basis[5] = 0;
+				e.basis[6] =    0; e.basis[7] =    0; e.basis[8] = 1;
+				e.mask = 1ull << chem::F_temperature;
+				e.target[chem::F_temperature] = 600;
+				e.rate = 4;
+				e.life = 1;
+				s.add_element(e);
+				std::vector<chem::Zone> z{{{0, 0, 0}, 20}};
+				std::vector<chem::CellChange> co;
+				s.tick(v, z, 0.1f, co);
+				return s.field(0, 0, 0, chem::F_temperature);
+			};
+			const float fb = run(bounded), fe = run(endless);
+			printf("  element boundary fallback: bounded %.4f vs endless %.4f\n", fb, fe);
+			CHECK(fb == 0 && fe == 0, "bounded fallback differed from endless: %.4f vs %.4f", fb, fe);
+		}
+
+		{ // 300 pieces at rest over 1,400 active terrain cells that touch none of them
+			const float cell = 0.5f;
+			chem::Sim tmp(cell);
+			props(tmp, -1);
+			chem::MaterialProps tab[256];
+			copy_table(tmp, tab);
+			tab[1].burn_duration = 10;
+			Volume terr(4, 2, 4, cell);
+			terr.edit(BOX, BUILD, {16, 1.0f, 16}, {9.25f, 0.25f, 9.25f}, ID, 1, 0, 1, false);
+			std::vector<chem::SeedCell> tseed;
+			for (int zc = 0; zc < 64; zc++)
+				for (int xc = 0; xc < 64; xc++)
+					if (terr.get(xc, 2, zc).d >= 128) {
+						chem::SeedCell s;
+						s.x = xc; s.y = 2; s.z = zc;
+						for (int f = 0; f < chem::FIELD_COUNT; f++) s.v[f] = 0;
+						s.v[chem::F_burn] = 2;
+						s.v[chem::F_fire_strength] = 1;
+						s.v[chem::F_temperature] = 600;
+						tseed.push_back(s);
+					}
+			std::vector<chem::Zone> z{{{16, 6, 16}, 40}};
+			auto measure = [&](chem::SimSet &set, int ticks) {
+				set.tick(terr, z, 0.1f, out, fout); // warmup: apply seeds
+				out.clear();
+				fout.clear();
+				const auto t0 = std::chrono::steady_clock::now();
+				for (int i = 0; i < ticks; i++) {
+					set.tick(terr, z, 0.1f, out, fout);
+					out.clear();
+					fout.clear();
+				}
+				return ms_since(t0) / ticks;
+			};
+			chem::SimSet base(cell);
+			base.set_rules(tab, tmp.world, -1);
+			base.terrain().seed(tseed);
+			const double base_ms = measure(base, 5);
+			const size_t active_terr = base.terrain().active_count();
+
+			chem::SimSet with_pieces(cell);
+			with_pieces.set_rules(tab, tmp.world, -1);
+			with_pieces.terrain().seed(tseed);
+			auto core = cube(2.0f, cell, 1);
+			for (int i = 0; i < 300; i++) {
+				Pose p;
+				place(core, p, 8.0f + (i / 100) * 2.5f, 4.0f + (i % 10) * 2.5f, 4.0f + ((i / 10) % 10) * 2.5f);
+				with_pieces.put(i + 1, core, p, {});
+			}
+			const double full_ms = measure(with_pieces, 5);
+			const double added_ms = full_ms - base_ms;
+			printf("  terrain fire + 300 resting: base %.1f ms, with pieces %.1f ms, added %.1f ms (%zu terrain cells)\n",
+					base_ms, full_ms, added_ms, active_terr);
+			CHECK(active_terr >= 1300 && active_terr <= 1600, "expected ~1400 active terrain cells, got %zu", active_terr);
+			CHECK(with_pieces.stepped_fragments() == 0, "%d resting pieces stepped", with_pieces.stepped_fragments());
+			CHECK(added_ms < 20, "resting pieces added %.1f ms to a terrain fire", added_ms); // 450 before
+		}
+
+		{ // each_stored_in visits exactly the stored cells in an inclusive box, across negative and positive chunks
+			const float cell = 0.5f;
+			Volume v(cell);
+			struct FillAll : Generator {
+				void generate_block(const int[3], float, Voxel out[512]) const override {
+					for (int i = 0; i < 512; i++) out[i] = {255, 1};
+				}
+			} gen;
+			for (int cz = -1; cz <= 1; cz++)
+				for (int cy = -1; cy <= 1; cy++)
+					for (int cx = -1; cx <= 1; cx++) v.fill_chunk(cx, cy, cz, &gen);
+			chem::Sim s(cell);
+			props(s, -1);
+			s.props[1].thermal_conductivity = 0;
+			std::vector<chem::SeedCell> seeds;
+			for (int z = -20; z <= 20; z += 4)
+				for (int y = -20; y <= 20; y += 4)
+					for (int x = -20; x <= 20; x += 4) {
+						chem::SeedCell sc;
+						sc.x = x; sc.y = y; sc.z = z;
+						for (int f = 0; f < chem::FIELD_COUNT; f++) sc.v[f] = 0;
+						sc.v[chem::F_temperature] = 100;
+						seeds.push_back(sc);
+					}
+			s.seed(seeds);
+			std::vector<chem::Zone> z{{{0, 0, 0}, 60}};
+			std::vector<chem::CellChange> co;
+			s.begin(v, z, {}, 0.1f);
+			s.end(co);
+			auto check_box = [&](const int lo[3], const int hi[3]) {
+				std::set<std::array<int, 3>> got, want;
+				s.each_stored_in(lo, hi, [&](int x, int y, int z, const float *val) {
+					CHECK(val[chem::F_temperature] > 0, "unexpected rest cell in each_stored_in");
+					got.insert({x, y, z});
+				});
+				s.each_stored([&](int x, int y, int z, const float *) {
+					if (x >= lo[0] && x <= hi[0] && y >= lo[1] && y <= hi[1] && z >= lo[2] && z <= hi[2]) want.insert({x, y, z});
+				});
+				CHECK(got == want, "each_stored_in mismatch: got %zu want %zu", got.size(), want.size());
+			};
+			const int b1_lo[3] = {-16, -4, 0}, b1_hi[3] = {4, 16, 16};
+			const int b2_lo[3] = {5, 0, 0}, b2_hi[3] = {3, 4, 4}; // empty (lo > hi)
+			const int b3_lo[3] = {-1000, -1000, -1000}, b3_hi[3] = {1000, 1000, 1000}; // huge box fallback
+			check_box(b1_lo, b1_hi);
+			check_box(b2_lo, b2_hi);
+			check_box(b3_lo, b3_hi);
+			printf("  each_stored_in: matched all inclusive, empty and huge boxes\n");
+		}
 	}
 
 	printf(failures ? "FAILED (%d)\n" : "ALL CORE TESTS PASSED\n", failures);
