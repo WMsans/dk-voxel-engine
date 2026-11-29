@@ -3060,6 +3060,118 @@ int main() {
 			CHECK(total <= w.cell_cap, "the cap stepped %zu cells", total);
 			CHECK(a > b && b > 0, "the cap did not keep the nearest fragment first: %zu vs %zu", a, b);
 		}
+
+		{ // cap: more seeds than the cap do not step past it
+			const float cell = 0.5f;
+			chem::Sim tmp(cell);
+			props(tmp, -1);
+			chem::MaterialProps tab[256];
+			copy_table(tmp, tab);
+			chem::World w = tmp.world;
+			w.cell_cap = 10;
+			chem::SimSet set(cell);
+			set.set_rules(tab, w, -1);
+			auto core = cube(2.0f, cell, 3);
+			Pose p;
+			place(core, p, 0, 0, 0);
+			std::vector<chem::SeedCell> seed;
+			for (const auto &c : solid_cells(*core)) {
+				chem::SeedCell s;
+				s.x = c[0]; s.y = c[1]; s.z = c[2];
+				for (int f = 0; f < chem::FIELD_COUNT; f++) s.v[f] = 0;
+				s.v[chem::F_temperature] = 100;
+				seed.push_back(s);
+			}
+			set.put(1, core, p, seed);
+			Volume terrain(1, 1, 1, cell);
+			std::vector<chem::Zone> z{{{0, 0, 0}, 30}};
+			set.tick(terrain, z, 0.1f, out, fout);
+			out.clear();
+			fout.clear();
+			size_t stepped = 0;
+			set.fragment(1)->each_stored([&](int, int, int, const float *v) {
+				if (std::fabs(v[chem::F_temperature] - 100.0f) > 1e-3f) stepped++;
+			});
+			printf("  cap seeds: %zu of %zu seeds stepped (cap %zu)\n", stepped, seed.size(), w.cell_cap);
+			CHECK(stepped <= w.cell_cap, "seeds stepped %zu cells past the cap %zu", stepped, w.cell_cap);
+			CHECK(stepped > 0, "no seeded cell stepped");
+		}
+
+		{ // cap: a contact-only on-demand begin stays within what is left
+			const float cell = 0.5f;
+			chem::Sim tmp(cell);
+			props(tmp, -1);
+			chem::MaterialProps tab[256];
+			copy_table(tmp, tab);
+			chem::World w = tmp.world;
+			w.cell_cap = 29; // the source's 27 cells, then 2 for the target
+			chem::SimSet set(cell);
+			set.set_rules(tab, w, -1);
+			auto src = cube(1.0f, cell, 1);
+			auto dst = cube(2.0f, cell, 3);
+			Pose ps, pd;
+			place(src, ps, 0, 0.5f, 0.5f);
+			place(dst, pd, 0, 2.0f, 0.5f);
+			std::vector<chem::SeedCell> seed;
+			for (const auto &c : solid_cells(*src)) {
+				chem::SeedCell s;
+				s.x = c[0]; s.y = c[1]; s.z = c[2];
+				for (int f = 0; f < chem::FIELD_COUNT; f++) s.v[f] = 0;
+				s.v[chem::F_temperature] = 600;
+				seed.push_back(s);
+			}
+			set.put(1, src, ps, seed);
+			set.put(2, dst, pd, {});
+			Volume terrain(1, 1, 1, cell);
+			std::vector<chem::Zone> z{{{0.5f, 0.5f, 0.5f}, 30}};
+			set.tick(terrain, z, 0.1f, out, fout);
+			out.clear();
+			fout.clear();
+			int hot = 0;
+			set.fragment(2)->each_stored([&](int, int, int, const float *v) {
+				if (v[chem::F_temperature] != 0) hot++;
+			});
+			printf("  cap contact: %d target cells written (2 left after the source)\n", hot);
+			CHECK(hot <= 2, "a contact-only begin wrote %d cells past the cap", hot);
+			CHECK(hot > 0, "the contact wrote no target cell");
+		}
+
+		{ // a tiny contact leaves a resting target at rest
+			const float cell = 0.5f;
+			chem::Sim tmp(cell);
+			props(tmp, -1);
+			chem::MaterialProps tab[256];
+			copy_table(tmp, tab);
+			chem::SimSet set(cell);
+			set.set_rules(tab, tmp.world, -1);
+			auto src = cube(1.0f, cell, 1);
+			auto dst = cube(1.0f, cell, 3);
+			Pose ps, pd;
+			place(src, ps, 0, 0.5f, 0.5f);
+			place(dst, pd, 0, 1.5f, 0.5f);
+			std::vector<chem::SeedCell> seed;
+			for (const auto &c : solid_cells(*src)) {
+				chem::SeedCell s;
+				s.x = c[0]; s.y = c[1]; s.z = c[2];
+				for (int f = 0; f < chem::FIELD_COUNT; f++) s.v[f] = 0;
+				s.v[chem::F_temperature] = 0.01f; // below the field's epsilon
+				seed.push_back(s);
+			}
+			set.put(1, src, ps, seed);
+			set.put(2, dst, pd, {});
+			Volume terrain(1, 1, 1, cell);
+			std::vector<chem::Zone> z{{{1.0f, 0.5f, 0.5f}, 30}};
+			set.tick(terrain, z, 0.1f, out, fout);
+			out.clear();
+			fout.clear();
+			const chem::Sim *f = set.fragment(2);
+			const auto &c = solid_cells(*dst).front();
+			const float v = f->field(c[0], c[1], c[2], chem::F_temperature);
+			printf("  tiny contact: target stepped %d, active %zu, field %.4f\n", set.stepped_fragments(), f->active_count(), v);
+			CHECK(set.stepped_fragments() == 1, "a tiny contact began the resting fragment");
+			CHECK(f->active_count() == 0, "a tiny contact activated %zu target cells", f->active_count());
+			CHECK(v == 0, "a tiny contact changed the target field to %.4f", v);
+		}
 	}
 
 	printf(failures ? "FAILED (%d)\n" : "ALL CORE TESTS PASSED\n", failures);

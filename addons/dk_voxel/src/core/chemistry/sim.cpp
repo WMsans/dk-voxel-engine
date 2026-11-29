@@ -228,7 +228,6 @@ void Sim::drop_air() {
 
 void Sim::apply_seeds() {
 	for (const SeedCell &s : seeds) {
-		if (skipped.count(key(s.x, s.y, s.z))) continue; // over the cap
 		if (!holds_state(voxel_at(s.x, s.y, s.z))) continue; // a seed on air is ignored
 		activate(s.x, s.y, s.z);
 		Cell *c = cell_at(s.x, s.y, s.z);
@@ -420,8 +419,8 @@ void Sim::begin(const Volume &vol, const std::vector<Zone> &z, const std::vector
 	zones = &z;
 	copy_voxels(vol, extra);
 	drop_air();
-	cap_cells();
 	apply_seeds();
+	cap_cells(); // after the seeds: a seed can push the active count over the cap
 	step_elements(dt, extra);
 	step_bodies(dt); // before the rules, as the body step requires
 }

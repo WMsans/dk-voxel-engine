@@ -113,6 +113,13 @@ float final_value(const Write &w, int f) {
 	return nv;
 }
 
+// A resting target activates only when the combined change clears the field's epsilon.
+bool above_epsilon(const Write &w) {
+	for (int f = 0; f < FIELD_COUNT; f++)
+		if (std::fabs(final_value(w, f)) > FIELDS[f]->epsilon) return true;
+	return false;
+}
+
 ContactCell make_cell(Sim &sim, const Volume &vol, int x, int y, int z, const float *v) {
 	const uint8_t m = sim.material_of(vol.get(x, y, z));
 	ContactCell c{sim.props[m], v, {}};
@@ -464,26 +471,30 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 				if (fit != frag_of.end() && !fit->second->begun) {
 					Frag &f = *fit->second;
 					// A clean fragment has no copied chunks: a zero seed roots each target cell's chunk so the
-					// write below can take hold. apply_seeds() consumes them in the begin() that follows.
-					for (Write *w : kv.second) {
-						SeedCell sc;
-						sc.x = w->x; sc.y = w->y; sc.z = w->z;
-						for (int fi = 0; fi < FIELD_COUNT; fi++) sc.v[fi] = 0;
-						f.sim->seed({sc});
-					}
-					if (world_.cell_cap) f.cap = cap_left_;
-					if (!world_.cell_cap || f.cap) begin_fragment(f, dt);
-					else f.seed_pending = true; // no cap left: the seeds wait for the next begin
-					if (world_.cell_cap) {
-						const size_t used = std::min(count_in_zone(sim), f.cap);
-						cap_left_ = cap_left_ > used ? cap_left_ - used : 0;
+					// write below can take hold. Only a write above the field's epsilon may activate a cell, so the
+					// epsilon decision comes before any seed.
+					std::vector<Write *> hot;
+					for (Write *w : kv.second)
+						if (w->in_zone && above_epsilon(*w)) hot.push_back(w);
+					if (!hot.empty()) {
+						for (Write *w : hot) {
+							SeedCell sc;
+							sc.x = w->x; sc.y = w->y; sc.z = w->z;
+							for (int fi = 0; fi < FIELD_COUNT; fi++) sc.v[fi] = 0;
+							f.sim->seed({sc});
+						}
+						if (world_.cell_cap) f.cap = cap_left_;
+						if (!world_.cell_cap || f.cap) begin_fragment(f, dt);
+						else f.seed_pending = true; // no cap left: the seeds wait for the next begin
+						if (world_.cell_cap) {
+							const size_t used = std::min(count_in_zone(sim), f.cap);
+							cap_left_ = cap_left_ > used ? cap_left_ - used : 0;
+						}
 					}
 				}
 				for (Write *w : kv.second) {
 					if (w->v || !w->in_zone) continue;
-					bool need = false;
-					for (int f = 0; f < FIELD_COUNT && !need; f++) need = std::fabs(final_value(*w, f)) > FIELDS[f]->epsilon;
-					if (need) sim.activate(w->x, w->y, w->z);
+					if (above_epsilon(*w)) sim.activate(w->x, w->y, w->z);
 				}
 				std::unordered_map<uint64_t, float *> ptrs;
 				sim.each_active([&](Sim::Cell &c) { ptrs[ckey(c.x, c.y, c.z)] = c.v; });
@@ -501,6 +512,7 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 				// touched) takes the write as a seed for the next begin, so it is never lost.
 				for (Write *w : kv.second) {
 					if (w->done || !w->in_zone || pass + 1 < def.passes) continue;
+					if (!w->v && !above_epsilon(*w)) continue; // a resting target below epsilon stays at rest
 					SeedCell sc;
 					sc.x = w->x; sc.y = w->y; sc.z = w->z;
 					for (int f = 0; f < FIELD_COUNT; f++) sc.v[f] = final_value(*w, f) - (w->v ? w->v[f] : 0.0f);
