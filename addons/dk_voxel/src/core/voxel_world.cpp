@@ -52,6 +52,47 @@ int dominant_material(const Dictionary &materials) {
 	return mat;
 }
 
+// Fills a torn fragment's chemical state from the snapshot: the mean state of the solid samples of the grid it
+// was captured from (the cells that became the fragment), and burning when a quarter of them burn.
+void fill_torn_state(VoxelFragment &f, const dkv::ChemState &chem) {
+	const int mat = dominant_material(f.materials);
+	const dkv::ChemState::Snapshot &snap = chem.latest;
+	const int side = snap.tex_side;
+	const float cell = f.grid.cell;
+	float sum[3] = {}; // temperature, wetness, charge
+	float fire = 0.0f;
+	int n = 0, lit = 0;
+	if (side > 0) {
+		const int ox = (int)std::lround(f.grid.origin[0] / cell), oy = (int)std::lround(f.grid.origin[1] / cell), oz = (int)std::lround(f.grid.origin[2] / cell);
+		size_t k = 0;
+		for (int z = 0; z < f.grid.n[2]; z++)
+			for (int y = 0; y < f.grid.n[1]; y++)
+				for (int x = 0; x < f.grid.n[0]; x++, k++) {
+					if (f.grid.sd[k] >= 0) continue; // only solid samples carry chemical state
+					const int vx = ox + x, vy = oy + y, vz = oz + z;
+					if (vx < snap.tex_origin.x || vy < snap.tex_origin.y || vz < snap.tex_origin.z ||
+							vx >= snap.tex_origin.x + side || vy >= snap.tex_origin.y + side || vz >= snap.tex_origin.z + side) continue;
+					const size_t i = (((size_t)(vz - snap.tex_origin.z) * side) + (vy - snap.tex_origin.y)) * side + (vx - snap.tex_origin.x);
+					const uint8_t *t = &snap.tex[i * 4];
+					sum[0] += dkv::chem_tex::temperature_from(t[0]);
+					sum[1] += dkv::chem_tex::unit_from(t[1]);
+					sum[2] += dkv::chem_tex::unit_from(t[3]);
+					if (t[2] > 0) {
+						lit++;
+						fire += dkv::chem_tex::unit_from(t[2]);
+					}
+					n++;
+				}
+	}
+	const dkv::chem::MaterialProps &mp = chem.props.props[mat];
+	f.temperature = n ? sum[0] / n : (std::isnan(mp.rest_temperature) ? chem.props.ambient : mp.rest_temperature);
+	f.wetness = n ? sum[1] / n : 0.0f;
+	f.charge = n ? sum[2] / n : 0.0f;
+	f.burning = n > 0 && lit * 4 >= n; // 25 % or more of the torn solid cells burn
+	f.fire_strength = lit ? fire / lit : 0.0f;
+	f.burn = f.burning ? mp.burn_duration : 0.0f;
+}
+
 // An element with no shape yet from a `values` dictionary. An unknown name is reported and skipped; the element
 // still exists (it just writes nothing), so a game can add one and move it around.
 dkv::chem::Element element_values(const Dictionary &values, float lifetime, float rate) {
@@ -651,44 +692,7 @@ Ref<VoxelFragment> VoxelWorld::tear_sphere(Vector3 c, float radius, int power) {
 	f->set_mesh_data(m);
 	f->center = gx().xform(Vector3(f->pivot.x, f->pivot.y, f->pivot.z));
 
-	// The piece keeps the fire and heat it was torn from: mean absolute state of the snapshot's solid cells inside
-	// the ball, and burning when at least a quarter of them are.
-	const int mat = dominant_material(f->materials);
-	const dkv::ChemState::Snapshot &snap = st->chem->latest;
-	const int side = snap.tex_side;
-	float sum[3] = {}; // temperature, wetness, charge
-	float fire = 0.0f;
-	int n = 0, lit = 0;
-	if (side > 0) {
-		const int lo[3] = {(int)std::floor((l.x - radius) / cell), (int)std::floor((l.y - radius) / cell), (int)std::floor((l.z - radius) / cell)};
-		const int hi[3] = {(int)std::ceil((l.x + radius) / cell), (int)std::ceil((l.y + radius) / cell), (int)std::ceil((l.z + radius) / cell)};
-		for (int z = lo[2]; z <= hi[2]; z++)
-			for (int y = lo[1]; y <= hi[1]; y++)
-				for (int x = lo[0]; x <= hi[0]; x++) {
-					const Vector3 p((x + 0.5f) * cell, (y + 0.5f) * cell, (z + 0.5f) * cell);
-					if (p.distance_squared_to(l) > radius * radius) continue;
-					if (st->vol->get(x, y, z).d < 128) continue; // only solid cells carry chemical state
-					if (x < snap.tex_origin.x || y < snap.tex_origin.y || z < snap.tex_origin.z ||
-							x >= snap.tex_origin.x + side || y >= snap.tex_origin.y + side || z >= snap.tex_origin.z + side) continue;
-					const size_t i = (((size_t)(z - snap.tex_origin.z) * side) + (y - snap.tex_origin.y)) * side + (x - snap.tex_origin.x);
-					const uint8_t *t = &snap.tex[i * 4];
-					sum[0] += dkv::chem_tex::temperature_from(t[0]);
-					sum[1] += dkv::chem_tex::unit_from(t[1]);
-					sum[2] += dkv::chem_tex::unit_from(t[3]);
-					if (t[2] > 0) {
-						lit++;
-						fire += dkv::chem_tex::unit_from(t[2]);
-					}
-					n++;
-				}
-	}
-	const dkv::chem::MaterialProps &mp = st->chem->props.props[mat];
-	f->temperature = n ? sum[0] / n : (std::isnan(mp.rest_temperature) ? st->chem->props.ambient : mp.rest_temperature);
-	f->wetness = n ? sum[1] / n : 0.0f;
-	f->charge = n ? sum[2] / n : 0.0f;
-	f->burning = n > 0 && lit * 4 >= n; // 25 % or more of the torn solid cells burn
-	f->fire_strength = lit ? fire / lit : 0.0f;
-	f->burn = f->burning ? mp.burn_duration : 0.0f;
+	fill_torn_state(*f.ptr(), *st->chem);
 
 	do_grid(shape, dkv::ERASE, 0, power);
 	return f;
@@ -717,42 +721,7 @@ Ref<VoxelFragment> VoxelWorld::tear_box(const Transform3D &xf, Vector3 half, int
 	f->set_mesh_data(m);
 	f->center = gx().xform(Vector3(f->pivot.x, f->pivot.y, f->pivot.z));
 
-	// The piece keeps the fire and heat it was torn from: the mean state of the captured solid samples.
-	const int mat = dominant_material(f->materials);
-	const dkv::ChemState::Snapshot &snap = st->chem->latest;
-	const int side = snap.tex_side;
-	float sum[3] = {};
-	float fire = 0.0f;
-	int n = 0, lit = 0;
-	if (side > 0) {
-		const int ox = (int)std::lround(f->grid.origin[0] / cell), oy = (int)std::lround(f->grid.origin[1] / cell), oz = (int)std::lround(f->grid.origin[2] / cell);
-		size_t k = 0;
-		for (int z = 0; z < f->grid.n[2]; z++)
-			for (int y = 0; y < f->grid.n[1]; y++)
-				for (int x = 0; x < f->grid.n[0]; x++, k++) {
-					if (f->grid.sd[k] >= 0) continue;
-					const int vx = ox + x, vy = oy + y, vz = oz + z;
-					if (vx < snap.tex_origin.x || vy < snap.tex_origin.y || vz < snap.tex_origin.z ||
-							vx >= snap.tex_origin.x + side || vy >= snap.tex_origin.y + side || vz >= snap.tex_origin.z + side) continue;
-					const size_t i = (((size_t)(vz - snap.tex_origin.z) * side) + (vy - snap.tex_origin.y)) * side + (vx - snap.tex_origin.x);
-					const uint8_t *t = &snap.tex[i * 4];
-					sum[0] += dkv::chem_tex::temperature_from(t[0]);
-					sum[1] += dkv::chem_tex::unit_from(t[1]);
-					sum[2] += dkv::chem_tex::unit_from(t[3]);
-					if (t[2] > 0) {
-						lit++;
-						fire += dkv::chem_tex::unit_from(t[2]);
-					}
-					n++;
-				}
-	}
-	const dkv::chem::MaterialProps &mp = st->chem->props.props[mat];
-	f->temperature = n ? sum[0] / n : (std::isnan(mp.rest_temperature) ? st->chem->props.ambient : mp.rest_temperature);
-	f->wetness = n ? sum[1] / n : 0.0f;
-	f->charge = n ? sum[2] / n : 0.0f;
-	f->burning = n > 0 && lit * 4 >= n;
-	f->fire_strength = lit ? fire / lit : 0.0f;
-	f->burn = f->burning ? mp.burn_duration : 0.0f;
+	fill_torn_state(*f.ptr(), *st->chem);
 
 	do_grid(shape, dkv::ERASE, 0, power);
 	return f;

@@ -183,6 +183,7 @@ Dictionary VoxelFragment::dig(dkv::Shape s, const Transform3D &global_xf, Vector
 		Ref<VoxelFragment> piece;
 		piece.instantiate();
 		piece->core = sp.pieces[i];
+		piece->grid = piece->core->grid(); // the piece's own local grid: same cell size as the world it came from
 		piece->carved = true;
 		piece->world = world;
 		piece->id = world->next_fragment_id++;
@@ -242,7 +243,7 @@ void VoxelFragment::update_body(CollisionObject3D *body) {
 		const Object *o = body->shape_owner_get_owner(owners[i]);
 		if (Object::cast_to<CollisionShape3D>(o) == nullptr) body->remove_shape_owner(owners[i]);
 	}
-	if (boxes.empty()) { // uncarved: the hull from the mesh
+	if (!carved) { // uncarved: the hull from the mesh; the first dig switches to boxes for good
 		if (mesh.is_valid() && mesh->get_surface_count() > 0) {
 			const Ref<Shape3D> hull = mesh->create_convex_shape();
 			if (hull.is_valid()) {

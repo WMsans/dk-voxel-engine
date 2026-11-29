@@ -802,6 +802,26 @@ func fragment_checks() -> void:
 	body12.free()
 	w11.free()
 
+	# --- merging a piece cut from a carved slab keeps the hole ---
+	var w14 := VoxelWorld.new()
+	w14.bounds_size = Vector3i(8, 4, 8)
+	w14.cell_size = 0.5
+	root.add_child(w14)
+	var at14 := Vector3(16, 8, 16)
+	var slab14 := make_slab.call(w14, at14, Vector3(4, 0.5, 2)) as VoxelFragment
+	var body14 := spawn.call(w14, slab14, slab14.get_center(), true) as RigidBody3D
+	slab14.dig_sphere(at14 + Vector3(1.5, 0, 0), 0.75, 0) # the hole, in the part that stays
+	var pieces14: Array = []
+	w14.fragment_split.connect(func(_f: VoxelFragment, ps: Array) -> void: pieces14.append_array(ps))
+	slab14.dig_box(Transform3D(Basis(), at14), Vector3(0.25, 1.0, 3.0), 0, false) # cut the left part off
+	check(await await_chem(5.0, func() -> bool: return pieces14.size() >= 1), "fragment: the cut gives a piece to merge")
+	var piece14: VoxelFragment = pieces14[0]
+	var merged14 := w14.merge_fragment(piece14, body14.global_transform)
+	check(merged14.get("changed", false), "fragment: merging a split piece changes the terrain")
+	check(w14.get_density(at14 + Vector3(1.5, 0, 0)) < 0.5, "fragment: the hole survives merging a split piece (%.2f)" % w14.get_density(at14 + Vector3(1.5, 0, 0)))
+	body14.free()
+	w14.free()
+
 	# --- an untracked fragment refuses a dig ---
 	var w12 := VoxelWorld.new()
 	w12.bounds_size = Vector3i(8, 4, 8)
