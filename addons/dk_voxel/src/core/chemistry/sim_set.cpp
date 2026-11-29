@@ -336,6 +336,12 @@ void SimSet::tick(const Volume &vol, const std::vector<Zone> &zones, float dt, s
 	terrain_.outside_water = nullptr;
 	if (flood_) terrain_.outside_water = [this](Vec3 p) { return flood_up_.dot(p) < flood_height_; };
 
+	std::unordered_set<ChunkKey, ChunkKeyHash> water_chunks;
+	if (!frags_.empty() && vol.water_id >= 0) {
+		const std::vector<ChunkKey> wc = vol.water_chunks();
+		if (!wc.empty()) water_chunks.insert(wc.begin(), wc.end());
+	}
+
 	// The fragment's local zones, elements and water hook. A Sim cell centre is the sample's true position, so
 	// the local frame is the volume frame shifted half a cell: local = volume + 0.5 * cell.
 	const Vec3 shift(cell_ * 0.5f, cell_ * 0.5f, cell_ * 0.5f);
@@ -372,11 +378,38 @@ void SimSet::tick(const Volume &vol, const std::vector<Zone> &zones, float dt, s
 				f.elements.push_back(l);
 			}
 		}
-		const Volume *volp = &vol;
-		f.sim->outside_water = [this, volp, vp, shift](Vec3 local) {
-			const Vec3 world = vp.to(local - shift);
-			return (flood_ && flood_up_.dot(world) < flood_height_) || volp->in_liquid(world);
-		};
+		// Only set outside_water when the piece's box reaches the flood plane or a terrain chunk holding water;
+		// dry pieces keep a null hook and pay no lookup.
+		bool need_flood = false;
+		bool need_water = false;
+		if (has) {
+			if (flood_) {
+				const Vec3 p(flood_up_.x >= 0 ? lo.x : hi.x, flood_up_.y >= 0 ? lo.y : hi.y,
+						flood_up_.z >= 0 ? lo.z : hi.z);
+				need_flood = flood_up_.dot(p) < flood_height_ + 1e-4f;
+			}
+			if (!water_chunks.empty()) {
+				const int cx0 = floordiv((int)std::lround((lo.x - 1e-3f) / cell_), CHUNK);
+				const int cy0 = floordiv((int)std::lround((lo.y - 1e-3f) / cell_), CHUNK);
+				const int cz0 = floordiv((int)std::lround((lo.z - 1e-3f) / cell_), CHUNK);
+				const int cx1 = floordiv((int)std::lround((hi.x + 1e-3f) / cell_), CHUNK);
+				const int cy1 = floordiv((int)std::lround((hi.y + 1e-3f) / cell_), CHUNK);
+				const int cz1 = floordiv((int)std::lround((hi.z + 1e-3f) / cell_), CHUNK);
+				for (int cz = cz0; cz <= cz1 && !need_water; cz++)
+					for (int cy = cy0; cy <= cy1 && !need_water; cy++)
+						for (int cx = cx0; cx <= cx1 && !need_water; cx++)
+							if (water_chunks.count(ChunkKey(cx, cy, cz))) need_water = true;
+			}
+		}
+		if (need_flood || need_water) {
+			const Volume *volp = &vol;
+			f.sim->outside_water = [this, volp, vp, shift, need_flood, need_water](Vec3 local) {
+				const Vec3 world = vp.to(local - shift);
+				return (need_flood && flood_up_.dot(world) < flood_height_) || (need_water && volp->in_liquid(world));
+			};
+		} else if (f.sim->outside_water) {
+			f.sim->outside_water = nullptr;
+		}
 		float best = std::numeric_limits<float>::max();
 		if (has) {
 			const Vec3 c = (lo + hi) * 0.5f;

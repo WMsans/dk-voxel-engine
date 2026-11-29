@@ -1155,6 +1155,40 @@ func fragment_chem_checks() -> void:
 	w15.free()
 	v15.free()
 
+	# On a world moved by (0, 30, 0) and turned 90 degrees, a burning piece on a body scaled by 2 goes out
+	# once flood_height (global y) is above it, and keeps burning while flood_height is below it.
+	var w16 := VoxelWorld.new()
+	w16.bounds_size = Vector3i(4, 4, 4)
+	w16.cell_size = 0.5
+	w16.material_set = slow_fire_set()
+	w16.position = Vector3(0, 30, 0)
+	w16.rotation_degrees = Vector3(0, 0, 90)
+	root.add_child(w16)
+	w16.build_box(Transform3D(Basis(), Vector3(-16, 46, 16)), Vector3(1.5, 1.5, 1.5), 1)
+	var v16 := VoxelViewer.new()
+	v16.position = Vector3(-16, 50, 16)
+	root.add_child(v16)
+	check(await await_ready(w16, AABB(Vector3(-24, 38, 8), Vector3(16, 16, 16))), "fragchem: the moved, turned flood world is ready")
+	var f16: VoxelFragment = w16.tear_box(Transform3D(Basis(), Vector3(-16, 46, 16)), Vector3(1.0, 1.0, 1.0), 0)
+	check(f16 != null, "fragchem: the moved, turned flood piece was torn")
+	if f16 != null:
+		var b16 := Node3D.new()
+		b16.position = f16.get_center()
+		b16.scale = Vector3(2, 2, 2)
+		root.add_child(b16)
+		w16.track_fragment(f16, b16)
+		w16.add_element_sphere(Vector3(-16, 46, 16), 1.2, {"temperature": 600.0, "fire_strength": 1.0}, 1.5)
+		check(await await_chem(8.0, func() -> bool: return f16.is_burning()), "fragchem: the moved, turned piece caught fire")
+		w16.flood_height = 44.3
+		await await_seconds(1.5)
+		check(f16.is_burning(), "fragchem: the piece keeps burning while flood_height is below it")
+		w16.flood_height = 47.7
+		check(await await_chem(4.0, func() -> bool: return not f16.is_burning()), "fragchem: the flood puts a piece out on a moved, turned world")
+		check(f16.get_volume() > 0.0, "fragchem: the flooded piece did not burn away (%.2f)" % f16.get_volume())
+		b16.queue_free()
+	w16.free()
+	v16.free()
+
 
 ## A fragment's per-vertex chemistry (CUSTOM0, RGBA8): the mesh's local positions and its bytes, read off one
 ## surface, so byte 4*i belongs to vertex i.

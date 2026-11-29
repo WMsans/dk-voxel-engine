@@ -1273,7 +1273,7 @@ void VoxelWorld::chem_process(double delta) {
 	if (std::isnan(st->flood_height)) {
 		st->chem->set_flood({}, NAN);
 	} else {
-		const Vector3 up = gx().basis.inverse().xform(Vector3(0, 1, 0));
+		const Vector3 up = gx().basis.xform_inv(Vector3(0, 1, 0));
 		st->chem->set_flood({up.x, up.y, up.z}, st->flood_height - gx().origin.y);
 	}
 	st->chem_tex_t += (float)delta;

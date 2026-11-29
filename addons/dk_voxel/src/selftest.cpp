@@ -3293,6 +3293,138 @@ int main() {
 			check_box(b3_lo, b3_hi);
 			printf("  each_stored_in: matched all inclusive, empty and huge boxes\n");
 		}
+
+		{ // flood puts a burning fragment out (with or without a water id), leaves dry ones lit, and gates outside_water
+			const float cell = 0.5f;
+			for (int water : {-1, 9}) {
+				chem::Sim tmp(cell);
+				props(tmp, water);
+				chem::MaterialProps tab[256];
+				copy_table(tmp, tab);
+				tab[1].burn_duration = 10; // outlives the 2.5 + 3.0 s window if the flood fails to put it out
+				SdfGrid g = lumpy_ball({0, 0, 0}, 1.0f, cell, 7);
+				g.mat.assign(g.sd.size(), 1);
+				const Volume rules(1, 1, 1, cell);
+				auto core = FragmentCore::make(g, {0, 0, 0}, rules);
+				const auto cells = solid_cells(*core);
+				Pose p;
+				place(core, p, 15.0f, 8.0f, 8.0f); // 2 m ball around y = 16
+				auto run_flood = [&](float flood_y, int &burning_before, int &burning_after, bool &hook_before, bool &hook_after) {
+					chem::SimSet set(cell);
+					set.set_rules(tab, tmp.world, water);
+					set.put(1, core, p, {});
+					set.terrain().add_element(fire_element({8.0f, 16.0f, 8.0f}, 1.0f));
+					Volume terrain(1, 1, 1, cell);
+					terrain.water_id = water;
+					std::vector<chem::Zone> z{{{8, 16, 8}, 30}};
+					for (int i = 0; i < 25; i++) {
+						set.tick(terrain, z, 0.1f, out, fout);
+						out.clear();
+						fout.clear();
+					}
+					hook_before = (bool)set.fragment(1)->outside_water;
+					burning_before = 0;
+					for (const auto &c : cells)
+						if (set.fragment(1)->field(c[0], c[1], c[2], chem::F_burn) > 0) burning_before++;
+					set.set_flood({0, 1, 0}, flood_y);
+					for (int i = 0; i < 30; i++) {
+						set.tick(terrain, z, 0.1f, out, fout);
+						out.clear();
+						fout.clear();
+					}
+					hook_after = (bool)set.fragment(1)->outside_water;
+					burning_after = 0;
+					for (const auto &c : cells)
+						if (set.fragment(1)->field(c[0], c[1], c[2], chem::F_burn) > 0) burning_after++;
+				};
+				int before_hi = 0, after_hi = 0, before_lo = 0, after_lo = 0;
+				bool hook_b = false, hook_hi = false, hook_lo = false;
+				run_flood(30.0f, before_hi, after_hi, hook_b, hook_hi);
+				run_flood(10.0f, before_lo, after_lo, hook_b, hook_lo);
+				printf("  flood ball (water %d): before %d, flood 30 -> %d (hook %d), flood 10 -> %d (hook %d)\n",
+						water, before_hi, after_hi, hook_hi, after_lo, hook_lo);
+				CHECK(before_hi > 0 && before_lo > 0, "nothing burned (water id %d)", water);
+				CHECK(after_hi == 0, "%d cells burn under the flood (water id %d)", after_hi, water);
+				CHECK(after_lo > 0, "flood at y = 10 put out the ball at y = 16 (water id %d)", water);
+				CHECK(!hook_b && hook_hi && !hook_lo, "outside_water hook gating wrong (b %d, hi %d, lo %d, water %d)",
+						hook_b, hook_hi, hook_lo, water);
+			}
+
+			// A resting piece under the flood for 10 ticks never wakes up.
+			{
+				chem::Sim tmp(cell);
+				props(tmp, -1);
+				chem::MaterialProps tab[256];
+				copy_table(tmp, tab);
+				chem::SimSet set(cell);
+				set.set_rules(tab, tmp.world, -1);
+				set.set_flood({0, 1, 0}, 30.0f);
+				auto core = cube(2.0f, cell, 1);
+				Pose p;
+				place(core, p, 15.0f, 8.0f, 8.0f);
+				set.put(1, core, p, {});
+				Volume terrain(1, 1, 1, cell);
+				std::vector<chem::Zone> z{{{8, 16, 8}, 30}};
+				int stepped = 0;
+				for (int i = 0; i < 10; i++) {
+					set.tick(terrain, z, 0.1f, out, fout);
+					stepped += set.stepped_fragments();
+					out.clear();
+					fout.clear();
+				}
+				printf("  resting under flood: %d stepped over 10 ticks\n", stepped);
+				CHECK(stepped == 0, "a resting piece under the flood stepped %d times", stepped);
+				CHECK(set.fragment(1)->active_count() == 0, "a resting piece under the flood activated %zu cells",
+						set.fragment(1)->active_count());
+			}
+
+			// Terrain water chunk gating: a piece in a dry chunk gets null outside_water; one in a wet chunk gets
+			// the hook, goes out, and drops the hook again once the water drains.
+			{
+				const int WATER = 9;
+				Volume terrain(2, 2, 2, cell);
+				terrain.water_id = WATER;
+				terrain.edit(BOX, BUILD, {4, 4, 4}, {2, 2, 2}, ID, WATER, 0, 1, false); // chunk (0,0,0) only
+				chem::Sim tmp(cell);
+				props(tmp, WATER);
+				chem::MaterialProps tab[256];
+				copy_table(tmp, tab);
+				tab[1].burn_duration = 10;
+				chem::SimSet set(cell);
+				set.set_rules(tab, tmp.world, WATER);
+				auto dry_core = cube(2.0f, cell, 1), wet_core = cube(2.0f, cell, 1);
+				Pose pd, pw;
+				place(dry_core, pd, 11.0f, 12.0f, 12.0f); // chunk (1,1,1), dry
+				place(wet_core, pw, 3.0f, 4.0f, 4.0f);    // chunk (0,0,0), in water
+				std::vector<chem::SeedCell> seed;
+				for (const auto &c : solid_cells(*wet_core)) {
+					chem::SeedCell s;
+					s.x = c[0]; s.y = c[1]; s.z = c[2];
+					for (int f = 0; f < chem::FIELD_COUNT; f++) s.v[f] = 0;
+					s.v[chem::F_burn] = 2; s.v[chem::F_fire_strength] = 1; s.v[chem::F_temperature] = 600;
+					seed.push_back(s);
+				}
+				set.put(1, dry_core, pd, {});
+				set.put(2, wet_core, pw, seed);
+				std::vector<chem::Zone> z{{{8, 8, 8}, 30}};
+				for (int i = 0; i < 5; i++) {
+					set.tick(terrain, z, 0.1f, out, fout);
+					out.clear();
+					fout.clear();
+				}
+				int wet_burning = 0;
+				for (const auto &c : solid_cells(*wet_core))
+					if (set.fragment(2)->field(c[0], c[1], c[2], chem::F_burn) > 0) wet_burning++;
+				CHECK(!set.fragment(1)->outside_water, "dry chunk piece kept outside_water hook");
+				CHECK((bool)set.fragment(2)->outside_water, "wet chunk piece missing outside_water hook");
+				CHECK(wet_burning == 0, "%d cells still burn in terrain water chunk", wet_burning);
+				terrain.edit(BOX, ERASE, {4, 4, 4}, {3, 3, 3}, ID, 0, 0, 1, false);
+				set.tick(terrain, z, 0.1f, out, fout);
+				out.clear();
+				fout.clear();
+				CHECK(!set.fragment(2)->outside_water, "drained chunk piece kept outside_water hook");
+			}
+		}
 	}
 
 	printf(failures ? "FAILED (%d)\n" : "ALL CORE TESTS PASSED\n", failures);

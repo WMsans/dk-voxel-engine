@@ -35,6 +35,7 @@ public:
 	bool has_chunk(int cx, int cy, int cz) const;
 	bool neighbors_ready(int cx, int cy, int cz) const; // chunk + 26 neighbours present, or outside bounds
 	std::vector<ChunkKey> loaded_chunks() const;
+	std::vector<ChunkKey> water_chunks() const; // chunks holding at least one water voxel; empty when water_id < 0
 	size_t chunk_count() const;
 
 	// Serialise one chunk: u8 format = 1, then per block u8 kind (0 uniform, 1 dense, 2 dense + Hermite)
@@ -99,7 +100,7 @@ private:
 	bool in_world(int x, int y, int z) const;
 	// Resolves a block: null when its chunk is missing, and uniform is a uniform block's value.
 	const Block *block_at(int bx, int by, int bz, Voxel &uniform) const;
-	Voxel *writable(int x, int y, int z);
+	Voxel *writable(int x, int y, int z, Chunk **chunk_out = nullptr);
 	uint8_t *hermite_at(int x, int y, int z, bool create);
 	static int vidx(int x, int y, int z) { return (z & 7) << 6 | (y & 7) << 3 | (x & 7); }
 	// The water surface of one chunk, appended to out.wpos/wnrm/widx: surface nets over mesh_chunk's copied

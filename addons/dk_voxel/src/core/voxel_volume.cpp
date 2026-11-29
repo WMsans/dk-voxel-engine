@@ -12,7 +12,12 @@ namespace dkv {
 struct Volume::Chunk {
 	std::unique_ptr<Block> b[8]; // null = uniform block
 	Voxel uniform[8];
+	uint16_t water_cells = 0; // voxels with has_liquid_bit(v)
 	bool modified = false; // edited since it was generated or loaded
+	void track_water(Voxel old_v, Voxel new_v) {
+		const int dw = (int)has_liquid_bit(new_v) - (int)has_liquid_bit(old_v);
+		if (dw) water_cells = (uint16_t)(water_cells + dw);
+	}
 };
 
 Volume::Volume(float cell_size) : cell(cell_size), bounded(false), bmin{0, 0, 0}, bmax{0, 0, 0} {
@@ -85,6 +90,15 @@ std::vector<ChunkKey> Volume::loaded_chunks() const {
 	return out;
 }
 
+std::vector<ChunkKey> Volume::water_chunks() const {
+	if (water_id < 0) return {};
+	std::shared_lock lk(mtx);
+	std::vector<ChunkKey> out;
+	for (const auto &kv : chunks)
+		if (kv.second->water_cells > 0) out.push_back(kv.first);
+	return out;
+}
+
 size_t Volume::chunk_count() const {
 	std::shared_lock lk(mtx);
 	return chunks.size();
@@ -127,6 +141,7 @@ bool Volume::deserialize_chunk(int cx, int cy, int cz, const uint8_t *data, size
 		if (kind == 0) {
 			if (size - at < 2) return false;
 			c->uniform[bi] = {data[at], data[at + 1]};
+			if (has_liquid_bit(c->uniform[bi])) c->water_cells += 512;
 			at += 2;
 			continue;
 		}
@@ -134,6 +149,8 @@ bool Volume::deserialize_chunk(int cx, int cy, int cz, const uint8_t *data, size
 		auto p = std::make_unique<Block>();
 		memcpy(p->v, data + at, sizeof(Block::v));
 		at += sizeof(Block::v);
+		for (int i = 0; i < 512; i++)
+			if (has_liquid_bit(p->v[i])) c->water_cells++;
 		if (kind == 2) {
 			if (size - at < 512 * 9) return false;
 			p->hermite.reset(new uint8_t[512 * 9]);
@@ -181,9 +198,12 @@ void Volume::fill_chunk(int cx, int cy, int cz, const Generator *g) {
 			for (int i = 1; i < 512 && same; i++) same = tmp[i].d == tmp[0].d && (tmp[i].m == tmp[0].m || (tmp[0].d == 0 && !((tmp[i].m | tmp[0].m) & LIQUID_BIT))); // air's material is free, its water is not
 			if (same) {
 				c->uniform[bi] = tmp[0];
+				if (has_liquid_bit(tmp[0])) c->water_cells += 512;
 			} else {
 				c->b[bi] = std::make_unique<Block>();
 				memcpy(c->b[bi]->v, tmp, sizeof(tmp));
+				for (int i = 0; i < 512; i++)
+					if (has_liquid_bit(tmp[i])) c->water_cells++;
 			}
 		}
 	}
@@ -207,7 +227,7 @@ void Volume::fill_all(const Generator *g, int threads) {
 	for (auto &t : pool) t.join();
 }
 
-Voxel *Volume::writable(int x, int y, int z) {
+Voxel *Volume::writable(int x, int y, int z, Chunk **chunk_out) {
 	if (bounded && ((unsigned)(x - bmin[0] * CHUNK) >= (unsigned)((bmax[0] - bmin[0]) * CHUNK) ||
 			   (unsigned)(y - bmin[1] * CHUNK) >= (unsigned)((bmax[1] - bmin[1]) * CHUNK) ||
 			   (unsigned)(z - bmin[2] * CHUNK) >= (unsigned)((bmax[2] - bmin[2]) * CHUNK)))
@@ -220,6 +240,7 @@ Voxel *Volume::writable(int x, int y, int z) {
 		std::fill_n(c->b[bi]->v, 512, c->uniform[bi]);
 	}
 	c->modified = true;
+	if (chunk_out) *chunk_out = c;
 	return &c->b[bi]->v[vidx(x, y, z)];
 }
 
@@ -328,9 +349,11 @@ EditResult Volume::edit(Shape shape, Mode mode, Vec3 c, Vec3 half, const float B
 				Voxel v = get_unlocked(x, y, z), nv = v;
 				uint8_t sh = sdf_to_density(sd);
 				if (mode == ERASE && sd < 0 && has_liquid_bit(v)) { // an erase drains whatever it covers, hard ground or not
-					Voxel *dst = writable(x, y, z);
+					Chunk *ch_ptr = nullptr;
+					Voxel *dst = writable(x, y, z, &ch_ptr);
 					if (!dst) continue; // endless: the chunk is not loaded
 					dst->m &= 0x7F; // no chg mark and nothing in `removed`: density and Hermite data are untouched
+					ch_ptr->track_water(v, *dst);
 					v = nv = *dst;
 					grow(x, y, z);
 					res.changed = true;
@@ -358,10 +381,12 @@ EditResult Volume::edit(Shape shape, Mode mode, Vec3 c, Vec3 half, const float B
 					if (nv.d >= 128) nv.m &= 0x7F; // smoothed into solid: no water inside rock
 				}
 				if (nv == v) continue;
-				Voxel *dst = writable(x, y, z);
+				Chunk *ch_ptr = nullptr;
+				Voxel *dst = writable(x, y, z, &ch_ptr);
 				if (!dst) continue; // endless: the chunk is not loaded
 				if (nv.d < v.d) res.removed[mat_of(v)] += (v.d - nv.d) / 255.0f;
 				*dst = nv;
+				ch_ptr->track_water(v, nv);
 				if (mode == BUILD && water_id >= 0 && material == water_id) { // water fill: density and Hermite data are as they were
 					grow(x, y, z);
 					res.changed = true;
@@ -444,7 +469,8 @@ EditResult Volume::apply_cells(const std::vector<chem::CellChange> &changes) {
 		if (water ? c.from != water_id : v.d < 128 || mat_of(v) != c.from) continue; // stale: a dig or a build got here first
 		const bool to_water = water_id >= 0 && c.to == water_id;
 		if (water && to_water) continue;
-		Voxel *dst = writable(c.x, c.y, c.z); // marks the chunk modified
+		Chunk *ch_ptr = nullptr;
+		Voxel *dst = writable(c.x, c.y, c.z, &ch_ptr); // marks the chunk modified
 		if (!dst) continue; // endless: the chunk is not loaded
 		const bool removed = c.to == chem::REMOVE;
 		bool moved = true; // the density changed, so the surface moved
@@ -464,6 +490,7 @@ EditResult Volume::apply_cells(const std::vector<chem::CellChange> &changes) {
 			dst->m = (uint8_t)c.to;
 			moved = false;
 		}
+		ch_ptr->track_water(v, *dst);
 		const int p[3] = {c.x, c.y, c.z};
 		for (int i = 0; i < 3; i++) {
 			cl[i] = std::min(cl[i], p[i]);
