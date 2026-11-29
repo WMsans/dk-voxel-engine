@@ -3055,9 +3055,9 @@ int main() {
 				return n;
 			};
 			const size_t a = visited(set.fragment(1)), b = visited(set.fragment(2));
-			printf("  cap: near %zu, far %zu, total %zu stepped cells\n", a, b, a + b + visited(&set.terrain()));
-			// The brief's minimum of one cell for a capped fragment can put the total one over the cap.
-			CHECK(a + b + visited(&set.terrain()) <= 101, "the cap stepped %zu cells", a + b + visited(&set.terrain()));
+			const size_t total = a + b + visited(&set.terrain());
+			printf("  cap: near %zu, far %zu, total %zu stepped cells\n", a, b, total);
+			CHECK(total <= w.cell_cap, "the cap stepped %zu cells", total);
 			CHECK(a > b && b > 0, "the cap did not keep the nearest fragment first: %zu vs %zu", a, b);
 		}
 	}

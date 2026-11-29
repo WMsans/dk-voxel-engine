@@ -307,7 +307,7 @@ void SimSet::tick(const Volume &vol, const std::vector<Zone> &zones, float dt, s
 	});
 
 	// The terrain gets the cap first; the fragments share what is left, nearest the zone first. 0 = unlimited,
-	// so a set cap leaves at least one cell for every fragment that still has to step.
+	// so a set cap leaves at most what is left, keeping one cell back for every fragment still to step.
 	terrain_.begin(vol, zones, {}, dt);
 	const bool capped = world_.cell_cap != 0;
 	cap_left_ = world_.cell_cap;
@@ -315,13 +315,19 @@ void SimSet::tick(const Volume &vol, const std::vector<Zone> &zones, float dt, s
 		const size_t used = count_in_zone(terrain_);
 		cap_left_ = cap_left_ > used ? cap_left_ - used : 0;
 	}
+	size_t left = 0;
+	for (const auto &o : order) left += dirty(frags_[o.second]) ? 1 : 0;
 	for (const auto &o : order) {
 		Frag &f = frags_[o.second];
 		if (!dirty(f)) continue;
-		f.cap = capped ? std::max<size_t>(1, cap_left_) : 0;
+		const size_t reserve = left > 0 ? left - 1 : 0;
+		f.cap = capped ? (cap_left_ > reserve ? cap_left_ - reserve : cap_left_) : 0;
+		--left;
+		if (capped && !f.cap) continue; // nothing left: this fragment waits for the next tick
 		begin_fragment(f, dt);
 		if (capped) {
-			const size_t used = count_in_zone(*f.sim);
+			// count_in_zone counts active cells, skipped ones included: the cap is what actually stepped.
+			const size_t used = std::min(count_in_zone(*f.sim), f.cap);
 			cap_left_ = cap_left_ > used ? cap_left_ - used : 0;
 		}
 	}
@@ -465,10 +471,11 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 						for (int fi = 0; fi < FIELD_COUNT; fi++) sc.v[fi] = 0;
 						f.sim->seed({sc});
 					}
-					if (world_.cell_cap) f.cap = std::max<size_t>(1, cap_left_);
-					begin_fragment(f, dt);
+					if (world_.cell_cap) f.cap = cap_left_;
+					if (!world_.cell_cap || f.cap) begin_fragment(f, dt);
+					else f.seed_pending = true; // no cap left: the seeds wait for the next begin
 					if (world_.cell_cap) {
-						const size_t used = count_in_zone(sim);
+						const size_t used = std::min(count_in_zone(sim), f.cap);
 						cap_left_ = cap_left_ > used ? cap_left_ - used : 0;
 					}
 				}
