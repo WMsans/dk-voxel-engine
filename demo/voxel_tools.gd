@@ -54,17 +54,36 @@ func _physics_process(dt: float) -> void:
 	var smooth := Input.is_physical_key_pressed(KEY_Q)
 	if not (lmb or rmb or smooth):
 		return
+	if lmb:
+		dig()
+		return
 	var hit := _aim()
 	if hit.is_empty():
 		return
 	cooldown = 0.07
 	var p: Vector3 = hit.position
-	if lmb:
-		dug.emit(world.dig_sphere(p - hit.normal * brush * 0.3, brush, dig_power), p, 4.0, brush)
-	elif rmb and p.distance_to(camera.global_position) > brush + 1.2:
+	if rmb and p.distance_to(camera.global_position) > brush + 1.2:
 		world.build_sphere(p + hit.normal * brush * 0.3, brush, build_mat)
 	elif smooth:
 		world.smooth_sphere(p, brush * 1.5, 0.6, 1)
+
+
+## Carves the nearest thing under the crosshair: a loose chunk below `PICK_LAYER` or the terrain. Returns true when
+## something was dug.
+func dig() -> bool:
+	var hit := _surface()
+	if hit.is_empty():
+		return false
+	cooldown = 0.07
+	var p: Vector3 = hit.position
+	var f: VoxelFragment = hit.get("fragment")
+	var result: Dictionary
+	if f != null:
+		result = f.dig_sphere(p - hit.normal * brush * 0.3, brush, dig_power)
+	else:
+		result = world.dig_sphere(p - hit.normal * brush * 0.3, brush, dig_power)
+	dug.emit(result, p, 4.0, brush)
+	return true
 
 
 ## A 1 m sharp-edged cube on the aimed face, snapped to the half-metre grid and to 22.5° of the body's yaw.
@@ -112,3 +131,16 @@ func throw_bomb() -> void:
 func _aim() -> Dictionary:
 	var from := camera.global_position
 	return world.raycast(from, -camera.global_basis.z, reach, not world.is_in_liquid(from))
+
+
+## The nearer of the terrain surface and a loose chunk. A chunk's hit carries its `fragment` under that key, so a
+## dig carves the chunk itself; the terrain's hit has no fragment.
+func _surface() -> Dictionary:
+	var from := camera.global_position
+	var dir := -camera.global_basis.z
+	var hit := _aim()
+	var pick := body.get_world_3d().direct_space_state.intersect_ray(
+			PhysicsRayQueryParameters3D.create(from, from + dir * reach, VoxelGrab.PICK_LAYER))
+	if pick.is_empty() or (not hit.is_empty() and from.distance_to(hit.position) <= from.distance_to(pick.position)):
+		return hit
+	return {position = pick.position, normal = pick.normal, fragment = pick.collider.get_meta(&"fragment", null)}

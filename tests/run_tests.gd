@@ -535,6 +535,57 @@ func demo_checks() -> void:
 		ggrab._settle(settle_c)
 		check(not gw.is_fragment_tracked(settle_f), "demo: a settled chunk is untracked")
 
+	# --- A loose chunk is terrain to the tools too: the dig tool carves the one it aims at, the bomb carves the
+	# ones in its blast, and a chunk the dig cuts in two drops its piece as a new loose chunk ---
+	gw.build_box(Transform3D(Basis(), Vector3(13, 4, 8)), Vector3(0.75, 0.75, 0.75), 1)
+	gw.build_box(Transform3D(Basis(), Vector3(19, 4, 8)), Vector3(0.75, 0.75, 0.75), 1)
+	gw.build_box(Transform3D(Basis(), Vector3(16, 4, 8)), Vector3(3, 0.25, 0.25), 1) # two lumps on a thin neck
+	var bar_f: VoxelFragment = gw.tear_box(Transform3D(Basis(), Vector3(16, 4, 8)), Vector3(3.2, 1.0, 1.0), 0)
+	check(bar_f != null, "demo: the barred chunk is torn from the ground")
+	if bar_f != null:
+		var bar_c := ggrab._spawn(bar_f)
+		bar_c.body.freeze = true # still, so the pick ray cannot miss it between frames
+		bar_c.body.collision_layer = VoxelGrab.PICK_LAYER
+		ggrab._loose.append(bar_c)
+		check(is_equal_approx(bar_c.body.mass, maxf(bar_f.get_volume() * 8.0, 1.0)),
+				"demo: a chunk's mass is its volume (%0.1f kg)" % bar_c.body.mass)
+		await settle(2)
+		check(ggrab._loose.size() == 1, "demo: one loose chunk before the cut (%d)" % ggrab._loose.size())
+		gcam.global_position = Vector3(16, 4, 12)
+		gcam.look_at(Vector3(16, 4, 8))
+		check(gtools.dig(), "demo: the dig tool cuts the loose chunk it aims at")
+		check(await await_chem(5.0, func() -> bool: return ggrab._loose.size() == 2),
+				"demo: the cut piece falls as a new loose chunk (%d)" % ggrab._loose.size())
+		check(gw.get_fragments_in(AABB(Vector3(11, 0, 4), Vector3(10, 10, 8))).size() == 2, "demo: both halves stay tracked")
+
+	gw.build_box(Transform3D(Basis(), Vector3(22, 4, 8)), Vector3(1.5, 1.5, 1.5), 1)
+	var aim_f: VoxelFragment = gw.tear_box(Transform3D(Basis(), Vector3(22, 4, 8)), Vector3(1.5, 1.5, 1.5), 0)
+	check(aim_f != null, "demo: the aim-test chunk is torn from the ground")
+	if aim_f != null:
+		var aim_c := ggrab._spawn(aim_f)
+		aim_c.body.freeze = true
+		aim_c.body.collision_layer = VoxelGrab.PICK_LAYER
+		ggrab._loose.append(aim_c)
+		await settle(2)
+		gcam.global_position = Vector3(22, 4, 12)
+		gcam.look_at(Vector3(22, 4, 8))
+		var aim_before := aim_f.get_volume()
+		check(gtools.dig() and aim_f.get_volume() < aim_before,
+				"demo: the dig tool carves the loose chunk it aims at (%.2f -> %.2f)" % [aim_before, aim_f.get_volume()])
+		check(await await_chem(5.0, func() -> bool: return aim_f.get_collision_boxes().size() > 0),
+				"demo: a carved chunk has merged collision boxes")
+		check(aim_c.body.get_shape_owners().size() == aim_f.get_collision_boxes().size(),
+				"demo: the chunk's body carries those boxes (%d)" % aim_c.body.get_shape_owners().size())
+		var bomb := VoxelBomb.new()
+		bomb.world = gw
+		bomb.fuse = 999.0
+		gwroot.add_child(bomb)
+		bomb.global_position = aim_c.body.global_position + Vector3.UP * 4.0
+		var bomb_before := aim_f.get_volume()
+		bomb._explode()
+		check(aim_f.get_volume() < bomb_before,
+				"demo: the bomb digs the loose chunk in its blast (%.2f -> %.2f)" % [bomb_before, aim_f.get_volume()])
+
 	dw.free()
 	dwroot.free()
 	dview.free()
