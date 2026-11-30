@@ -52,6 +52,14 @@ class VoxelMaterialDef : public Resource {
 	float freeze_temperature = 0.0f;
 	bool freeze_temperature_enabled = false;
 	int frozen_material = -1;
+	// What a body made of it weighs and how it slides, and how it breaks: see VoxelFragment::get_mass and friends.
+	float density = 600.0f; // kg/m3
+	float friction = 1.0f;
+	float bounce = 0.0f;
+	float shatter_impulse = 0.0f; // N*s of a blow (impact()) that shatters it; 0 = never
+	float shatter_radius = 2.0f; // metres of connected material that go with it
+	float explosion_radius = 0.0f; // metres; above 0 a cell that burns out explodes, burn_duration being its fuse
+	int explosion_power = 2; // dig power of that explosion
 	bool liquid = false; // the set's water: its index is the world's water id (at most one per set)
 
 public:
@@ -106,6 +114,20 @@ public:
 	float get_metallic() const { return metallic; }
 	void set_emission(float p_emission) { emission = p_emission; emit_changed(); }
 	float get_emission() const { return emission; }
+	void set_density(float v) { density = MAX(v, 0.001f); emit_changed(); }
+	float get_density() const { return density; }
+	void set_friction(float v) { friction = MAX(v, 0.0f); emit_changed(); }
+	float get_friction() const { return friction; }
+	void set_bounce(float v) { bounce = CLAMP(v, 0.0f, 1.0f); emit_changed(); }
+	float get_bounce() const { return bounce; }
+	void set_shatter_impulse(float v) { shatter_impulse = MAX(v, 0.0f); emit_changed(); }
+	float get_shatter_impulse() const { return shatter_impulse; }
+	void set_shatter_radius(float v) { shatter_radius = CLAMP(v, 0.0f, 8.0f); emit_changed(); }
+	float get_shatter_radius() const { return shatter_radius; }
+	void set_explosion_radius(float v) { explosion_radius = CLAMP(v, 0.0f, 16.0f); emit_changed(); }
+	float get_explosion_radius() const { return explosion_radius; }
+	void set_explosion_power(int v) { explosion_power = CLAMP(v, 0, 255); emit_changed(); }
+	int get_explosion_power() const { return explosion_power; }
 	void set_liquid(bool v) { liquid = v; emit_changed(); }
 	bool get_liquid() const { return liquid; }
 	void set_hardness(int p_hardness) { hardness = CLAMP(p_hardness, 0, 255); emit_changed(); }

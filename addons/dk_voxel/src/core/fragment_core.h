@@ -19,6 +19,11 @@ struct Pose {
 	Vec3 from(Vec3 p) const { const Vec3 d = p - t; return Vec3(d.x * b[0] + d.y * b[3] + d.z * b[6], d.x * b[1] + d.y * b[4] + d.z * b[7], d.x * b[2] + d.y * b[5] + d.z * b[8]); }
 };
 
+// The solid cells of one material, 6-connected to (x, y, z) and within `radius` cells of it: what shatters as one.
+std::vector<std::array<int, 3>> connected_cells(const Volume &v, int x, int y, int z, float radius);
+// The solid cell nearest a point of the volume whose material `want` accepts, within 2 cells. False: none.
+bool nearest_cell(const Volume &v, Vec3 p, const bool want[256], int out[3]);
+
 struct LocalBox { Vec3 min, max; }; // metres, local frame
 
 class FragmentCore {
@@ -64,6 +69,7 @@ public:
 	std::vector<LocalBox> boxes() const;
 	bool contact(const Pose &self, int x, int y, int z, const Volume &other, const Pose &op, int out[3]) const;
 	static bool touch(const FragmentCore &a, const Pose &pa, const FragmentCore &b, const Pose &pb);
+	static bool touch_volume(const FragmentCore &a, const Pose &pa, const Volume &v); // the same against the terrain (volume space)
 
 private:
 	// Builds a fragment from `g` so that local = g metres + shift: crop to the solid samples plus a 2-sample

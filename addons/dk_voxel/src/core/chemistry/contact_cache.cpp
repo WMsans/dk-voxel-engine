@@ -193,22 +193,52 @@ static bool in_cache_bounds(const Volume *vol, int x, int y, int z) {
 Voxel TerrainChunkCache::get(int x, int y, int z) {
 	if (!in_cache_bounds(vol, x, y, z)) return Voxel{};
 	const ChunkKey k(floordiv(x, CHUNK), floordiv(y, CHUNK), floordiv(z, CHUNK));
-	std::unique_ptr<Entry> &e = chunks[k];
-	if (!e) e = std::make_unique<Entry>();
-	if (e->tick != tick) {
-		e->has = vol->copy_chunk(k.x, k.y, k.z, e->vox);
-		e->tick = tick;
-	}
-	if (!e->has) return Voxel{};
-	return e->vox[(x & 15) + CHUNK * ((y & 15) + CHUNK * (z & 15))];
+	Entry &e = chunk(k);
+	if (!e.has) return Voxel{};
+	return e.vox[(x & 15) + CHUNK * ((y & 15) + CHUNK * (z & 15))];
 }
 
-Voxel TerrainChunkCache::get_cached(int x, int y, int z) const {
-	if (!in_cache_bounds(vol, x, y, z)) return Voxel{};
-	const ChunkKey k(floordiv(x, CHUNK), floordiv(y, CHUNK), floordiv(z, CHUNK));
-	auto it = chunks.find(k);
-	if (it == chunks.end() || !it->second || it->second->tick != tick || !it->second->has) return Voxel{};
-	return it->second->vox[(x & 15) + CHUNK * ((y & 15) + CHUNK * (z & 15))];
+TerrainChunkCache::Entry &TerrainChunkCache::chunk(const ChunkKey &k) {
+	std::unique_ptr<Entry> &p = chunks[k];
+	const bool fresh = !p;
+	if (fresh) p = std::make_unique<Entry>();
+	Entry &e = *p;
+	if (e.tick == tick) return e;
+	e.tick = tick;
+	const uint64_t stamp = vol->chunk_stamp(k.x, k.y, k.z); // before the copy: a change in between is seen next tick
+	if (!fresh && e.has && stamp == e.stamp) return e;
+	e.stamp = stamp;
+	e.has = vol->copy_chunk(k.x, k.y, k.z, e.vox);
+	for (int a = 0; a < 3; a++) {
+		e.lo[a] = CHUNK;
+		e.hi[a] = -1;
+	}
+	if (!e.has) return e;
+	for (int i = 0; i < CHUNK * CHUNK * CHUNK; i++) {
+		if (e.vox[i].d < 128) continue;
+		const int c[3] = {i & 15, (i >> 4) & 15, i >> 8};
+		for (int a = 0; a < 3; a++) {
+			e.lo[a] = std::min(e.lo[a], c[a]);
+			e.hi[a] = std::max(e.hi[a], c[a]);
+		}
+	}
+	return e;
+}
+
+bool TerrainChunkCache::solid_in(const int lo[3], const int hi[3]) {
+	if (!vol) return false;
+	for (int cz = floordiv(lo[2], CHUNK); cz <= floordiv(hi[2], CHUNK); cz++)
+		for (int cy = floordiv(lo[1], CHUNK); cy <= floordiv(hi[1], CHUNK); cy++)
+			for (int cx = floordiv(lo[0], CHUNK); cx <= floordiv(hi[0], CHUNK); cx++) {
+				if (vol->bounded && !vol->in_bounds(cx, cy, cz)) continue;
+				const Entry &e = chunk(ChunkKey(cx, cy, cz));
+				if (!e.has || e.hi[0] < 0) continue;
+				const int o[3] = {cx * CHUNK, cy * CHUNK, cz * CHUNK};
+				bool hit = true;
+				for (int a = 0; a < 3; a++) hit = hit && o[a] + e.lo[a] <= hi[a] && o[a] + e.hi[a] >= lo[a];
+				if (hit) return true;
+			}
+	return false;
 }
 
 void ContactCache::begin_tick() {
@@ -227,7 +257,7 @@ void ContactCache::drop(int body) {
 	}
 }
 
-const std::vector<ContactEntry> &ContactCache::list(const ContactBody &a, const ContactBody &b) {
+const std::vector<ContactEntry> *ContactCache::find(const ContactBody &a, const ContactBody &b) {
 	const PairId key{a.id, b.id, a.is_terrain};
 	const Pose rel_now = inv_compose(a.vp, b.vp);
 	auto it = records_.find(key);
@@ -253,10 +283,15 @@ const std::vector<ContactEntry> &ContactCache::list(const ContactBody &a, const 
 		}
 		if (valid && pair_drift(r.rel_built, rel_now, r.drift_lo, r.drift_hi) <= 0.005f) {
 			r.last_used = tick_;
-			return r.entries;
+			return &r.entries;
 		}
 	}
+	return nullptr;
+}
 
+const std::vector<ContactEntry> &ContactCache::list(const ContactBody &a, const ContactBody &b) {
+	if (const std::vector<ContactEntry> *l = find(a, b)) return *l;
+	const PairId key{a.id, b.id, a.is_terrain};
 	Record &rec = records_[key];
 	rec.entries.clear();
 	rec.terrain_stamps.clear();
@@ -290,9 +325,11 @@ const std::vector<ContactEntry> &ContactCache::list(const ContactBody &a, const 
 			}
 		}
 		rec.entries.push_back(e);
+		rec.entries.back().mat_a = mat_of(av.get(e.a[0], e.a[1], e.a[2]));
+		rec.entries.back().mat_b = mat_of(bv.get(e.b[0], e.b[1], e.b[2]));
 	}
 
-	rec.rel_built = rel_now;
+	rec.rel_built = inv_compose(a.vp, b.vp);
 	rec.drift_lo = b.local_lo;
 	rec.drift_hi = b.local_hi;
 	rec.ver_a = a.version;

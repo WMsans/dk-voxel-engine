@@ -9,7 +9,9 @@
 #include <godot_cpp/classes/collision_shape3d.hpp>
 #include <godot_cpp/classes/convex_polygon_shape3d.hpp>
 #include <godot_cpp/classes/node3d.hpp>
+#include <godot_cpp/classes/physics_material.hpp>
 #include <godot_cpp/classes/physics_server3d.hpp>
+#include <godot_cpp/classes/rigid_body3d.hpp>
 #include <godot_cpp/classes/rendering_server.hpp>
 #include <godot_cpp/classes/shape3d.hpp>
 #include <godot_cpp/core/object.hpp>
@@ -79,7 +81,12 @@ void VoxelFragment::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_density", "global_pos"), &VoxelFragment::get_density);
 	ClassDB::bind_method(D_METHOD("dig_sphere", "global_center", "radius", "power"), &VoxelFragment::dig_sphere, DEFVAL(0));
 	ClassDB::bind_method(D_METHOD("dig_box", "global_xf", "half", "power", "sharp"), &VoxelFragment::dig_box, DEFVAL(0), DEFVAL(false));
-	ClassDB::bind_method(D_METHOD("update_body", "body"), &VoxelFragment::update_body);
+	ClassDB::bind_method(D_METHOD("impact", "global_pos", "impulse"), &VoxelFragment::impact);
+	ClassDB::bind_method(D_METHOD("get_mass"), &VoxelFragment::get_mass);
+	ClassDB::bind_method(D_METHOD("get_friction"), &VoxelFragment::get_friction);
+	ClassDB::bind_method(D_METHOD("get_bounce"), &VoxelFragment::get_bounce);
+	ClassDB::bind_method(D_METHOD("get_material", "global_pos"), &VoxelFragment::get_material);
+	ClassDB::bind_method(D_METHOD("update_body", "body", "physics"), &VoxelFragment::update_body, DEFVAL(false));
 }
 
 PackedByteArray VoxelFragment::get_vertex_chemistry() const {
@@ -96,11 +103,7 @@ PackedByteArray VoxelFragment::get_vertex_chemistry() const {
 Dictionary VoxelFragment::get_chemistry(Vector3 global_pos) const {
 	Dictionary d;
 	if (!core || !world || !node3d()) return d;
-	const dkv::Pose p = pose();
-	Basis pb;
-	for (int i = 0; i < 3; i++) pb.rows[i] = Vector3(p.b[i * 3], p.b[i * 3 + 1], p.b[i * 3 + 2]);
-	const Transform3D pt(pb, Vector3(p.t.x, p.t.y, p.t.z));
-	const Vector3 l = (pt.affine_inverse() * world->gx().affine_inverse()).xform(global_pos);
+	const Vector3 l = to_local().xform(global_pos);
 	const float cell = core->vol.cell;
 	const int x = (int)std::floor((l.x - core->origin.x) / cell);
 	const int y = (int)std::floor((l.y - core->origin.y) / cell);
@@ -134,6 +137,49 @@ dkv::Pose VoxelFragment::pose() const {
 	return p;
 }
 
+// Global -> local: pose maps local -> volume, world->gx() maps volume -> global.
+Transform3D VoxelFragment::to_local() const {
+	const dkv::Pose p = pose();
+	Basis pb;
+	for (int i = 0; i < 3; i++) pb.rows[i] = Vector3(p.b[i * 3], p.b[i * 3 + 1], p.b[i * 3 + 2]);
+	const Transform3D pt(pb, Vector3(p.t.x, p.t.y, p.t.z));
+	return pt.affine_inverse() * world->gx().affine_inverse();
+}
+
+int VoxelFragment::get_material(Vector3 global_pos) const {
+	if (!core || !world || !node3d()) return -1;
+	const Vector3 l = to_local().xform(global_pos);
+	bool any[256];
+	std::fill(any, any + 256, true);
+	int c[3];
+	if (!dkv::nearest_cell(core->vol, dkv::Vec3((float)l.x, (float)l.y, (float)l.z) - core->origin, any, c)) return -1;
+	return dkv::mat_of(core->vol.get(c[0], c[1], c[2]));
+}
+
+Dictionary VoxelFragment::impact(Vector3 global_pos, float impulse) {
+	Dictionary out;
+	out["changed"] = false;
+	out["removed"] = Dictionary();
+	out["volume"] = 0.0;
+	out["empty"] = false;
+	if (!core || !world || !node3d()) return out;
+	const dkv::PhysicalProps *phys = world->st->physical;
+	bool want[256];
+	for (int i = 0; i < 256; i++) want[i] = phys[i].shatter_impulse > 0.0f && impulse >= phys[i].shatter_impulse;
+	const Vector3 l = to_local().xform(global_pos);
+	int c[3];
+	if (!dkv::nearest_cell(core->vol, dkv::Vec3((float)l.x, (float)l.y, (float)l.z) - core->origin, want, c)) return out;
+	const uint8_t m = dkv::mat_of(core->vol.get(c[0], c[1], c[2]));
+	std::vector<dkv::chem::CellChange> changes;
+	for (const std::array<int, 3> &q : dkv::connected_cells(core->vol, c[0], c[1], c[2], phys[m].shatter_radius / core->vol.cell))
+		changes.push_back({q[0], q[1], q[2], m, dkv::chem::REMOVE});
+	const dkv::EditResult r = core->apply(changes);
+	if (!r.changed) return out;
+	out = finish_edit(r);
+	world->emit_signal("shattered", global_pos, (int)m, out["volume"], this);
+	return out;
+}
+
 Vector3 VoxelFragment::get_center_of_mass() const {
 	return Vector3(com.x, com.y, com.z);
 }
@@ -149,26 +195,34 @@ TypedArray<AABB> VoxelFragment::get_collision_boxes() const {
 
 float VoxelFragment::get_density(Vector3 global_pos) const {
 	if (!core || !world || !node3d()) return 0.0f;
-	// local = pose^-1 * gx^-1 * global
-	const dkv::Pose p = pose();
-	Basis pb;
-	for (int i = 0; i < 3; i++) pb.rows[i] = Vector3(p.b[i * 3], p.b[i * 3 + 1], p.b[i * 3 + 2]);
-	const Transform3D pt(pb, Vector3(p.t.x, p.t.y, p.t.z));
-	const Vector3 l = (pt.affine_inverse() * world->gx().affine_inverse()).xform(global_pos);
+	const Vector3 l = to_local().xform(global_pos);
 	// core->vol is indexed in volume coordinates; the fragment's local frame is shifted by origin.
 	const dkv::Vec3 q = {(float)l.x - core->origin.x, (float)l.y - core->origin.y, (float)l.z - core->origin.z};
 	return core->vol.density(q) / 255.0f;
 }
 
-void VoxelFragment::refresh_state() {
+void VoxelFragment::refresh_state(const dkv::PhysicalProps *props) {
 	if (!core) return;
+	if (!props && world) props = world->st->physical;
 	dkv::Vec3 c;
 	float per[256] = {};
 	volume = core->solid(c, per);
 	com = c;
 	materials.clear();
-	for (int i = 0; i < 256; i++)
-		if (per[i] > 0.0f) materials[i] = per[i];
+	float mass_sum = 0.0f, slide = 0.0f, spring = 0.0f, all = 0.0f;
+	for (int i = 0; i < 256; i++) {
+		if (!(per[i] > 0.0f)) continue;
+		materials[i] = per[i];
+		if (!props) continue;
+		all += per[i];
+		mass_sum += per[i] * props[i].density;
+		slide += per[i] * props[i].friction;
+		spring += per[i] * props[i].bounce;
+	}
+	if (!props) return; // no world to ask: what it was made of last stands
+	mass = mass_sum;
+	friction = all > 0.0f ? slide / all : 1.0f;
+	bounce = all > 0.0f ? spring / all : 0.0f;
 }
 
 void VoxelFragment::set_mesh_data(const dkv::MeshData &m) {
@@ -297,12 +351,7 @@ Dictionary VoxelFragment::dig(dkv::Shape s, const Transform3D &global_xf, Vector
 		UtilityFunctions::push_error("VoxelFragment: dig needs a fragment tracked to a body in a VoxelWorld");
 		return out;
 	}
-	// Global -> local: pose maps local -> volume, world->gx() maps volume -> global.
-	const dkv::Pose p = pose();
-	Basis pb;
-	for (int i = 0; i < 3; i++) pb.rows[i] = Vector3(p.b[i * 3], p.b[i * 3 + 1], p.b[i * 3 + 2]);
-	const Transform3D pt(pb, Vector3(p.t.x, p.t.y, p.t.z));
-	const Transform3D l = (pt.affine_inverse() * world->gx().affine_inverse()) * global_xf;
+	const Transform3D l = to_local() * global_xf;
 	const Basis b = l.basis.orthonormalized();
 	const float B[9] = {(float)b[0][0], (float)b[0][1], (float)b[0][2],
 			(float)b[1][0], (float)b[1][1], (float)b[1][2],
@@ -313,8 +362,12 @@ Dictionary VoxelFragment::dig(dkv::Shape s, const Transform3D &global_xf, Vector
 		out["empty"] = core->solid_cells() == 0;
 		return out;
 	}
-	const float start = volume; // before the cut, for the volume the result reports
+	return finish_edit(r);
+}
 
+Dictionary VoxelFragment::finish_edit(const dkv::EditResult &r) {
+	Dictionary out;
+	const float start = volume; // before the cut, for the volume the result reports
 	const VoxelWorld::FragSplit sp = world->split_fragment(*this);
 	const std::vector<Ref<VoxelFragment>> &pieces = sp.pieces;
 	carved = true;
@@ -356,7 +409,7 @@ Dictionary VoxelFragment::dig(dkv::Shape s, const Transform3D &global_xf, Vector
 	return out;
 }
 
-void VoxelFragment::update_body(CollisionObject3D *body) {
+void VoxelFragment::update_body(CollisionObject3D *body, bool physics) {
 	ERR_FAIL_COND(!body || !core);
 	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
 	const RID rid = body->get_rid();
@@ -386,6 +439,17 @@ void VoxelFragment::update_body(CollisionObject3D *body) {
 					Vector3((b.min.x + b.max.x) * 0.5f, (b.min.y + b.max.y) * 0.5f, (b.min.z + b.max.z) * 0.5f)));
 			body->shape_owner_add_shape(owner, bs);
 		}
+	}
+	RigidBody3D *rigid = physics ? Object::cast_to<RigidBody3D>(body) : nullptr;
+	if (rigid && mass > 0.0f) {
+		rigid->set_mass(mass);
+		rigid->set_center_of_mass_mode(RigidBody3D::CENTER_OF_MASS_MODE_CUSTOM);
+		rigid->set_center_of_mass(get_center_of_mass());
+		Ref<PhysicsMaterial> pm = rigid->get_physics_material_override();
+		if (pm.is_null()) pm.instantiate();
+		pm->set_friction(friction);
+		pm->set_bounce(bounce);
+		rigid->set_physics_material_override(pm);
 	}
 	ps->body_set_space(rid, space);
 }

@@ -360,7 +360,8 @@ const PIECES_TIMEOUT := 25.0
 ## Sets up a 128 x 64 x 128 m world with four viewers (chemistry_distance 40) around (64, 48, 64), optional
 ## 1,000 2 m wood pieces (10 layers of 10x10, 2.5 m apart, torn from a 24x26x24 m block) on one compound
 ## RigidBody3D, and an optional ~1,400-cell wooden floor patch floating clear underneath at y = 31.
-func _pieces_setup(with_pieces: bool, with_terrain_fire: bool) -> Dictionary:
+## `touching`: the pieces are flush 2 x 1 x 2 m slabs instead, a solid tower, so every face is a contact.
+func _pieces_setup(with_pieces: bool, with_terrain_fire: bool, touching := false) -> Dictionary:
 	var w := VoxelWorld.new()
 	w.cell_size = 0.5
 	w.bounds_size = BOUNDS
@@ -394,7 +395,12 @@ func _pieces_setup(with_pieces: bool, with_terrain_fire: bool) -> Dictionary:
 			for i in 10:
 				for k in 10:
 					var at := centre + Vector3(-10.8 + i * 2.4, layer * 2.5 - 11.25, -10.8 + k * 2.4)
-					var f := w.tear_sphere(at, 1.0, 0) # 2 m across
+					var f: VoxelFragment
+					if touching:
+						at = centre + Vector3(-9.0 + i * 2.0, -4.5 + layer, -9.0 + k * 2.0)
+						f = w.tear_box(Transform3D(Basis(), at), Vector3(1, 0.5, 1), 0)
+					else:
+						f = w.tear_sphere(at, 1.0, 0) # 2 m across
 					if f != null:
 						frags.append(f)
 		w.dig_box(Transform3D(Basis(), centre), half, 255, true)
@@ -565,6 +571,19 @@ func pieces() -> bool:
 		return false
 	var burn := await lib.tick_window(ctx.world, PIECES_TICKS, PIECES_TIMEOUT, _pieces_glide(ctx.body), false)
 	_pieces_record("pieces 1000 burning moving", ctx, burn, 50.0, {})
+	_pieces_free(ctx)
+
+	# A solid wooden tower, every slab flush on its neighbours: lit at the foot, it all burns, and it moves.
+	ctx = await _pieces_setup(true, false, true)
+	if ctx.is_empty():
+		return false
+	for f: VoxelFragment in (ctx.frags as Array).slice(0, 300):
+		(ctx.world as VoxelWorld).add_element_sphere(f.get_center(), 0.9, {temperature = 900.0, fire_strength = 1.0}, 1.0)
+	var lit_by := Lib.now_ms() + 20000.0
+	while _burning(ctx.frags) < 990 and Lib.now_ms() < lit_by:
+		await process_frame
+	var tower := await lib.tick_window(ctx.world, PIECES_TICKS, PIECES_TIMEOUT, _pieces_glide(ctx.body), false)
+	_pieces_record("pieces 1000 touching all burning moving", ctx, tower, 50.0, {})
 	_pieces_free(ctx)
 
 	ctx = await _pieces_setup(true, false)

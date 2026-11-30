@@ -58,6 +58,7 @@ struct MaterialProps {
 	int16_t melted_material = REMOVE;
 	float freeze_temperature = NAN;
 	int16_t frozen_material = REMOVE;
+	bool explosive = false; // a cell that burns out goes off instead of leaving burnt_material
 };
 
 struct World {
@@ -96,6 +97,7 @@ struct CellChange {
 	int x, y, z;
 	uint8_t from;
 	int16_t to; // REMOVE or a material id
+	bool exploded = false; // an explosive cell's fuse (burn_duration) ran out
 };
 
 // One cell as a contact rule sees it: its material, its deviations (null = at rest) and its rest values, so
@@ -128,6 +130,9 @@ struct ContactDef {
 	int passes;
 	void (*pair)(const ContactCell &from, const ContactCell &to, ContactOut &out, float dt);
 	void (*after)(Sim &, float dt); // run after each pass on sims that received something; may be null
+	// Whether a source cell with these deviations can give anything, so a pair of bodies with none is skipped: no
+	// charge anywhere costs no charge pass. May be null: every active cell can. `pair` must write nothing without one.
+	bool (*source)(const float *v) = nullptr;
 };
 
 } // namespace dkv::chem

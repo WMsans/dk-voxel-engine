@@ -1,0 +1,119 @@
+[gd_resource type="VoxelMaterialSet" format=3]
+
+[sub_resource type="VoxelMaterialDef" id="1"]
+resource_name = "Concrete"
+name = "Concrete"
+color_a = Color(0.52, 0.52, 0.5, 1)
+color_b = Color(0.64, 0.63, 0.6, 1)
+hardness = 3
+density = 2400.0
+friction = 0.9
+inner_material = 8
+chem_heat_capacity = 2.0
+chem_thermal_conductivity = 0.1
+
+[sub_resource type="VoxelMaterialDef" id="2"]
+resource_name = "Timber"
+name = "Timber"
+color_a = Color(0.5, 0.35, 0.2, 1)
+color_b = Color(0.62, 0.45, 0.27, 1)
+hardness = 1
+density = 600.0
+friction = 0.7
+chem_thermal_conductivity = 0.3
+chem_ignition_temperature_enabled = true
+chem_ignition_temperature = 250.0
+chem_burn_duration = 12.0
+chem_burn_temperature = 700.0
+chem_fire_spread = 1.0
+
+[sub_resource type="VoxelMaterialDef" id="3"]
+resource_name = "Steel"
+name = "Steel"
+color_a = Color(0.42, 0.44, 0.47, 1)
+color_b = Color(0.5, 0.52, 0.55, 1)
+roughness = 0.4
+metallic = 0.9
+hardness = 5
+density = 7800.0
+friction = 0.6
+chem_heat_capacity = 1.5
+chem_thermal_conductivity = 3.0
+chem_electrical_resistivity = 0.1
+
+[sub_resource type="VoxelMaterialDef" id="4"]
+resource_name = "Glass"
+name = "Glass"
+color_a = Color(0.6, 0.75, 0.78, 1)
+color_b = Color(0.7, 0.83, 0.85, 1)
+roughness = 0.08
+density = 900.0
+friction = 0.25
+shatter_impulse = 40.0
+shatter_radius = 2.5
+chem_thermal_conductivity = 0.2
+
+[sub_resource type="VoxelMaterialDef" id="5"]
+resource_name = "Ice"
+name = "Ice"
+color_a = Color(0.72, 0.87, 0.95, 1)
+color_b = Color(0.84, 0.94, 1, 1)
+roughness = 0.1
+density = 900.0
+friction = 0.02
+chem_thermal_conductivity = 0.5
+chem_rest_temperature_enabled = true
+chem_rest_temperature = -10.0
+chem_melt_temperature_enabled = true
+chem_melt_temperature = 5.0
+chem_melted_material = 7
+
+[sub_resource type="VoxelMaterialDef" id="6"]
+resource_name = "Fuel"
+name = "Fuel"
+color_a = Color(0.7, 0.12, 0.08, 1)
+color_b = Color(0.82, 0.2, 0.1, 1)
+density = 800.0
+friction = 0.4
+explosion_radius = 4.0
+explosion_power = 4
+chem_thermal_conductivity = 0.5
+chem_ignition_temperature_enabled = true
+chem_ignition_temperature = 120.0
+chem_burn_duration = 0.4
+chem_burn_temperature = 900.0
+chem_fire_spread = 1.0
+
+[sub_resource type="VoxelMaterialDef" id="7"]
+resource_name = "Water"
+name = "Water"
+color_a = Color(0.1, 0.35, 0.45, 1)
+color_b = Color(0.15, 0.45, 0.55, 1)
+density = 1000.0
+liquid = true
+chem_heat_capacity = 4.0
+chem_electrical_resistivity = 0.5
+chem_freeze_temperature_enabled = true
+chem_freeze_temperature = -5.0
+chem_frozen_material = 5
+
+[sub_resource type="VoxelMaterialDef" id="8"]
+resource_name = "Broken concrete"
+name = "Broken concrete"
+color_a = Color(0.4, 0.4, 0.39, 1)
+color_b = Color(0.55, 0.53, 0.5, 1)
+hardness = 2
+density = 2200.0
+friction = 1.0
+chem_heat_capacity = 2.0
+chem_thermal_conductivity = 0.1
+
+[sub_resource type="VoxelMaterialDef" id="0"]
+resource_name = "Rubble"
+name = "Rubble"
+color_a = Color(0.45, 0.43, 0.4, 1)
+color_b = Color(0.55, 0.52, 0.48, 1)
+density = 1800.0
+
+[resource]
+materials = Array[VoxelMaterialDef]([SubResource("0"), SubResource("1"), SubResource("2"), SubResource("3"), SubResource("4"), SubResource("5"), SubResource("6"), SubResource("7"), SubResource("8")])

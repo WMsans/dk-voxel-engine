@@ -19,6 +19,7 @@ struct ContactEntry {
 	int a[3];
 	int b[3];
 	uint8_t probe; // bit 0: A's cell probed, bit 1: B's
+	uint8_t mat_a = 0, mat_b = 0; // the two cells' materials when the list was built
 };
 
 struct Aabb {
@@ -34,15 +35,18 @@ struct TerrainChunkCache {
 	struct Entry {
 		Voxel vox[CHUNK * CHUNK * CHUNK];
 		uint64_t tick = 0;
+		uint64_t stamp = 0; // Volume::chunk_stamp of the copy
 		bool has = false;
+		int lo[3], hi[3]; // the solid cells' box, chunk-local; lo > hi when there are none
 	};
 	const Volume *vol = nullptr;
 	uint64_t tick = 0;
 	std::unordered_map<ChunkKey, std::unique_ptr<Entry>, ChunkKeyHash> chunks;
 
 	void begin_tick(const Volume &v);
+	Entry &chunk(const ChunkKey &k); // this tick's copy; recopied only when the chunk changed
 	Voxel get(int x, int y, int z);
-	Voxel get_cached(int x, int y, int z) const;
+	bool solid_in(const int lo[3], const int hi[3]); // any solid cell may lie in the inclusive cell box
 };
 
 // Descriptor for one side of a contact pair passed to ContactCache::list().
@@ -68,6 +72,8 @@ public:
 	static constexpr uint64_t UNUSED_TTL = 100;
 
 	void begin_tick();
+	// The cached list when it is still valid, else null.
+	const std::vector<ContactEntry> *find(const ContactBody &a, const ContactBody &b);
 	const std::vector<ContactEntry> &list(const ContactBody &a, const ContactBody &b);
 	void drop(int body);
 	size_t builds() const { return builds_; }

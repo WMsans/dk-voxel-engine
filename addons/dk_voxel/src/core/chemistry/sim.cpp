@@ -200,14 +200,14 @@ void Sim::activate(int x, int y, int z) {
 	c->dv[idx] = 0;
 }
 
-void Sim::transition(const Cell &c, int16_t to) {
+void Sim::transition(const Cell &c, int16_t to, bool exploded) {
 	if (defer_removal) {
 		if (removing.count(key(c.x, c.y, c.z))) return; // already on its way out
 		removing.emplace(key(c.x, c.y, c.z), to);
 		// Only a removal keeps radiating until the voxel actually goes: a melt or freeze leaves the cell solid.
 		if (to == REMOVE && c.v) c.v[F_burn] = 0.001f;
 	}
-	pending.push_back({c.x, c.y, c.z, c.material, to}); // the caller applies it to the Volume after the tick
+	pending.push_back({c.x, c.y, c.z, c.material, to, exploded}); // the caller applies it to the Volume after the tick
 }
 
 float Sim::field(int x, int y, int z, FieldId f) const {

@@ -117,6 +117,8 @@ struct WorldState {
 	bool chemistry_enabled = true;
 	float flood_height = NAN; // global y of the water plane; NAN = none
 	std::vector<Chunk> chunks; // bounded: one per chunk in the bounds, indexed as in the Volume
+	// Per material id, from the set (apply_material_rules).
+	PhysicalProps physical[256];
 	std::unordered_map<uint64_t, Ref<VoxelFragment>> frag_refs; // every live fragment by id, tracked or not
 	std::unordered_map<uint64_t, bool> frag_dirty; // chemistry changed this fragment's cells, a remesh is owed
 	std::unordered_map<uint64_t, uint64_t> frag_chem_ms; // the last chemistry remesh of each fragment

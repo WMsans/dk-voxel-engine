@@ -36,7 +36,9 @@ static void fire_pair(const ContactCell &from, const ContactCell &to, ContactOut
 	if (!(to.v && to.v[F_burn] > 0)) out.raise(F_fire_strength, strength);
 }
 
-DKV_CHEM_CONTACT(fire, 1, fire_pair, nullptr);
+static bool fire_source(const float *v) { return v[F_burn] > 0; }
+
+DKV_CHEM_CONTACT(fire, 1, fire_pair, nullptr, fire_source);
 
 // Every offset within RADIANT_REACH cells; fire appends sim.up_cell so it climbs toward world up faster than it spreads.
 static const std::vector<std::array<int, 3>> RADIANT = [] {
@@ -91,7 +93,7 @@ DKV_CHEM_RULE(fire) {
 		burn -= dt;
 		if (burn <= 0) {
 			if (sim.is_removing(c.x, c.y, c.z)) { burn = 0.001f; return; } // keep radiating until the voxel goes
-			sim.transition(c, p.burnt_material); // this tick's pass: the cell keeps its state
+			sim.transition(c, p.explosive ? REMOVE : p.burnt_material, p.explosive); // this tick's pass: the cell keeps its state
 			spent.push_back(c.v);
 		}
 	});

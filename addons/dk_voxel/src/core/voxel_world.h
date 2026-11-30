@@ -44,6 +44,11 @@ class VoxelWorld : public Node3D {
 		std::vector<Ref<VoxelFragment>> pieces;
 		Dictionary result;
 	};
+	struct Blast {
+		Vector3 at; // global
+		uint8_t material;
+	};
+	std::vector<Blast> blasts; // explosive cells whose fuse ran out, set off a few a frame
 	std::vector<FragJob> frag_jobs;
 	std::vector<dkv::WorldState::Result> frag_results; // finished fragment meshes, nearest first, 2 ms a frame
 	uint64_t next_fragment_id = 1;
@@ -85,6 +90,7 @@ class VoxelWorld : public Node3D {
 	void update_chemistry_texture();
 	void apply_chem_changes();
 	void drain_chem_remesh();
+	void drain_explosions();
 	// Follows each tracked fragment's body to its node and applies the snapshot (when `took` is true) to it;
 	// a freed node is dropped quietly. Emits fragment_burned_out once for a fragment chemistry emptied.
 	void process_fragments(bool took);
@@ -127,6 +133,13 @@ public:
 	// Rebuild the volume from the current properties: applies the generator and the material set again.
 	void reset();
 
+	// Digs a sphere of `power` out of the terrain and every tracked piece it reaches, leaves `heat` degrees of fire
+	// behind for a moment (lighting what burns, the next explosive included; 0 = none) and emits `exploded`.
+	// Returns the terrain's edit dictionary, the pieces' removed material added in.
+	Dictionary explode(Vector3 center, float radius, int power = 1, float heat = 800.0f);
+	// A blow of `impulse` N*s at a point of the terrain: material whose shatter_impulse it reaches breaks away.
+	Dictionary impact(Vector3 position, float impulse);
+
 	// Writes every modified loaded chunk and every unloaded stored edit to save_directory, then clears the
 	// modified flags. A no-op returning OK when save_directory is empty.
 	Error save();
@@ -151,6 +164,8 @@ public:
 	TypedArray<VoxelFragment> get_fragments_in(const AABB &aabb);
 	// True when the two tracked fragments' surfaces touch (the contact probe).
 	bool fragments_touch(const Ref<VoxelFragment> &a, const Ref<VoxelFragment> &b);
+	// Whether a tracked fragment touches the terrain's solid voxels, where it is now.
+	bool is_fragment_grounded(const Ref<VoxelFragment> &f);
 	// Builds the fragment back into the terrain, its centre of mass at xf.origin, turned by xf.basis.
 	Dictionary merge_fragment(const Ref<VoxelFragment> &fragment, const Transform3D &xf);
 	// Ties a fragment's chemistry to a body's node from now on: the body follows the node every frame and its

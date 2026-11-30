@@ -60,6 +60,7 @@ static void charge_sweep(Sim &sim) {
 				writes.push_back({n->v, offer});
 			}
 		});
+		if (writes.empty()) return; // nothing moved, so no later sweep will move anything
 		for (const Write &w : writes) w.v[F_charge] = std::max(w.v[F_charge], w.q);
 	}
 }
@@ -91,4 +92,6 @@ static void charge_pair(const ContactCell &from, const ContactCell &to, ContactO
 
 static void charge_after(Sim &sim, float) { charge_sweep(sim); }
 
-DKV_CHEM_CONTACT(charge, 4, charge_pair, charge_after);
+static bool charge_source(const float *v) { return v[F_charge] > MIN_CHARGE; }
+
+DKV_CHEM_CONTACT(charge, 4, charge_pair, charge_after, charge_source);

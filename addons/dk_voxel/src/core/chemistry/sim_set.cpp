@@ -46,40 +46,14 @@ bool overlap_box(Vec3 alo, Vec3 ahi, Vec3 blo, Vec3 bhi) {
 			blo.z <= ahi.z;
 }
 
-struct WriteKey {
-	int body;
-	int x, y, z;
-	bool operator==(const WriteKey &o) const { return body == o.body && x == o.x && y == o.y && z == o.z; }
-};
-
-struct WriteHash {
-	size_t operator()(const WriteKey &k) const {
-		uint64_t h = (uint64_t)(uint32_t)k.body * 0x9e3779b97f4a7c15ull;
-		h ^= ckey(k.x, k.y, k.z);
-		h ^= h >> 29;
-		h *= 0xbf58476d1ce4e5b9ull;
-		h ^= h >> 32;
-		return (size_t)h;
-	}
-};
-
-// The target cell's accumulated writes: its current deviation (null = at rest), zone flag and the
-// ContactOut the pair functions filled.
+// A target cell's accumulated writes: its current deviation (null = at rest), zone flag and the ContactOut the pair
+// functions filled.
 struct Write {
-	int body;
-	Sim *sim;
 	int x, y, z;
 	bool in_zone;
 	bool done;
 	const float *v;
 	ContactOut out;
-};
-
-struct EntryOut {
-	ContactOut toB;
-	ContactOut toA;
-	bool in_zone_a = false;
-	bool in_zone_b = false;
 };
 
 float final_value(const Write &w, int f) {
@@ -95,13 +69,6 @@ bool above_epsilon(const Write &w) {
 	for (int f = 0; f < FIELD_COUNT; f++)
 		if (std::fabs(final_value(w, f)) > FIELDS[f]->epsilon) return true;
 	return false;
-}
-
-ContactCell make_cell(Sim &sim, Voxel vox, const float *v) {
-	const uint8_t m = sim.material_of(vox);
-	ContactCell c{sim.props[m], v, {}};
-	for (int f = 0; f < FIELD_COUNT; f++) c.rest[f] = FIELDS[f]->rest ? FIELDS[f]->rest(c.p, sim.world) : 0.0f;
-	return c;
 }
 
 // World box of source sample positions that can reach target T via probe_contact.
@@ -130,12 +97,11 @@ bool same_pose(const Pose &a, const Pose &b) {
 	return true;
 }
 
-struct EvalItem {
-	std::array<float, 6> wkey;
-	int ba, bb;
-	int ax, ay, az, bx, by, bz;
-	const float *va;
-	const float *vb;
+// Where a body's writes are kept while it accumulates them: a slot per grid cell for a piece, a map for the terrain.
+// One per thread and reused, so a pass allocates nothing per body.
+struct SlotMap {
+	std::vector<int> flat;
+	std::unordered_map<uint64_t, int> map;
 };
 
 } // namespace
@@ -639,13 +605,26 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 	bodies.push_back(Body{0, &terrain_, Pose{}, 0, tlo, thi, Vec3(0, 0, 0), Vec3(-1, -1, -1), 0, &zones});
 	body_frag.push_back(nullptr);
 
-	std::vector<int> ids;
-	ids.reserve(frags_.size());
-	for (const auto &kv : frags_) ids.push_back(kv.first);
-	std::sort(ids.begin(), ids.end());
+	// Bodies are walked in an order that depends on where they are, not on their ids or on hash order: every target
+	// cell then adds up its contacts in the same order, so the floats agree however the caller inserted the pieces.
+	struct Ranked {
+		Pose vp;
+		int id;
+	};
+	std::vector<Ranked> order;
+	order.reserve(frags_.size());
+	for (const auto &kv : frags_) order.push_back({volume_pose(kv.second.pose, kv.second.core->origin), kv.first});
+	std::sort(order.begin(), order.end(), [](const Ranked &p, const Ranked &q) {
+		for (int a = 0; a < 3; a++)
+			if (p.vp.t[a] != q.vp.t[a]) return p.vp.t[a] < q.vp.t[a];
+		for (int a = 0; a < 9; a++)
+			if (p.vp.b[a] != q.vp.b[a]) return p.vp.b[a] < q.vp.b[a];
+		return p.id < q.id;
+	});
 
 	std::vector<std::pair<int, int>> bpairs;
-	for (int id : ids) {
+	for (const Ranked &rk : order) {
+		const int id = rk.id;
 		Frag &f = frags_[id];
 		Vec3 lo, hi;
 		Vec3 blo(0, 0, 0), bhi(-1, -1, -1);
@@ -655,9 +634,8 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 			blo = Vec3(lo.x - m, lo.y - m, lo.z - m);
 			bhi = Vec3(hi.x + m, hi.y + m, hi.z + m);
 		}
-		const Pose vp = volume_pose(f.pose, f.core->origin);
 		const int idx = (int)bodies.size();
-		bodies.push_back(Body{id, f.sim.get(), vp, idx, blo, bhi, f.local_lo, f.local_hi, f.aabb_version, &f.zones});
+		bodies.push_back(Body{id, f.sim.get(), rk.vp, idx, blo, bhi, f.local_lo, f.local_hi, f.aabb_version, &f.zones});
 		body_frag.push_back(&f);
 		if (!any_frag_active && has_box && overlap_box(lo, hi, tact_lo, tact_hi) &&
 				overlap_box(bodies[0].lo, bodies[0].hi, blo, bhi)) {
@@ -759,161 +737,154 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 		return hit;
 	};
 
-	std::vector<EvalItem> eval_list;
+	// Rest values depend on the material only, and every Sim shares one table.
+	std::vector<std::array<float, FIELD_COUNT>> rest(256);
+	for (int m = 0; m < 256; m++)
+		for (int f = 0; f < FIELD_COUNT; f++) rest[m][f] = FIELDS[f]->rest ? FIELDS[f]->rest(props_[m], world_) : 0.0f;
+	auto contact_cell = [&](uint8_t m, const float *v) {
+		ContactCell c{props_[m], v, {}};
+		for (int f = 0; f < FIELD_COUNT; f++) c.rest[f] = rest[m][f];
+		return c;
+	};
+
+	// The contact list of each body pair, found once a tick: neither poses nor versions change inside it. Null: not
+	// looked up yet, or nothing active has come near the other body.
+	struct Link {
+		const std::vector<ContactEntry> *entries;
+		int other; // the body on the far side
+		bool target_is_a; // the list's `a` cells are this body's
+	};
+	std::vector<const std::vector<ContactEntry> *> lists;
+	std::vector<std::vector<Link>> links(bodies.size()); // per target body, in body order
+	std::vector<uint8_t> src_has(bodies.size(), 0), looked;
+	std::vector<std::vector<Write>> writes(bodies.size());
+	std::vector<uint8_t> all_in_zone(bodies.size(), 0);
+	for (size_t i = 1; i < bodies.size(); i++) { // a piece wholly inside a zone needs no test per cell
+		const Vec3 c = (bodies[i].lo + bodies[i].hi) * 0.5f;
+		const float r = (bodies[i].hi - bodies[i].lo).len() * 0.5f + 2.0f * cell_;
+		for (const Zone &z : zones)
+			if ((c - z.center).len() + r <= z.radius) all_in_zone[i] = 1;
+	}
+
 	for (int d = 0; d < CONTACT_COUNT; d++) {
 		const ContactDef &def = *CONTACTS[d];
 		if (!def.pair) continue;
 		for (int pass = 0; pass < def.passes; pass++) {
-			if (any_frag_active) {
+			if (any_frag_active && !full_bpairs_built) {
 				ensure_full_bpairs();
-				run_pool((int)bodies.size() - 1, [&](int idx) {
-					const size_t i = (size_t)idx + 1;
-					if (bodies[i].sim->active_count() == 0) {
-						act_has[i] = 0;
-						return;
-					}
-					Vec3 alo(std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max());
-					Vec3 ahi(std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest());
-					const Pose &vp = bodies[i].vp;
-					bodies[i].sim->each_stored([&](int x, int y, int z, const float *) {
-						const Vec3 w = vp.to(Vec3(x * cell_, y * cell_, z * cell_));
-						alo = Vec3(std::min(alo.x, w.x), std::min(alo.y, w.y), std::min(alo.z, w.z));
-						ahi = Vec3(std::max(ahi.x, w.x), std::max(ahi.y, w.y), std::max(ahi.z, w.z));
-					});
-					act_lo[i] = alo;
-					act_hi[i] = ahi;
-					act_has[i] = ahi.x >= alo.x ? 1 : 0;
+				lists.clear();
+			}
+			if (lists.size() != bpairs.size()) {
+				lists.assign(bpairs.size(), nullptr);
+				looked.assign(bpairs.size(), 0);
+			}
+			run_pool((int)bodies.size(), [&](int i) {
+				act_has[i] = src_has[i] = 0;
+				if (bodies[i].sim->active_count() == 0) return;
+				Vec3 alo(std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max());
+				Vec3 ahi(std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest());
+				const Pose &vp = bodies[i].vp;
+				bool src = false;
+				bodies[i].sim->each_stored([&](int x, int y, int z, const float *v) {
+					src = src || !def.source || def.source(v);
+					if (i == 0) return; // the terrain is asked by box
+					const Vec3 w = vp.to(Vec3(x * cell_, y * cell_, z * cell_));
+					alo = Vec3(std::min(alo.x, w.x), std::min(alo.y, w.y), std::min(alo.z, w.z));
+					ahi = Vec3(std::max(ahi.x, w.x), std::max(ahi.y, w.y), std::max(ahi.z, w.z));
 				});
-			}
-
-			eval_list.clear();
-			for (const auto &bp : bpairs) {
-				const Body &A = bodies[bp.first];
-				const Body &B = bodies[bp.second];
-				if (A.sim->active_count() == 0 && B.sim->active_count() == 0) continue;
-				if (!has_active_in(A, B) && !has_active_in(B, A)) continue;
-
-				const std::vector<ContactEntry> &entries = contacts_.list(make_cb(A), make_cb(B));
-				for (const ContactEntry &e : entries) {
-					const float *va = A.sim->stored(e.a[0], e.a[1], e.a[2]);
-					const float *vb = B.sim->stored(e.b[0], e.b[1], e.b[2]);
-					if (!(((e.probe & 1) && va) || ((e.probe & 2) && vb))) continue;
-					const Vec3 wa = A.vp.to(Vec3((e.a[0] + 0.5f) * cell_, (e.a[1] + 0.5f) * cell_, (e.a[2] + 0.5f) * cell_));
-					const Vec3 wb = B.vp.to(Vec3((e.b[0] + 0.5f) * cell_, (e.b[1] + 0.5f) * cell_, (e.b[2] + 0.5f) * cell_));
-					eval_list.push_back(EvalItem{{wa.x, wa.y, wa.z, wb.x, wb.y, wb.z}, bp.first, bp.second, e.a[0], e.a[1], e.a[2],
-							e.b[0], e.b[1], e.b[2], va, vb});
-				}
-			}
-			// eval_list only depends on current Sim state and bpairs, never on d or pass, so an empty
-			// list means every remaining pass in this tick will also be empty.
-			if (eval_list.empty()) return;
-
-			// A canonical order (world positions, not ids or hash order) makes the accumulated writes identical
-			// however the caller inserted the fragments.
-			std::sort(eval_list.begin(), eval_list.end(), [](const EvalItem &p, const EvalItem &q) {
-				if (p.wkey != q.wkey) return p.wkey < q.wkey;
-				if (p.ba != q.ba) return p.ba < q.ba;
-				if (p.bb != q.bb) return p.bb < q.bb;
-				if (p.ax != q.ax) return p.ax < q.ax;
-				if (p.ay != q.ay) return p.ay < q.ay;
-				if (p.az != q.az) return p.az < q.az;
-				if (p.bx != q.bx) return p.bx < q.bx;
-				if (p.by != q.by) return p.by < q.by;
-				return p.bz < q.bz;
+				act_lo[i] = alo;
+				act_hi[i] = ahi;
+				act_has[i] = ahi.x >= alo.x ? 1 : 0;
+				src_has[i] = src ? 1 : 0;
 			});
 
-			// Pre-populate zones, fragment voxel copies, and terrain cache chunks so parallel evaluation is read-only.
-			std::vector<uint8_t> body_used(bodies.size(), 0);
-			for (const EvalItem &it : eval_list) {
-				body_used[it.ba] = 1;
-				body_used[it.bb] = 1;
-				if (it.ba == 0) terrain_cache_.get(it.ax, it.ay, it.az);
-				if (it.bb == 0) terrain_cache_.get(it.bx, it.by, it.bz);
+			for (std::vector<Link> &l : links) l.clear();
+			std::vector<uint8_t> used(bodies.size(), 0);
+			bool any = false;
+			for (size_t k = 0; k < bpairs.size(); k++) {
+				const Body &A = bodies[bpairs[k].first];
+				const Body &B = bodies[bpairs[k].second];
+				if (!src_has[A.index] && !src_has[B.index]) continue;
+				// The cache is keyed by id, whichever of the two ranks first this tick.
+				const bool swap = A.index > 0 && A.id > B.id;
+				const Body &P = swap ? B : A, &Q = swap ? A : B;
+				if (!lists[k]) {
+					if (A.index == 0) {
+						// Open air all round the piece: it touches no terrain, and a moving one would scan again every tick.
+						if (looked[k] == 2) continue;
+						Vec3 lo, hi;
+						target_box(B, cell_, lo, hi);
+						int clo[3], chi[3];
+						for (int a = 0; a < 3; a++) {
+							clo[a] = (int)std::floor(lo[a] / cell_) - 1;
+							chi[a] = (int)std::ceil(hi[a] / cell_) + 1;
+						}
+						if (!looked[k] && (clo[0] > chi[0] || !terrain_cache_.solid_in(clo, chi))) {
+							looked[k] = 2;
+							continue;
+						}
+					}
+					if (!looked[k]) lists[k] = contacts_.find(make_cb(P), make_cb(Q));
+					looked[k] = 1;
+					if (!lists[k] && (has_active_in(A, B) || has_active_in(B, A))) lists[k] = &contacts_.list(make_cb(P), make_cb(Q));
+					if (!lists[k]) continue;
+				}
+				if (lists[k]->empty()) continue;
+				links[P.index].push_back({lists[k], Q.index, true});
+				links[Q.index].push_back({lists[k], P.index, false});
+				used[P.index] = used[Q.index] = 1;
+				any = true;
 			}
+			if (!any) continue;
 			for (size_t bi = 1; bi < bodies.size(); bi++) {
-				if (!body_used[bi]) continue;
+				if (!used[bi]) continue;
 				Frag &f = *body_frag[bi];
 				if (!f.zones_ready) setup_zones(f, zones);
 				if (!f.vox_valid || f.vox_version != bodies[bi].version) ensure_voxels(f);
 			}
 
-			auto in_zone_ro = [&](const Body &B, int x, int y, int z) {
-				const Vec3 p((x + 0.5f) * cell_, (y + 0.5f) * cell_, (z + 0.5f) * cell_);
-				for (const Zone &zn : *B.zones)
-					if ((p - zn.center).len() <= zn.radius) return true;
-				return false;
-			};
-			auto read_voxel_ro = [&](const Body &B, int x, int y, int z) -> Voxel {
-				if (B.index == 0) return terrain_cache_.get_cached(x, y, z);
-				return B.sim->voxel(x, y, z);
-			};
-
-			constexpr int EVAL_BLOCK = 64;
-			const int total_eval = (int)eval_list.size();
-			const int num_blocks = (total_eval + EVAL_BLOCK - 1) / EVAL_BLOCK;
-			std::vector<EntryOut> entry_outs(total_eval);
-			run_pool(num_blocks, [&](int blk) {
-				const int start = blk * EVAL_BLOCK;
-				const int end = std::min(total_eval, start + EVAL_BLOCK);
-				for (int idx = start; idx < end; idx++) {
-					const EvalItem &it = eval_list[idx];
-					const Body &A = bodies[it.ba];
-					const Body &B = bodies[it.bb];
-					const ContactCell fromA = make_cell(*A.sim, read_voxel_ro(A, it.ax, it.ay, it.az), it.va);
-					const ContactCell toB = make_cell(*B.sim, read_voxel_ro(B, it.bx, it.by, it.bz), it.vb);
-					EntryOut &eo = entry_outs[idx];
-					eo.in_zone_b = in_zone_ro(B, it.bx, it.by, it.bz);
-					eo.in_zone_a = in_zone_ro(A, it.ax, it.ay, it.az);
-					def.pair(fromA, toB, eo.toB, dt);
-					def.pair(toB, fromA, eo.toA, dt);
-				}
-			});
-
-			std::vector<Write> writes;
-			writes.reserve(total_eval);
-			std::unordered_map<WriteKey, size_t, WriteHash> write_map;
-			write_map.reserve(total_eval);
-			auto merge_write = [&](int body_idx, int x, int y, int z, bool in_zone, const float *v, const ContactOut &co) {
-				const WriteKey k{body_idx, x, y, z};
-				auto [it, inserted] = write_map.emplace(k, writes.size());
-				if (inserted) {
-					Write w{};
-					w.body = body_idx;
-					w.sim = bodies[body_idx].sim;
-					w.x = x;
-					w.y = y;
-					w.z = z;
-					w.in_zone = in_zone;
-					w.done = false;
-					w.v = v;
-					w.out = co;
-					writes.push_back(w);
-				} else {
-					Write &w = writes[it->second];
-					for (int f = 0; f < FIELD_COUNT; f++) {
-						w.out.wsum[f] += co.wsum[f];
-						w.out.frac[f] += co.frac[f];
-						if (co.raised[f] > w.out.raised[f]) w.out.raised[f] = co.raised[f];
+			// Every body gathers what its contacts give it, reading only old values; nothing is written until all have.
+			std::vector<int> target_bodies;
+			for (size_t bi = 0; bi < bodies.size(); bi++)
+				if (!links[bi].empty()) target_bodies.push_back((int)bi);
+			run_pool((int)target_bodies.size(), [&](int ti) {
+				thread_local SlotMap slots;
+				const int b = target_bodies[ti];
+				const Body &T = bodies[b];
+				std::vector<Write> &out = writes[b];
+				out.clear();
+				const int *gs = T.sim->grid_size();
+				slots.map.clear();
+				if (b > 0) slots.flat.assign(T.sim->grid_cells(), -1);
+				for (const Link &l : links[b]) {
+					const Body &S = bodies[l.other];
+					for (const ContactEntry &e : *l.entries) {
+						const int *t = l.target_is_a ? e.a : e.b, *o = l.target_is_a ? e.b : e.a;
+						const float *vt = T.sim->stored(t[0], t[1], t[2]);
+						const float *vo = S.sim->stored(o[0], o[1], o[2]);
+						const float *va = l.target_is_a ? vt : vo, *vb = l.target_is_a ? vo : vt;
+						if (!(((e.probe & 1) && va) || ((e.probe & 2) && vb))) continue;
+						int *slot;
+						if (b > 0) {
+							if ((unsigned)t[0] >= (unsigned)gs[0] || (unsigned)t[1] >= (unsigned)gs[1] || (unsigned)t[2] >= (unsigned)gs[2]) continue;
+							slot = &slots.flat[(size_t)t[0] + (size_t)gs[0] * ((size_t)t[1] + (size_t)gs[1] * (size_t)t[2])];
+						} else {
+							slot = &slots.map.emplace(ckey(t[0], t[1], t[2]), -1).first->second;
+						}
+						if (*slot < 0) {
+							*slot = (int)out.size();
+							bool in_zone = all_in_zone[b] != 0;
+							if (!in_zone) {
+								const Vec3 p((t[0] + 0.5f) * cell_, (t[1] + 0.5f) * cell_, (t[2] + 0.5f) * cell_);
+								for (const Zone &zn : *T.zones) in_zone = in_zone || (p - zn.center).len() <= zn.radius;
+							}
+							out.push_back(Write{t[0], t[1], t[2], in_zone, false, vt, {}});
+						}
+						const uint8_t mt = l.target_is_a ? e.mat_a : e.mat_b, mo = l.target_is_a ? e.mat_b : e.mat_a;
+						def.pair(contact_cell(mo, vo), contact_cell(mt, vt), out[*slot].out, dt);
 					}
 				}
-			};
-			for (int idx = 0; idx < total_eval; idx++) {
-				const EvalItem &it = eval_list[idx];
-				const EntryOut &eo = entry_outs[idx];
-				merge_write(it.bb, it.bx, it.by, it.bz, eo.in_zone_b, it.vb, eo.toB);
-				merge_write(it.ba, it.ax, it.ay, it.az, eo.in_zone_a, it.va, eo.toA);
-			}
-
-			// Apply: a resting target activates only when the change exceeds the field's epsilon and it is in a
-			// zone; a fragment that was skipped gets its begin() now, before the write can take hold.
-			std::vector<std::vector<size_t>> by_body(bodies.size());
-			std::vector<int> target_bodies;
-			for (size_t wi = 0; wi < writes.size(); wi++) {
-				const int b = writes[wi].body;
-				if (by_body[b].empty()) target_bodies.push_back(b);
-				by_body[b].push_back(wi);
-			}
-			std::sort(target_bodies.begin(), target_bodies.end());
+			});
 
 			auto wake_fragment = [&](int b) {
 				Frag &f = *body_frag[b];
@@ -922,10 +893,8 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 				// write below can take hold. Only a write above the field's epsilon may activate a cell, so the
 				// epsilon decision comes before any seed.
 				std::vector<const Write *> hot;
-				for (size_t wi : by_body[b]) {
-					const Write *w = &writes[wi];
-					if (w->in_zone && above_epsilon(*w)) hot.push_back(w);
-				}
+				for (const Write &w : writes[b])
+					if (w.in_zone && above_epsilon(w)) hot.push_back(&w);
 				if (hot.empty()) return;
 				Vec3 lo, hi;
 				const bool has = frag_aabb(f, lo, hi);
@@ -943,8 +912,8 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 				if (!world_.cell_cap || f.cap) begin_fragment(f, dt);
 				else f.seed_pending = true; // no cap left: the seeds wait for the next begin
 				if (world_.cell_cap) {
-					const size_t used = std::min(count_in_zone(*f.sim), f.cap);
-					cap_left_ = cap_left_ > used ? cap_left_ - used : 0;
+					const size_t used_cells = std::min(count_in_zone(*f.sim), f.cap);
+					cap_left_ = cap_left_ > used_cells ? cap_left_ - used_cells : 0;
 				}
 			};
 
@@ -953,31 +922,28 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 					if (b > 0) wake_fragment(b);
 			}
 
-			auto apply_target = [&](int b) {
+			// Apply: a resting target activates only when the change exceeds the field's epsilon and it is in a
+			// zone; a fragment that was skipped gets its begin() now, before the write can take hold.
+			run_pool((int)target_bodies.size(), [&](int ti) {
+				const int b = target_bodies[ti];
 				if (world_.cell_cap == 0 && b > 0) wake_fragment(b);
 				Sim &sim = *bodies[b].sim;
-				for (size_t wi : by_body[b]) {
-					const Write &w = writes[wi];
-					if (w.v || !w.in_zone) continue;
-					if (above_epsilon(w)) sim.activate(w.x, w.y, w.z);
-				}
-				std::unordered_map<uint64_t, float *> ptrs;
-				sim.each_active([&](Sim::Cell &c) { ptrs[ckey(c.x, c.y, c.z)] = c.v; });
+				// `v` was read before the wake and the activations, and the cell's storage does not move: the value is
+				// still the old one. Only a cell with no storage takes its own below.
+				for (const Write &w : writes[b])
+					if (!w.v && w.in_zone && above_epsilon(w)) sim.activate(w.x, w.y, w.z);
 				bool received = false;
-				for (size_t wi : by_body[b]) {
-					Write &w = writes[wi];
+				for (Write &w : writes[b]) {
 					if (!w.in_zone) continue;
-					auto it = ptrs.find(ckey(w.x, w.y, w.z));
-					if (it == ptrs.end() || !it->second) continue;
-					float *v = it->second;
+					float *v = sim.writable(w.x, w.y, w.z);
+					if (!v) continue;
 					for (int f = 0; f < FIELD_COUNT; f++) v[f] = final_value(w, f);
 					w.done = true;
 					received = true;
 				}
 				// A target whose chunk was not copied (the terrain at rest, or a fragment the source only just
 				// touched) takes the write as a seed for the next begin, so it is never lost.
-				for (size_t wi : by_body[b]) {
-					const Write &w = writes[wi];
+				for (const Write &w : writes[b]) {
 					if (w.done || !w.in_zone || pass + 1 < def.passes) continue;
 					if (!w.v && !above_epsilon(w)) continue; // a resting target below epsilon stays at rest
 					SeedCell sc;
@@ -989,9 +955,7 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 					if (b > 0) body_frag[b]->seed_pending = true;
 				}
 				if (received && def.after) def.after(sim, dt);
-			};
-
-			run_pool((int)target_bodies.size(), [&](int ti) { apply_target(target_bodies[ti]); });
+			});
 			if (!any_frag_active) {
 				for (int b : target_bodies) {
 					if (b > 0 && bodies[b].sim->active_count() > 0) {
