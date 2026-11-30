@@ -52,6 +52,7 @@ public:
 	// The snapshot cells the fragment was born with (tear or split), so a merge before its first tick still
 	// carries the state. The live per-cell state is in the world's snapshot after that.
 	std::vector<dkv::chem::SeedCell> chem_seed;
+	uint64_t chem_put_seq = 0; // ChemState op seq of put_fragment; cleared once a snapshot sees >= this seq
 
 	// The body this fragment follows, and the world it was torn from. Empty/null when untracked.
 	ObjectID node;

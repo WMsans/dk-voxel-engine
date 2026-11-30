@@ -38,6 +38,8 @@ public:
 	int stepped_fragments() const { return stepped_.load(std::memory_order_relaxed); } // in the last tick, for tests and stats
 	size_t contact_builds() const { return contacts_.builds(); }
 	size_t contact_cache_size() const { return contacts_.size(); }
+	// Cached count of solid cells and their summed rest values for a fragment (used by snapshot summaries).
+	void fragment_rest_totals(int id, int &solid_count, double rest_sum[FIELD_COUNT]);
 
 private:
 	struct Frag {
@@ -63,6 +65,9 @@ private:
 		bool local_valid = false;
 		uint64_t vox_version = 0;
 		bool vox_valid = false;
+		bool rest_valid = false;
+		int solid_count = 0;
+		double rest_sum[FIELD_COUNT] = {};
 	};
 
 	bool frag_aabb(Frag &f, Vec3 &lo, Vec3 &hi);

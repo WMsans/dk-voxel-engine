@@ -4575,6 +4575,37 @@ int main() {
 			CHECK(chem::tick_dt(-1, 0.1) == 0.0f, "tick_dt(-1, 0.1) != 0 (%g)", chem::tick_dt(-1, 0.1));
 			CHECK(chem::tick_dt(0.0, 0.1) == 0.0f, "tick_dt(0.0, 0.1) != 0 (%g)", chem::tick_dt(0.0, 0.1));
 		}
+
+		{ // Task 9: SimSet::fragment_rest_totals caches solid count & rest sums, invalidates on set_rules and dig
+			Volume vol(1, 1, 1, 0.5f);
+			auto core = FragmentCore::make(box_grid({4, 2, 2}, 0.5f, 1), {0, 0, 0}, vol);
+			const int expect_solid = core->solid_cells();
+			chem::SimSet set(0.5f);
+			chem::MaterialProps props[256] = {};
+			chem::World w{20.0f, 8.0f, 0};
+			const FragmentCore::Bounds cb = core->bounds();
+			const int mx = (cb.lo[0] + cb.hi[0]) / 2, my = (cb.lo[1] + cb.hi[1]) / 2, mz = (cb.lo[2] + cb.hi[2]) / 2;
+			set.set_rules(props, w, -1);
+			set.put(1, core, Pose{}, {chem::SeedCell{mx, my, mz, {100.0f}}});
+			std::vector<chem::CellChange> out;
+			std::unordered_map<int, std::vector<chem::CellChange>> fout;
+			set.tick(vol, {chem::Zone{{0, 0, 0}, 50.0f}}, 0.1f, out, fout);
+			int solid = 0;
+			double rsum[chem::FIELD_COUNT] = {};
+			set.fragment_rest_totals(1, solid, rsum);
+			CHECK(solid == expect_solid && solid > 0, "solid count %d != %d", solid, expect_solid);
+			CHECK(std::fabs(rsum[chem::F_temperature] - 20.0 * solid) < 1e-4, "rest temp sum %.3f", rsum[chem::F_temperature]);
+			w.ambient = 35.0f;
+			set.set_rules(props, w, -1);
+			set.fragment_rest_totals(1, solid, rsum);
+			CHECK(std::fabs(rsum[chem::F_temperature] - 35.0 * solid) < 1e-4, "invalidated rest temp sum %.3f", rsum[chem::F_temperature]);
+			static const float ID3[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+			const Vec3 mid = core->sample_pos(mx, my, mz);
+			CHECK(core->dig(SPHERE, mid, {1.0f, 0, 0}, ID3, 0, false).changed, "dig changed nothing");
+			set.tick(vol, {chem::Zone{{0, 0, 0}, 50.0f}}, 0.1f, out, fout);
+			set.fragment_rest_totals(1, solid, rsum);
+			CHECK(solid == core->solid_cells() && solid < expect_solid, "post-dig solid count %d vs %d", solid, core->solid_cells());
+		}
 	}
 
 	printf(failures ? "FAILED (%d)\n" : "ALL CORE TESTS PASSED\n", failures);

@@ -1307,6 +1307,129 @@ func fragment_chem_checks() -> void:
 	w17.free()
 	v17.free()
 
+	# Task 9: summaries equal means computed from get_chemistry at every solid cell of a half-burning piece,
+	# within 1 C and 0.01; a piece that goes quiet returns to rest values; after reset() nothing from the old
+	# world is read.
+	var w18 := VoxelWorld.new()
+	w18.bounds_size = Vector3i(4, 4, 4)
+	w18.cell_size = 0.5
+	w18.material_set = slow_fire_set()
+	root.add_child(w18)
+	w18.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	w18.build_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(3.0, 0.5, 0.5), 1, true)
+	var v18 := VoxelViewer.new()
+	v18.position = Vector3(16, 10, 16)
+	root.add_child(v18)
+	check(await await_ready(w18, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the half-burning summary world is ready")
+	var f18: VoxelFragment = w18.tear_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(3.0, 0.5, 0.5), 0)
+	check(f18 != null, "fragchem: the half-burning piece was torn")
+	if f18 != null:
+		var b18 := Node3D.new()
+		b18.position = f18.get_center()
+		root.add_child(b18)
+		w18.track_fragment(f18, b18)
+		w18.add_element_sphere(Vector3(13.5, 3.0, 16.0), 0.7, {"temperature": 600.0, "fire_strength": 1.0}, 8.0)
+		w18.add_element_sphere(Vector3(18.5, 3.0, 16.0), 0.7, {"wetness": 0.6, "charge": 0.4}, 8.0)
+		var ready18 := await await_chem(6.0, func() -> bool:
+			return f18.is_burning() and f18.get_chemistry(Vector3(13.5, 3.0, 16.0)).burning and not f18.get_chemistry(Vector3(18.5, 3.0, 16.0)).burning and f18.get_wetness() > 0.01 and f18.get_charge() > 0.005)
+		check(ready18, "fragchem: the piece is half-burning with wet/charged end")
+		var sum_t := 0.0
+		var sum_w := 0.0
+		var sum_c := 0.0
+		var solid_n := 0
+		for ix in range(24, 41):
+			for iy in range(4, 9):
+				for iz in range(30, 35):
+					var p := Vector3(ix * 0.5, iy * 0.5, iz * 0.5)
+					if f18.get_density(p) > 0.5:
+						var cell_chem := f18.get_chemistry(p + Vector3(0.01, 0.01, 0.01))
+						sum_t += float(cell_chem.temperature)
+						sum_w += float(cell_chem.wetness)
+						sum_c += float(cell_chem.charge)
+						solid_n += 1
+		check(solid_n > 0, "fragchem: counted solid cells of half-burning piece (%d)" % solid_n)
+		if solid_n > 0:
+			var mean_t := sum_t / solid_n
+			var mean_w := sum_w / solid_n
+			var mean_c := sum_c / solid_n
+			check(absf(f18.get_temperature() - mean_t) <= 1.0,
+					"fragchem: half-burning temperature summary matches solid-cell mean (%.2f vs %.2f)" % [f18.get_temperature(), mean_t])
+			check(absf(f18.get_wetness() - mean_w) <= 0.01,
+					"fragchem: half-burning wetness summary matches solid-cell mean (%.4f vs %.4f)" % [f18.get_wetness(), mean_w])
+			check(absf(f18.get_charge() - mean_c) <= 0.01,
+					"fragchem: half-burning charge summary matches solid-cell mean (%.4f vs %.4f)" % [f18.get_charge(), mean_c])
+		# After reset(), nothing from the old world is read.
+		w18.reset()
+		check(w18.get_stats().fragments == 0, "fragchem: reset drops tracked fragment count to 0")
+		check(not w18.is_fragment_tracked(f18), "fragchem: reset untracks the old fragment")
+		check(w18.get_burning_points(AABB(Vector3(0, 0, 0), Vector3(64, 64, 64)), 64).is_empty(),
+				"fragchem: reset clears burning points from the old world")
+		check(not w18.get_chemistry(Vector3(13.5, 3.0, 16.0)).burning and absf(w18.get_chemistry(Vector3(13.5, 3.0, 16.0)).temperature - 20.0) < 0.01,
+				"fragchem: reset clears terrain chemistry from the old world")
+		check(f18.get_chemistry(Vector3(13.5, 3.0, 16.0)).is_empty(),
+				"fragchem: old fragment returns empty chemistry after reset")
+		w18.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+		w18.build_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(1.0, 0.5, 0.5), 1, true)
+		var f18_new: VoxelFragment = w18.tear_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(1.0, 0.5, 0.5), 0)
+		check(f18_new != null, "fragchem: new piece torn after reset")
+		if f18_new != null:
+			var b18n := Node3D.new()
+			b18n.position = f18_new.get_center()
+			root.add_child(b18n)
+			w18.track_fragment(f18_new, b18n)
+			await await_seconds(0.4)
+			check(not f18_new.is_burning() and absf(f18_new.get_temperature() - 20.0) < 0.01,
+					"fragchem: new piece after reset stays at rest (%.2f C)" % f18_new.get_temperature())
+			check(w18.get_burning_points(AABB(Vector3(0, 0, 0), Vector3(64, 64, 64)), 64).is_empty(),
+					"fragchem: no old-world burning points appear on ticks after reset")
+			b18n.queue_free()
+		b18.queue_free()
+	w18.free()
+	v18.free()
+
+	# A piece that goes quiet returns to rest values (and clears its CUSTOM0 bytes).
+	var quiet_defs: Array[VoxelMaterialDef] = []
+	for i in 2:
+		var qd := VoxelMaterialDef.new()
+		if i == 1:
+			qd.chem_electrical_resistivity = 0.0 # fast charge decay without Joule heating
+		quiet_defs.append(qd)
+	var quiet_set := VoxelMaterialSet.new()
+	quiet_set.materials = quiet_defs
+	var w19 := VoxelWorld.new()
+	w19.bounds_size = Vector3i(4, 4, 4)
+	w19.cell_size = 0.5
+	w19.material_set = quiet_set
+	root.add_child(w19)
+	w19.build_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(1.0, 0.5, 0.5), 1, true)
+	var v19 := VoxelViewer.new()
+	v19.position = Vector3(16, 8, 16)
+	root.add_child(v19)
+	check(await await_ready(w19, AABB(Vector3(8, 0, 8), Vector3(16, 16, 16))), "fragchem: the quiet-return world is ready")
+	var f19: VoxelFragment = w19.tear_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(1.0, 0.5, 0.5), 0)
+	check(f19 != null, "fragchem: the quiet-return piece was torn")
+	if f19 != null:
+		var b19 := Node3D.new()
+		b19.position = f19.get_center()
+		root.add_child(b19)
+		w19.track_fragment(f19, b19)
+		w19.add_element_sphere(Vector3(16, 3, 16), 1.5, {"charge": 0.4}, 0.4)
+		check(await await_chem(2.0, func() -> bool: return f19.get_charge() > 0.05),
+				"fragchem: the piece took charge (%.3f)" % f19.get_charge())
+		var quiet19 := await await_chem(4.0, func() -> bool: return f19.get_charge() == 0.0)
+		check(quiet19 and f19.get_charge() == 0.0 and absf(f19.get_temperature() - 20.0) < 1e-4 and f19.get_wetness() == 0.0 and not f19.is_burning(),
+				"fragchem: a piece that goes quiet returns to rest values (chg %.4f, T %.2f)" % [f19.get_charge(), f19.get_temperature()])
+		await await_seconds(0.7) # allow the final 2 Hz vertex rest write to land
+		var vc19 := f19.get_vertex_chemistry()
+		var max_a19 := 0
+		for k in range(3, vc19.size(), 4):
+			max_a19 = maxi(max_a19, vc19[k])
+		check(vc19.size() > 0 and max_a19 == 0,
+				"fragchem: a piece that goes quiet clears vertex chemistry to rest (max A = %d)" % max_a19)
+		b19.queue_free()
+	w19.free()
+	v19.free()
+
 
 ## A fragment's per-vertex chemistry (CUSTOM0, RGBA8): the mesh's local positions and its bytes, read off one
 ## surface, so byte 4*i belongs to vertex i.

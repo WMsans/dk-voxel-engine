@@ -20,6 +20,14 @@ bool same_pose(const Pose &a, const Pose &b) {
 
 } // namespace
 
+const chem::SeedCell *ChemState::Snapshot::Piece::find(uint64_t key) const {
+	auto it = std::lower_bound(cells.begin(), cells.end(), key, [](const chem::SeedCell &sc, uint64_t k) {
+		return chem::cell_key(sc.x, sc.y, sc.z) < k;
+	});
+	if (it != cells.end() && chem::cell_key(it->x, it->y, it->z) == key) return &*it;
+	return nullptr;
+}
+
 ChemState::ChemState() = default;
 ChemState::~ChemState() { stop(); }
 
@@ -46,11 +54,14 @@ void ChemState::start(const Volume &v, uint64_t g) {
 		quit = false;
 		fresh = false;
 		props_dirty = false;
+		ops.clear();
 		zones.clear();
 		frag_poses.clear();
 		have_focus = false;
 		published = Snapshot();
 	}
+	next_op_seq = 0;
+	applied_op_seq = 0;
 	scratch = Snapshot();
 	latest = Snapshot(); // the old world's texture and cells are gone
 	cube_have = false;
@@ -178,6 +189,7 @@ void ChemState::put_fragment(int id, std::shared_ptr<FragmentCore> core, const P
 		Op o;
 		o.kind = Op::PUT_FRAGMENT;
 		o.gen = gen;
+		o.seq = ++next_op_seq;
 		o.id = id;
 		o.core = std::move(core);
 		o.pose = pose;
@@ -192,6 +204,16 @@ void ChemState::move_fragment(int id, const Pose &pose) {
 	auto it = frag_poses.find(id);
 	if (it != frag_poses.end() && same_pose(it->second, pose)) return; // written only when the pose changed
 	frag_poses[id] = pose;
+}
+
+void ChemState::move_fragments(const std::vector<std::pair<int, Pose>> &moves) {
+	if (moves.empty()) return;
+	std::lock_guard lk(m);
+	for (const auto &kv : moves) {
+		auto it = frag_poses.find(kv.first);
+		if (it != frag_poses.end() && same_pose(it->second, kv.second)) continue; // written only when the pose changed
+		frag_poses[kv.first] = kv.second;
+	}
 }
 
 void ChemState::remove_fragment(int id) {
@@ -232,11 +254,12 @@ bool ChemState::take(uint64_t g) {
 		published.swap_state(latest);
 		published.swap_cube(latest);
 		published.tex_changed = false;
+		latest.op_seq = 0;
 		latest.changes.clear();
 		latest.fragment_changes.clear();
 		latest.burning.clear();
 		latest.cells.clear();
-		latest.fragment_cells.clear();
+		latest.pieces.clear();
 		latest.tex.clear();
 		latest.tex_side = 0;
 		latest.tex_hash = 0;
@@ -267,8 +290,9 @@ void ChemState::apply(Op &o) {
 void ChemState::fill_snapshot(uint64_t g, const std::vector<chem::Zone> &zn, const Vec3 &focus, bool have_focus,
 		std::chrono::steady_clock::time_point tick_deadline, std::chrono::steady_clock::time_point now, double period_s) {
 	scratch.gen = g;
+	scratch.op_seq = applied_op_seq;
 	scratch.cells.clear();
-	scratch.fragment_cells.clear();
+	scratch.pieces.clear();
 	scratch.burning.clear();
 	const float cell = this->cell;
 	// Sparse active cells: the queries read these, so they are right at any viewer, not only inside the cube.
@@ -281,23 +305,57 @@ void ChemState::fill_snapshot(uint64_t g, const std::vector<chem::Zone> &zn, con
 	});
 	for (int id : sim->fragment_ids()) {
 		const chem::Sim *fs = sim->fragment(id);
-		if (!fs) continue;
+		if (!fs || fs->active_count() == 0) continue;
 		Pose p;
 		if (!sim->frag_volume_pose(id, p)) continue;
 		// A fragment Sim cell's index is its core sample's index; the core sample's local metres are the pose's.
-		std::unordered_map<uint64_t, chem::SeedCell> &out = scratch.fragment_cells[id];
+		Snapshot::Piece &piece = scratch.pieces[id];
+		piece.cells.reserve(fs->active_count());
+		double dev_sum[3] = {};
+		float fire = 0.0f, burn = 0.0f;
+		int lit = 0;
 		fs->each_stored([&](int x, int y, int z, const float *v) {
 			chem::SeedCell sc;
 			sc.x = x; sc.y = y; sc.z = z;
 			for (int f = 0; f < chem::FIELD_COUNT; f++) sc.v[f] = v[f];
-			out[chem::cell_key(x, y, z)] = sc;
-			if (v[chem::F_burn] > 0) {
+			piece.cells.push_back(sc);
+			const int m = fs->material_of(fs->voxel(x, y, z));
+			const chem::MaterialProps &mp = fs->props[m];
+			auto rest = [&](int field) {
+				return chem::FIELDS[field]->rest ? chem::FIELDS[field]->rest(mp, fs->world) : 0.0f;
+			};
+			dev_sum[0] += v[chem::F_temperature];
+			dev_sum[1] += v[chem::F_wetness];
+			dev_sum[2] += v[chem::F_charge];
+			const float b = v[chem::F_burn] + rest(chem::F_burn);
+			if (b > 0.0f) {
+				lit++;
+				fire += v[chem::F_fire_strength] + rest(chem::F_fire_strength);
+				burn = std::max(burn, b);
 				// The sample sits on its cell's corner, so the cell's centre is half a cell further; the volume
 				// pose already carries the core's origin.
 				const Vec3 w = p.to(Vec3((x + 0.5f) * cell, (y + 0.5f) * cell, (z + 0.5f) * cell));
 				scratch.burning.push_back(Vector3(w.x, w.y, w.z));
 			}
 		});
+		std::sort(piece.cells.begin(), piece.cells.end(), [](const chem::SeedCell &a, const chem::SeedCell &b) {
+			return chem::cell_key(a.x, a.y, a.z) < chem::cell_key(b.x, b.y, b.z);
+		});
+		int solid = 0;
+		double rest_sum[chem::FIELD_COUNT] = {};
+		sim->fragment_rest_totals(id, solid, rest_sum);
+		if (solid > 0) {
+			piece.temperature = (float)((rest_sum[chem::F_temperature] + dev_sum[0]) / solid);
+			piece.wetness = (float)((rest_sum[chem::F_wetness] + dev_sum[1]) / solid);
+			piece.charge = (float)((rest_sum[chem::F_charge] + dev_sum[2]) / solid);
+		} else {
+			piece.temperature = fs->world.ambient;
+			piece.wetness = 0.0f;
+			piece.charge = 0.0f;
+		}
+		piece.burning = lit > 0;
+		piece.fire_strength = lit ? fire / lit : 0.0f;
+		piece.burn = burn;
 	}
 	if (zn.empty()) { // nobody is watching: no cube, so every query reads rest values
 		if (!cube_have || cube_gen != g || cube_side != 0) {
@@ -431,7 +489,10 @@ void ChemState::run() {
 		if (sim && v) {
 			if (have_props) copy_props(wp);
 			for (Op &o : todo)
-				if (o.gen == g) apply(o);
+				if (o.gen == g) {
+					apply(o);
+					if (o.seq > applied_op_seq) applied_op_seq = o.seq;
+				}
 			for (const auto &kv : poses) sim->move(kv.first, kv.second);
 			// The previous swap left the old published buffer here: keep its capacity, drop its contents.
 			scratch.changes.clear();

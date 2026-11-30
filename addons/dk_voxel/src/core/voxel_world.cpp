@@ -67,12 +67,36 @@ float rest_value(const dkv::ChemState &chem, int mat, int field) {
 }
 
 // Fills a fragment's aggregate chemical state from the snapshot cells that became it: the mean absolute
-// state of its solid samples, and burning when any of them burns. The cells are deviations, so the material's
-// rest values are added back.
+// state of its solid samples (or rest mean over all solid cells when `seeds` is empty), and burning when any
+// of them burns. The cells are deviations, so the material's rest values are added back.
 void fill_fragment_state(VoxelFragment &f, const std::vector<dkv::chem::SeedCell> &seeds, const dkv::ChemState &chem) {
 	const int mat = dominant_material(f.materials);
 	const dkv::chem::MaterialProps &mp = chem.props.props[mat];
 	const dkv::chem::World world{chem.props.ambient, chem.props.charge_speed, 0};
+	if (seeds.empty()) {
+		double sum_t = 0.0, sum_w = 0.0, sum_c = 0.0;
+		int solid = 0;
+		if (f.core) {
+			std::vector<dkv::Voxel> vox;
+			int size[3] = {0, 0, 0};
+			f.core->copy(vox, size);
+			for (const dkv::Voxel &v : vox) {
+				if (v.d < 128) continue;
+				const dkv::chem::MaterialProps &p = chem.props.props[dkv::mat_of(v)];
+				sum_t += dkv::chem::FIELDS[dkv::chem::F_temperature]->rest ? dkv::chem::FIELDS[dkv::chem::F_temperature]->rest(p, world) : 0.0f;
+				sum_w += dkv::chem::FIELDS[dkv::chem::F_wetness]->rest ? dkv::chem::FIELDS[dkv::chem::F_wetness]->rest(p, world) : 0.0f;
+				sum_c += dkv::chem::FIELDS[dkv::chem::F_charge]->rest ? dkv::chem::FIELDS[dkv::chem::F_charge]->rest(p, world) : 0.0f;
+				solid++;
+			}
+		}
+		f.temperature = solid ? (float)(sum_t / solid) : (std::isnan(mp.rest_temperature) ? chem.props.ambient : mp.rest_temperature);
+		f.wetness = solid ? (float)(sum_w / solid) : 0.0f;
+		f.charge = solid ? (float)(sum_c / solid) : 0.0f;
+		f.burning = false;
+		f.fire_strength = 0.0f;
+		f.burn = 0.0f;
+		return;
+	}
 	float sum[3] = {}; // temperature, wetness, charge
 	float fire = 0.0f, burn = 0.0f;
 	int n = 0, lit = 0;
@@ -722,6 +746,7 @@ Ref<VoxelFragment> VoxelWorld::tear_sphere(Vector3 c, float radius, int power) {
 	f->chem_seed = seeds;
 	fill_fragment_state(*f.ptr(), seeds, *st->chem);
 	st->chem->put_fragment((int)f->id, f->core, tp, std::move(seeds));
+	f->chem_put_seq = st->chem->queued_op_seq();
 	st->frag_refs[f->id] = f;
 
 	do_grid(shape, dkv::ERASE, 0, power);
@@ -757,6 +782,7 @@ Ref<VoxelFragment> VoxelWorld::tear_box(const Transform3D &xf, Vector3 half, int
 	f->chem_seed = seeds;
 	fill_fragment_state(*f.ptr(), seeds, *st->chem);
 	st->chem->put_fragment((int)f->id, f->core, tp, std::move(seeds));
+	f->chem_put_seq = st->chem->queued_op_seq();
 	st->frag_refs[f->id] = f;
 
 	do_grid(shape, dkv::ERASE, 0, power);
@@ -815,10 +841,9 @@ Dictionary VoxelWorld::merge_fragment(const Ref<VoxelFragment> &f, const Transfo
 	if (f->core && !g.sd.empty()) {
 		std::vector<dkv::chem::SeedCell> seeds;
 		const float cell = st->vol->cell;
-		auto it = st->chem->latest.fragment_cells.find((int)f->id);
-		if (it != st->chem->latest.fragment_cells.end() && !it->second.empty()) {
-			for (const auto &kv : it->second) {
-				const dkv::chem::SeedCell &sc = kv.second;
+		auto it = st->chem->latest.pieces.find((int)f->id);
+		if (it != st->chem->latest.pieces.end() && !it->second.cells.empty()) {
+			for (const dkv::chem::SeedCell &sc : it->second.cells) {
 				const dkv::Vec3 lp = f->core->sample_pos(sc.x, sc.y, sc.z);
 				const Vector3 w = l.xform(Vector3(lp.x, lp.y, lp.z));
 				dkv::chem::SeedCell t;
@@ -828,7 +853,7 @@ Dictionary VoxelWorld::merge_fragment(const Ref<VoxelFragment> &f, const Transfo
 				for (int field = 0; field < dkv::chem::FIELD_COUNT; field++) t.v[field] = sc.v[field];
 				seeds.push_back(t);
 			}
-		} else {
+		} else if (f->chem_put_seq != 0 && st->chem->latest.op_seq < f->chem_put_seq) {
 			// Not stepped yet: the cells it was born with are its state.
 			for (const dkv::chem::SeedCell &sc : f->chem_seed) {
 				const dkv::Vec3 lp = f->core->sample_pos(sc.x, sc.y, sc.z);
@@ -916,15 +941,18 @@ void VoxelWorld::track_fragment(const Ref<VoxelFragment> &f, Node3D *node) {
 	f->node = ObjectID(node->get_instance_id());
 	f->world = this;
 	const dkv::Pose p = f->pose();
+	bool start_live = false;
 	if (f->core && st->frag_refs.find(f->id) == st->frag_refs.end()) {
 		std::vector<dkv::chem::SeedCell> seeds = tear_seeds(*f.ptr());
 		f->chem_seed = seeds;
 		st->chem->put_fragment((int)f->id, f->core, p, std::move(seeds));
+		f->chem_put_seq = st->chem->queued_op_seq();
 		st->frag_refs[f->id] = f;
 	} else if (f->core) {
 		st->chem->move_fragment((int)f->id, p); // a piece or a re-tracked fragment resumes where it was
+		start_live = f->chem_put_seq == 0;
 	}
-	tracks.push_back({ObjectID(node->get_instance_id()), f, 0, p, true});
+	tracks.push_back({ObjectID(node->get_instance_id()), f, 0, p, true, start_live});
 }
 
 void VoxelWorld::untrack_fragment(const Ref<VoxelFragment> &f) {
@@ -958,10 +986,20 @@ bool VoxelWorld::is_fragment_tracked(const Ref<VoxelFragment> &f) const {
 // Chemistry updates a fragment's mesh and its per-vertex look at most every 0.5 s; a queued change is never
 // dropped, only applied later.
 static constexpr uint64_t CHEM_REMESH_MS = 500;
+// Per-frame budget for 2 Hz vertex chemistry updates, oldest first (at least one a frame).
+static constexpr uint64_t CHEM_VERTEX_BUDGET_USEC = 500;
 
-void VoxelWorld::process_fragments() {
+void VoxelWorld::process_fragments(bool took) {
 	const dkv::ChemState::Snapshot &snap = st->chem->latest;
 	const uint64_t now = Time::get_singleton()->get_ticks_msec();
+	std::vector<std::pair<int, dkv::Pose>> moved;
+	struct VertexDue {
+		VoxelFragment *f;
+		uint64_t look_ms;
+		uint64_t id;
+		bool live;
+	};
+	std::vector<VertexDue> vertex_due;
 	for (size_t i = 0; i < tracks.size();) {
 		FragmentTrack &t = tracks[i];
 		Node3D *node = Object::cast_to<Node3D>(ObjectDB::get_instance(t.node));
@@ -983,31 +1021,54 @@ void VoxelWorld::process_fragments() {
 		}
 		const dkv::Pose p = f->pose();
 		if (!t.pose_valid || !same_pose(t.last_pose, p)) {
-			st->chem->move_fragment((int)f->id, p);
+			moved.emplace_back((int)f->id, p);
 			t.last_pose = p;
 			t.pose_valid = true;
 		}
-		auto it = snap.fragment_cells.find((int)f->id);
-		const bool live = it != snap.fragment_cells.end() && !it->second.empty();
-		// A piece at rest holds no cell state (the sim frees it), so its mean is only re-derived on the frame its
-		// cells go quiet: re-deriving it every frame is the at-rest cost the design forbids.
-		if (live) {
-			std::vector<dkv::chem::SeedCell> seeds;
-			seeds.reserve(it->second.size());
-			for (const auto &kv : it->second) seeds.push_back(kv.second);
-			fill_fragment_state(*f, seeds, *st->chem);
-		} else if (t.chem_live) {
-			fill_fragment_state(*f, {}, *st->chem); // one rest fill: its last cell state is gone
+		if (took) {
+			auto it = snap.pieces.find((int)f->id);
+			const bool live = it != snap.pieces.end() && !it->second.cells.empty();
+			// A piece at rest holds no cell state (the sim frees it), so its summary is only updated on snapshots
+			// where it is active, plus once when it goes quiet to return to rest values.
+			if (live) {
+				const dkv::ChemState::Snapshot::Piece &pc = it->second;
+				f->temperature = pc.temperature;
+				f->wetness = pc.wetness;
+				f->charge = pc.charge;
+				f->fire_strength = pc.fire_strength;
+				f->burn = pc.burn;
+				f->burning = pc.burning;
+				t.chem_live = true;
+				f->chem_put_seq = 0;
+				f->chem_seed.clear();
+			} else if (f->chem_put_seq == 0 ? t.chem_live : snap.op_seq >= f->chem_put_seq) {
+				fill_fragment_state(*f, {}, *st->chem); // one rest fill: its last cell state is gone
+				t.chem_live = false;
+				f->chem_put_seq = 0;
+				f->chem_seed.clear();
+			}
 		}
-		t.chem_live = live;
 		// The look: a fragment whose cells hold state rewrites its CUSTOM0 bytes at 2 Hz, and one that just went
 		// quiet gets one last write so its last heat does not stay pinned on the mesh.
-		if ((live || f->look_live) && now - f->look_ms >= CHEM_REMESH_MS) {
-			f->update_vertex_chemistry();
-			f->look_ms = now;
-			f->look_live = live;
+		if ((t.chem_live || f->look_live) && now - f->look_ms >= CHEM_REMESH_MS) {
+			vertex_due.push_back({f, f->look_ms, f->id, t.chem_live});
 		}
 		++i;
+	}
+	if (!moved.empty()) st->chem->move_fragments(moved);
+	if (!vertex_due.empty()) {
+		std::sort(vertex_due.begin(), vertex_due.end(), [](const VertexDue &a, const VertexDue &b) {
+			return a.look_ms < b.look_ms || (a.look_ms == b.look_ms && a.id < b.id);
+		});
+		Time *time = Time::get_singleton();
+		const uint64_t t0 = time->get_ticks_usec();
+		for (size_t k = 0; k < vertex_due.size(); k++) {
+			if (k > 0 && time->get_ticks_usec() - t0 >= CHEM_VERTEX_BUDGET_USEC) break; // at least one a frame
+			VoxelFragment *f = vertex_due[k].f;
+			f->update_vertex_chemistry();
+			f->look_ms = now;
+			f->look_live = vertex_due[k].live;
+		}
 	}
 }
 
@@ -1024,7 +1085,8 @@ VoxelWorld::FragSplit VoxelWorld::split_fragment(VoxelFragment &f) {
 	dkv::Pose pp;
 	if (!fragment_pose(f.id, pp)) pp = f.pose();
 	Node3D *n = f.node3d();
-	auto parent_cells = st->chem->latest.fragment_cells.find((int)f.id);
+	auto parent_piece = st->chem->latest.pieces.find((int)f.id);
+	const bool stepped = parent_piece != st->chem->latest.pieces.end() && !parent_piece->second.cells.empty();
 	for (size_t i = 0; i < sp.pieces.size(); i++) {
 		Ref<VoxelFragment> piece;
 		piece.instantiate();
@@ -1039,27 +1101,22 @@ VoxelWorld::FragSplit VoxelWorld::split_fragment(VoxelFragment &f) {
 		// The piece inherits the parent's state, cell by cell, from the snapshot that split it.
 		std::vector<dkv::chem::SeedCell> seeds;
 		const std::array<int, 3> off = sp.offsets[i];
-		const bool stepped = parent_cells != st->chem->latest.fragment_cells.end() && !parent_cells->second.empty();
+		auto push_shifted = [&](const dkv::chem::SeedCell &sc) {
+			dkv::chem::SeedCell t;
+			t.x = sc.x - off[0]; t.y = sc.y - off[1]; t.z = sc.z - off[2];
+			for (int field = 0; field < dkv::chem::FIELD_COUNT; field++) t.v[field] = sc.v[field];
+			seeds.push_back(t);
+		};
 		if (stepped) {
-			for (const auto &kv : parent_cells->second) {
-				const dkv::chem::SeedCell &sc = kv.second;
-				dkv::chem::SeedCell t;
-				t.x = sc.x - off[0]; t.y = sc.y - off[1]; t.z = sc.z - off[2];
-				for (int field = 0; field < dkv::chem::FIELD_COUNT; field++) t.v[field] = sc.v[field];
-				seeds.push_back(t);
-			}
-		} else {
+			for (const dkv::chem::SeedCell &sc : parent_piece->second.cells) push_shifted(sc);
+		} else if (f.chem_put_seq != 0 && st->chem->latest.op_seq < f.chem_put_seq) {
 			// Not stepped yet: the cells the parent was born with are its state (as merge_fragment does).
-			for (const dkv::chem::SeedCell &sc : f.chem_seed) {
-				dkv::chem::SeedCell t;
-				t.x = sc.x - off[0]; t.y = sc.y - off[1]; t.z = sc.z - off[2];
-				for (int field = 0; field < dkv::chem::FIELD_COUNT; field++) t.v[field] = sc.v[field];
-				seeds.push_back(t);
-			}
+			for (const dkv::chem::SeedCell &sc : f.chem_seed) push_shifted(sc);
 		}
 		piece->chem_seed = seeds;
 		fill_fragment_state(*piece.ptr(), seeds, *st->chem);
 		st->chem->put_fragment((int)piece->id, piece->core, pp, std::move(seeds));
+		piece->chem_put_seq = st->chem->queued_op_seq();
 		st->frag_refs[piece->id] = piece;
 		out.pieces.push_back(piece);
 	}
@@ -1274,7 +1331,8 @@ void VoxelWorld::chem_process(double delta) {
 		const Vector3 up = gx().basis.xform_inv(Vector3(0, 1, 0));
 		st->chem->set_flood({up.x, up.y, up.z}, st->flood_height - gx().origin.y);
 	}
-	if (st->chem->take(st->generation)) { // a snapshot from another generation is dropped in take()
+	const bool took = st->chem->take(st->generation);
+	if (took) { // a snapshot from another generation is dropped in take()
 		for (const dkv::chem::CellChange &c : st->chem->latest.changes) st->chem->gathered.push_back({0, c});
 		for (const auto &kv : st->chem->latest.fragment_changes)
 			for (const dkv::chem::CellChange &c : kv.second) st->chem->gathered_frags.push_back({kv.first, c});
@@ -1284,7 +1342,7 @@ void VoxelWorld::chem_process(double delta) {
 		// between fills `tex_changed` is false and the main thread keeps the cube it has.
 		if (st->chem->latest.tex_changed) update_chemistry_texture();
 	}
-	process_fragments();
+	process_fragments(took);
 	st->chem->apply_t += (float)delta;
 	if (st->chem->apply_t >= CHEM_APPLY_SECONDS) {
 		// Fragment transitions never wait behind a terrain batch: they have their own queue. Each cell is queued

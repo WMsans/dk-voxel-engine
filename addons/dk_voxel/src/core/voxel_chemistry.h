@@ -19,6 +19,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 using namespace godot;
@@ -65,7 +66,15 @@ struct ChemState {
 	// One tick's outputs: transitions, the shader's cube and the queries' sparse cells. Handed over by swap, so
 	// neither thread waits on the other.
 	struct Snapshot {
+		struct Piece {
+			std::vector<chem::SeedCell> cells; // local sample coords, sorted by cell_key
+			float temperature = 0.0f, wetness = 0.0f, charge = 0.0f, fire_strength = 0.0f, burn = 0.0f;
+			bool burning = false;
+			const chem::SeedCell *find(uint64_t key) const;
+		};
+
 		uint64_t gen = 0; // the world generation that produced it; another generation's data is dropped
+		uint64_t op_seq = 0; // highest queued op sequence applied before this snapshot
 		std::vector<chem::CellChange> changes; // terrain transitions
 		std::unordered_map<int, std::vector<chem::CellChange>> fragment_changes; // per tracked fragment id
 		std::vector<uint8_t> tex; // RGBA8, tex_side^3 * 4 bytes, x fastest
@@ -77,15 +86,16 @@ struct ChemState {
 		// Sparse active cells: the deviations of every cell that holds state. The queries read these, so they
 		// are right at any viewer; the cube is for the shader only.
 		std::unordered_map<uint64_t, chem::SeedCell> cells; // terrain, volume cell coords
-		std::unordered_map<int, std::unordered_map<uint64_t, chem::SeedCell>> fragment_cells; // local sample coords
+		std::unordered_map<int, Piece> pieces; // active fragments: sorted local cells + summary
 
 		void swap_state(Snapshot &o) {
 			std::swap(gen, o.gen);
+			std::swap(op_seq, o.op_seq);
 			changes.swap(o.changes);
 			fragment_changes.swap(o.fragment_changes);
 			burning.swap(o.burning);
 			cells.swap(o.cells);
-			fragment_cells.swap(o.fragment_cells);
+			pieces.swap(o.pieces);
 		}
 		void swap_cube(Snapshot &o) {
 			tex.swap(o.tex);
@@ -123,7 +133,9 @@ struct ChemState {
 	// move() is a latest-value map (the thread reads it each tick), remove() is an op.
 	void put_fragment(int id, std::shared_ptr<FragmentCore> core, const Pose &pose, std::vector<chem::SeedCell> seed);
 	void move_fragment(int id, const Pose &pose);
+	void move_fragments(const std::vector<std::pair<int, Pose>> &moves);
 	void remove_fragment(int id);
+	uint64_t queued_op_seq() const { return next_op_seq; }
 	void seed_terrain(std::vector<chem::SeedCell> seed); // applied by the terrain's next begin()
 	bool fragment_pose(int id, Pose &out) const; // the latest-value pose, main thread
 
@@ -162,6 +174,7 @@ private:
 	struct Op {
 		enum Kind : uint8_t { ADD_ELEMENT, MOVE_ELEMENT, REMOVE_ELEMENT, PUT_FRAGMENT, REMOVE_FRAGMENT, SEED_TERRAIN } kind = ADD_ELEMENT;
 		uint64_t gen = 0; // queued for a generation that a reset() dropped: the thread skips it
+		uint64_t seq = 0;
 		int id = 0;
 		chem::Element element;
 		std::shared_ptr<FragmentCore> core;
@@ -195,6 +208,8 @@ private:
 	bool props_dirty = false; // guarded by m
 	bool fresh = false; // guarded by m
 	int next_element = 1; // main thread only
+	uint64_t next_op_seq = 0; // main thread only
+	uint64_t applied_op_seq = 0; // chemistry thread only
 	std::unordered_map<int, Pose> frag_poses; // guarded by m: latest value, written only when it changed
 	Vec3 focus; // guarded by m
 	bool have_focus = false; // guarded by m

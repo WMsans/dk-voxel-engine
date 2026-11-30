@@ -170,6 +170,7 @@ void SimSet::put(int id, std::shared_ptr<FragmentCore> core, const Pose &pose, s
 	f.local_valid = false;
 	f.vox_version = 0;
 	f.vox_valid = false;
+	f.rest_valid = false;
 	if (!f.seed.empty()) f.sim->seed(f.seed);
 }
 
@@ -297,6 +298,7 @@ void SimSet::ensure_voxels(Frag &f) {
 	f.vox_version = f.core->copy(scratch, size);
 	f.sim->set_voxels(scratch, size);
 	f.vox_valid = true;
+	f.rest_valid = false;
 }
 
 void SimSet::setup_zones(Frag &f, const std::vector<Zone> &zones) {
@@ -363,7 +365,39 @@ void SimSet::set_rules(const MaterialProps table[256], const World &w, int water
 		std::copy(props_, props_ + 256, kv.second.sim->props);
 		kv.second.sim->world = w;
 		kv.second.sim->water_id = -1;
+		kv.second.rest_valid = false;
 	}
+}
+
+void SimSet::fragment_rest_totals(int id, int &solid_count, double rest_sum[FIELD_COUNT]) {
+	auto it = frags_.find(id);
+	if (it == frags_.end()) {
+		solid_count = 0;
+		for (int f = 0; f < FIELD_COUNT; f++) rest_sum[f] = 0.0;
+		return;
+	}
+	Frag &frag = it->second;
+	if (!frag.vox_valid || (frag.core && frag.vox_version != frag.core->bounds().version)) ensure_voxels(frag);
+	if (!frag.rest_valid) {
+		frag.solid_count = 0;
+		for (int f = 0; f < FIELD_COUNT; f++) frag.rest_sum[f] = 0.0;
+		const Voxel *fv = frag.sim->flat_voxels();
+		const size_t n = frag.sim->grid_cells();
+		if (fv && n > 0) {
+			for (size_t i = 0; i < n; i++) {
+				const Voxel v = fv[i];
+				if (!frag.sim->holds_state(v)) continue;
+				frag.solid_count++;
+				const uint8_t m = frag.sim->material_of(v);
+				const MaterialProps &mp = frag.sim->props[m];
+				for (int f = 0; f < FIELD_COUNT; f++)
+					if (FIELDS[f]->rest) frag.rest_sum[f] += FIELDS[f]->rest(mp, frag.sim->world);
+			}
+		}
+		frag.rest_valid = true;
+	}
+	solid_count = frag.solid_count;
+	for (int f = 0; f < FIELD_COUNT; f++) rest_sum[f] = frag.rest_sum[f];
 }
 
 void SimSet::set_flood(Vec3 up, float height) {
