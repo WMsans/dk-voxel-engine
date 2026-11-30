@@ -38,7 +38,7 @@ static void fire_pair(const ContactCell &from, const ContactCell &to, ContactOut
 
 DKV_CHEM_CONTACT(fire, 1, fire_pair, nullptr);
 
-// Every offset within RADIANT_REACH cells, plus one extra cell straight up: fire climbs faster than it spreads.
+// Every offset within RADIANT_REACH cells; fire appends sim.up_cell so it climbs toward world up faster than it spreads.
 static const std::vector<std::array<int, 3>> RADIANT = [] {
 	std::vector<std::array<int, 3>> v;
 	for (int z = -1; z <= 1; z++)
@@ -48,7 +48,6 @@ static const std::vector<std::array<int, 3>> RADIANT = [] {
 				if (d2 == 0 || d2 > RADIANT_REACH * RADIANT_REACH) continue;
 				v.push_back({x, y, z});
 			}
-	v.push_back({0, 2, 0});
 	return v;
 }();
 
@@ -72,21 +71,23 @@ DKV_CHEM_RULE(fire) {
 		const float t = sim.absolute(c, F_temperature);
 		sim.set_absolute(c, F_temperature, t + (p.burn_temperature - t) * std::min(1.0f, BURN_HEAT_RATE * dt));
 		const float strength = c.v[F_fire_strength];
-		for (const std::array<int, 3> &d : RADIANT) {
-			Sim::Cell *n = sim.neighbor(c, d[0], d[1], d[2]);
-			if (!n) continue; // air holds no state, so fire crosses a gap only by heat, not by offer
+		auto radiate = [&](int dx, int dy, int dz) {
+			Sim::Cell *n = sim.neighbor(c, dx, dy, dz);
+			if (!n) return; // air holds no state, so fire crosses a gap only by heat, not by offer
 			// The fire stops at the chemistry distance, like every rule: an out-of-zone cell would never be
 			// visited again, so it would keep this offer and its heat.
-			if (!sim.in_zone(n->x, n->y, n->z)) continue;
+			if (!sim.in_zone(n->x, n->y, n->z)) return;
 			if (!n->v) {
 				sim.activate(n->x, n->y, n->z); // the offer matters: give it storage
-				n = sim.neighbor(c, d[0], d[1], d[2]);
-				if (!n || !n->v) continue;
+				n = sim.neighbor(c, dx, dy, dz);
+				if (!n || !n->v) return;
 			}
 			const float nt = sim.absolute(*n, F_temperature);
 			const float f = std::min(1.0f, RADIANT_RATE * strength * dt);
 			radiant.push_back({n->v, (p.burn_temperature - nt) * f, f, n->v[F_burn] <= 0 ? strength : 0.0f});
-		}
+		};
+		for (const std::array<int, 3> &d : RADIANT) radiate(d[0], d[1], d[2]);
+		radiate(sim.up_cell[0], sim.up_cell[1], sim.up_cell[2]);
 		burn -= dt;
 		if (burn <= 0) {
 			if (sim.is_removing(c.x, c.y, c.z)) { burn = 0.001f; return; } // keep radiating until the voxel goes
@@ -96,7 +97,7 @@ DKV_CHEM_RULE(fire) {
 	});
 	// Several sources on one cell share the approach to their target instead of stacking past it: each moves
 	// its own fraction of the gap, so the sum is scaled back by the total fraction when that exceeds 1.
-	std::sort(radiant.begin(), radiant.end(), [](const Radiant &a, const Radiant &b) {
+	std::stable_sort(radiant.begin(), radiant.end(), [](const Radiant &a, const Radiant &b) {
 		return std::less<float *>()(a.v, b.v);
 	});
 	for (size_t i = 0; i < radiant.size();) {

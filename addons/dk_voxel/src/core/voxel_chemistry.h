@@ -10,6 +10,7 @@
 #include <godot_cpp/variant/vector3i.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cmath>
 #include <cstdint>
@@ -18,6 +19,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 using namespace godot;
@@ -52,6 +54,7 @@ struct ChemState {
 		bool flood = false; // a global water plane over the terrain (VoxelWorld::flood_height)
 		Vec3 flood_up; // terrain-volume space, not necessarily unit
 		float flood_height = 0.0f;
+		Vec3 up{0, 1, 0}; // terrain-volume space, not necessarily unit
 	};
 
 	// One transition, tagged with the fragment it belongs to (0 = terrain).
@@ -63,18 +66,44 @@ struct ChemState {
 	// One tick's outputs: transitions, the shader's cube and the queries' sparse cells. Handed over by swap, so
 	// neither thread waits on the other.
 	struct Snapshot {
+		struct Piece {
+			std::vector<chem::SeedCell> cells; // local sample coords, sorted by cell_key
+			float temperature = 0.0f, wetness = 0.0f, charge = 0.0f, fire_strength = 0.0f, burn = 0.0f;
+			bool burning = false;
+			const chem::SeedCell *find(uint64_t key) const;
+		};
+
 		uint64_t gen = 0; // the world generation that produced it; another generation's data is dropped
+		uint64_t op_seq = 0; // highest queued op sequence applied before this snapshot
 		std::vector<chem::CellChange> changes; // terrain transitions
 		std::unordered_map<int, std::vector<chem::CellChange>> fragment_changes; // per tracked fragment id
 		std::vector<uint8_t> tex; // RGBA8, tex_side^3 * 4 bytes, x fastest
 		Vector3i tex_origin; // the cell coordinate (not metres) of tex[0]
 		int tex_side = 0;
 		uint64_t tex_hash = 0; // FNV-1a of `tex`, so an unchanged snapshot is not re-uploaded
+		bool tex_changed = false; // false between 2 Hz cube fills: main thread keeps its current cube
 		std::vector<Vector3> burning; // volume space, cell centres
 		// Sparse active cells: the deviations of every cell that holds state. The queries read these, so they
 		// are right at any viewer; the cube is for the shader only.
 		std::unordered_map<uint64_t, chem::SeedCell> cells; // terrain, volume cell coords
-		std::unordered_map<int, std::unordered_map<uint64_t, chem::SeedCell>> fragment_cells; // local sample coords
+		std::unordered_map<int, Piece> pieces; // active fragments: sorted local cells + summary
+
+		void swap_state(Snapshot &o) {
+			std::swap(gen, o.gen);
+			std::swap(op_seq, o.op_seq);
+			changes.swap(o.changes);
+			fragment_changes.swap(o.fragment_changes);
+			burning.swap(o.burning);
+			cells.swap(o.cells);
+			pieces.swap(o.pieces);
+		}
+		void swap_cube(Snapshot &o) {
+			tex.swap(o.tex);
+			std::swap(tex_origin, o.tex_origin);
+			std::swap(tex_side, o.tex_side);
+			std::swap(tex_hash, o.tex_hash);
+			std::swap(tex_changed, o.tex_changed);
+		}
 	};
 
 	ChemState();
@@ -91,6 +120,8 @@ struct ChemState {
 	void set_charge_speed(float v);
 	// The global water plane, in terrain-volume space (up not necessarily unit). NAN height = none.
 	void set_flood(const Vec3 &up, float height);
+	// World up in terrain-volume space (not necessarily unit).
+	void set_up(const Vec3 &up);
 	// The viewer the shader cube follows (volume space); `have` false = the first viewer.
 	void set_focus(const Vec3 &pos, bool have);
 
@@ -102,7 +133,9 @@ struct ChemState {
 	// move() is a latest-value map (the thread reads it each tick), remove() is an op.
 	void put_fragment(int id, std::shared_ptr<FragmentCore> core, const Pose &pose, std::vector<chem::SeedCell> seed);
 	void move_fragment(int id, const Pose &pose);
+	void move_fragments(const std::vector<std::pair<int, Pose>> &moves);
 	void remove_fragment(int id);
+	uint64_t queued_op_seq() const { return next_op_seq; }
 	void seed_terrain(std::vector<chem::SeedCell> seed); // applied by the terrain's next begin()
 	bool fragment_pose(int id, Pose &out) const; // the latest-value pose, main thread
 
@@ -135,11 +168,13 @@ struct ChemState {
 	float drain_removed[256] = {};
 	std::atomic<int> last_stepped{0}; // fragments the last tick stepped, for get_stats()
 	std::atomic<double> tick_ms{0.0}; // the last tick's thread time, for get_stats()
+	std::atomic<float> last_dt{0.0f}; // the last tick's dt, for get_stats().chem_dt
 
 private:
 	struct Op {
 		enum Kind : uint8_t { ADD_ELEMENT, MOVE_ELEMENT, REMOVE_ELEMENT, PUT_FRAGMENT, REMOVE_FRAGMENT, SEED_TERRAIN } kind = ADD_ELEMENT;
 		uint64_t gen = 0; // queued for a generation that a reset() dropped: the thread skips it
+		uint64_t seq = 0;
 		int id = 0;
 		chem::Element element;
 		std::shared_ptr<FragmentCore> core;
@@ -153,7 +188,8 @@ private:
 	void apply(Op &o);
 	void copy_props(const WorldProps &wp); // thread: into `sim`
 	void mark_props(); // main thread: the sim's copy is stale, one handoff
-	void fill_snapshot(uint64_t gen, const std::vector<chem::Zone> &zn, const Vec3 &focus, bool have_focus); // thread: into `scratch`
+	void fill_snapshot(uint64_t gen, const std::vector<chem::Zone> &zn, const Vec3 &focus, bool have_focus,
+			std::chrono::steady_clock::time_point tick_deadline, std::chrono::steady_clock::time_point now, double period_s); // thread: into `scratch`
 
 	std::unique_ptr<chem::SimSet> sim; // the thread's, between start() and stop()
 	Snapshot scratch; // the thread's buffer; swapped with `published` once a tick
@@ -172,9 +208,17 @@ private:
 	bool props_dirty = false; // guarded by m
 	bool fresh = false; // guarded by m
 	int next_element = 1; // main thread only
+	uint64_t next_op_seq = 0; // main thread only
+	uint64_t applied_op_seq = 0; // chemistry thread only
 	std::unordered_map<int, Pose> frag_poses; // guarded by m: latest value, written only when it changed
 	Vec3 focus; // guarded by m
 	bool have_focus = false; // guarded by m
+	// Thread-only state for the 2 Hz cube cadence.
+	bool cube_have = false;
+	uint64_t cube_gen = 0;
+	Vector3i cube_origin;
+	int cube_side = 0;
+	std::chrono::steady_clock::time_point cube_deadline{};
 };
 
 } // namespace dkv

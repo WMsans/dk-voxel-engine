@@ -171,8 +171,8 @@ What it does not do, all deliberate: a round piece's collision is stepped boxes 
 (tk_build) has no anchor, so an assembly cannot be anchored to the world yet; there is no networking — every
 change to a piece goes through one per-fragment cell-change list, the single place a later sync would listen; a
 piece released with `release_fragment` keeps its voxels and volume but loses its chemistry, so the game frees its
-body itself; and a tracked piece's chemistry storage is per active chunk (99 KB per 16³ chunk of 0.5 m cells),
-which is why a piece up to about 2 m radius fits one.
+body itself; and a tracked piece's chemistry uses a compact flat grid over its own solid bounds (allocated only
+while active, ~9 KB for a 2 m piece and freed at rest).
 
 ### Reacting to the world
 
@@ -206,22 +206,28 @@ terrain changes through the normal edit path, so the result remeshes, collides, 
 change materials, elements change each other, materials never change each other directly.
 
 Where it runs: only solid and water voxels inside a `VoxelViewer`'s `chemistry_distance` (default 20 m), on a worker
-thread at `chemistry_rate` (default 10 Hz, clamped to 60). Per-cell state is a float deviation from rest for each field, so
-a world with nothing going on stores nothing and costs nothing. The main thread never waits on a tick: it
-posts elements, takes the previous tick's snapshot, gathers the snapshot's transitions every 0.25 s and
-applies that batch a bounded slice per frame (one `terrain_edited` per batch). Its chunk version bumps are
-queued too: at most 8 chunks a frame, and a burning chunk waits 0.5 s between chemistry remeshes, so the
-batch's remesh and collision rebuild do not land together. The shader's state cube uploads at 2 Hz (and at
-once on a new cube); `get_chemistry` still reads the latest 10 Hz snapshot. Moving away pauses a fire in
-place and coming back resumes it; an unloaded chunk drops its state, the burned terrain stays. Only the
-terrain edits persist.
+thread at `chemistry_rate` (default 10 Hz, clamped to 60), assisted during a tick by a small pool of up to
+`min(3, cores / 2)` helper threads (`0` on 2 cores or fewer, with canonical merging so results are bit-identical
+regardless of thread count). Ticks wait on a deadline (`wait_until`) so work under a period does not stretch the
+cadence and late ticks never queue catch-up bursts; each tick advances by the real elapsed time since the previous
+tick, clamped to `[0, 2 / chemistry_rate]` (`0.2 s` at `10 Hz`) and reported as `get_stats().chem_dt`. Per-cell
+state is a float deviation from rest for each field, so a world with nothing going on stores nothing and costs
+nothing. The main thread never waits on a tick: it posts elements, takes the previous tick's snapshot, gathers the
+snapshot's transitions every 0.25 s and applies that batch a bounded slice per frame (one `terrain_edited` per
+batch). Its chunk version bumps are queued too: at most 8 chunks a frame, and a burning chunk waits 0.5 s
+between chemistry remeshes, so the batch's remesh and collision rebuild do not land together. The shader's state
+cube is filled and uploaded at 2 Hz (and at once on a new generation, cube origin/size change, or when zones
+empty); `get_chemistry` still reads the latest 10 Hz snapshot. Moving away pauses a fire in place and coming
+back resumes it; an unloaded chunk drops its state, the burned terrain stays. Only the terrain edits persist.
 
 v1 fields and rules live in `addons/dk_voxel/src/core/chemistry/rules/`: **temperature** (conducts by
 `thermal_conductivity` and `heat_capacity`, relaxes to rest), **wetness** (dries, faster when hot; hot cells
-spend heat drying first), **burn** and **fire_strength** (a burning cell radiates heat to its neighbours and
-passes on its fire strength; fire climbs, and the strength budget is what stops a grass fire on its own),
-**charge** (a fast wavefront through conductive or wet cells, heating them by resistivity) and **phase**
-(melt and freeze thresholds). Materials that name no chemistry (every default) behave exactly as before.
+spend heat drying first), **burn** and **fire_strength** (a burning cell radiates heat to its 18 `d² <= 2`
+neighbours plus one extra climb cell `up_cell` chosen from `3 <= d² <= 6` closest to world up in that grid's
+frame — `(0, 2, 0)` when upright — and passes on its fire strength, so fire on tilted pieces and rotated worlds
+climbs toward global up; the strength budget is what stops a grass fire on its own), **charge** (a fast
+wavefront through conductive or wet cells, heating them by resistivity) and **phase** (melt and freeze
+thresholds). Materials that name no chemistry (every default) behave exactly as before.
 
 The chemistry properties are on each `VoxelMaterialDef`, in the Chemistry inspector group. Thresholds start
 off and switch on when set:
@@ -254,25 +260,31 @@ smoke, as `demo/voxel_flames.gd` uses it. `chemistry_enabled` turns the layer of
 
 ### Fragments
 
-A torn piece is chemistry of its own: one small volume per tracked piece with its own `Sim`, so every cell of it
-heats, wets, burns, carries charge and crosses phase thresholds with the same rule files the terrain uses.
-`track_fragment(fragment, node)` is all it takes; `untrack_fragment` (or freeing the node) stops it, and
-`release_fragment(fragment)` despawns a piece: it untracks it and drops its chemistry, so its fire stops and
-`get_stats()` no longer counts it. A piece outside every viewer's `chemistry_distance` has none of its cells
-stepped, but it still pays its per-piece tick setup (the bounds and zone conversion the at-rest figures in
-`benchmarks/README.md` measure).
+A torn piece is chemistry of its own: one compact bounded flat-array `Sim` over the piece's own solid bounds,
+allocated only while active (~9 KB for a 2 m piece, freed at rest), so every cell of it heats, wets, burns,
+carries charge and crosses phase thresholds with the same rule files the terrain uses. Elements are clamped to
+the piece's bounds and each stepped piece rotates world up into its own frame once a tick so fire climbs toward
+global up at any tilt. `track_fragment(fragment, node)` is all it takes; `untrack_fragment` (or freeing the node)
+stops it, and `release_fragment(fragment)` despawns a piece: it untracks it and drops its chemistry, so its fire
+stops and `get_stats()` no longer counts it. A piece outside every viewer's `chemistry_distance` or at rest has
+none of its cells stepped, and zones, elements, water hooks and `up_cell` are prepared only for stepped pieces
+(cached solid bounds and `BoxGrid` handle resting checks; see `benchmarks/README.md` for measurements).
 
 Heat, fire and charge cross between touching pieces and between pieces and terrain: flush faces couple at any
-relative rotation or grid offset, and surfaces one cell (0.5 m) apart never conduct. What crosses is declared in
-the rule files with `DKV_CHEM_CONTACT`, so a piece dropped in a fire heats up, a burning one lights the grass it
-lands on, and a charge front runs across a welded mast. The world's cell cap covers terrain and pieces together.
+relative rotation or grid offset, and surfaces one cell (0.5 m) apart never conduct. Touching-cell contact lists
+are cached per pair until a piece or touched terrain chunk changes or any corner shifts more than 5 mm from when
+the list was built, and pairs are evaluated in parallel on the helper pool. What crosses is declared in the rule
+files with `DKV_CHEM_CONTACT`, so a piece dropped in a fire heats up, a burning one lights the grass it lands on,
+and a charge front runs across a welded mast. The world's cell cap covers terrain and pieces together.
 
-Queries: `get_temperature()`, `get_wetness()` and `get_charge()` are means over the piece's solid cells and
-`is_burning()` is true while any cell burns; `get_chemistry(global_pos)` gives the fields at a point, with the
-same keys as `world.get_chemistry`; `get_burning_points` includes fragment cells. A fragment draws its own state
-through per-vertex data (the mesh's `CUSTOM0`, refreshed at 2 Hz while a cell of it is active), which the
-`VOXEL_FRAGMENT` shader variant reads. Every query covers every viewer's zone, so a host serving four players
-answers correctly around each of them; only the shader's state cube follows the viewer nearest the camera.
+Queries: `get_temperature()`, `get_wetness()` and `get_charge()` are solid-cell means computed on the chemistry
+thread per snapshot (with one rest fill when a piece goes quiet) and `is_burning()` is true while any cell
+burns; changed poses are published in one batched call per frame. `get_chemistry(global_pos)` gives the fields at
+a point, with the same keys as `world.get_chemistry`; `get_burning_points` includes fragment cells. A fragment
+draws its own state through per-vertex data (the mesh's `CUSTOM0`, refreshed at 2 Hz within a 0.5 ms per-frame
+budget, oldest first), which the `VOXEL_FRAGMENT` shader variant reads. Every query covers every viewer's zone,
+so a host serving four players answers correctly around each of them; only the shader's state cube follows the
+viewer nearest the camera.
 
 ```gdscript
 world.track_fragment(chunk, body)
@@ -283,9 +295,12 @@ print(chunk.get_chemistry(flame_tip), chunk.is_burning())
 
 `merge_fragment` writes the piece's live per-cell state into the cells it builds, so a burning chunk fused into a
 wall keeps burning there. A burning piece loses cells one by one and emits `fragment_burned_out` when the last
-one is gone — the game frees the body then. `flood_height` (a global y, NaN = none, the default) puts every cell
-below it under water: soaked, not ignitable, and put out while burning, pieces included. It activates nothing by
-itself, so a submerged floor costs nothing. The demo's keys 7/8/9/0 are fire, frost, splash and lightning, and
+one is gone — the game frees the body then. `flood_height` (a global y, NaN = none, the default) and terrain
+water soak every stirred cell below `flood_height` or inside water — preventing ignition (`wetness >= 0.3`) and
+putting out burning cells (`wetness > 0.5`), pieces included even when the material set has no `liquid` def and on
+moved/rotated worlds or scaled bodies. The lookup hook is attached only to pieces whose world box reaches the
+flood plane or a terrain chunk holding water, so dry pieces pay no check; resting submerged terrain or pieces
+remain un-stirred and cost nothing. The demo's keys 7/8/9/0 are fire, frost, splash and lightning, and
 `demo/materials.tres` has the demo's chemistry values.
 
 ### Adding a state

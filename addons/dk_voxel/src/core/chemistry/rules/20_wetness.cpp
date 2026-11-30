@@ -36,7 +36,7 @@ DKV_CHEM_RULE(drying) {
 // fire's WET_OUT stops it at the shore and under water. Only while another field is stirred: pinning wetness on
 // a cell otherwise at rest would keep it active forever, so once the rest settles its wetness relaxes away too.
 DKV_CHEM_RULE(soak) {
-	if (sim.water_id < 0) return;
+	if (sim.water_id < 0 && !sim.outside_water) return;
 	sim.each_active([&](Sim::Cell &c) {
 		bool stirred = false;
 		for (int f = 0; f < FIELD_COUNT && !stirred; f++) stirred = f != F_wetness && std::fabs(c.v[f]) >= FIELDS[f]->epsilon;

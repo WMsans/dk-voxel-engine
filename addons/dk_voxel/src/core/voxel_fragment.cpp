@@ -37,16 +37,12 @@ int dominant_material(const Dictionary &materials) {
 }
 
 // One fragment sample's absolute field values: the material's rest plus the snapshot's deviation, as
-// get_chemistry reports them. `cells` is the fragment's snapshot entry (null before its first tick).
-void absolute_fields(const dkv::ChemState &chem, const std::unordered_map<uint64_t, dkv::chem::SeedCell> *cells,
+// get_chemistry reports them. `piece` is the fragment's snapshot entry (null when at rest or before its first tick).
+void absolute_fields(const dkv::ChemState &chem, const dkv::ChemState::Snapshot::Piece *piece,
 		int mat, uint64_t key, float out[dkv::chem::FIELD_COUNT]) {
 	const dkv::chem::MaterialProps &mp = chem.props.props[mat];
 	const dkv::chem::World w{chem.props.ambient, chem.props.charge_speed, 0};
-	const dkv::chem::SeedCell *sc = nullptr;
-	if (cells) {
-		auto it = cells->find(key);
-		if (it != cells->end()) sc = &it->second;
-	}
+	const dkv::chem::SeedCell *sc = piece ? piece->find(key) : nullptr;
 	for (int f = 0; f < dkv::chem::FIELD_COUNT; f++) {
 		out[f] = dkv::chem::FIELDS[f]->rest ? dkv::chem::FIELDS[f]->rest(mp, w) : 0.0f;
 		if (sc) out[f] += sc->v[f];
@@ -61,9 +57,9 @@ void chem_bytes(const float v[dkv::chem::FIELD_COUNT], uint8_t out[4]) {
 	out[3] = dkv::chem_tex::unit(v[dkv::chem::F_charge]);
 }
 
-const std::unordered_map<uint64_t, dkv::chem::SeedCell> *snapshot_cells(const dkv::ChemState &chem, uint64_t id) {
-	auto it = chem.latest.fragment_cells.find((int)id);
-	return it == chem.latest.fragment_cells.end() ? nullptr : &it->second;
+const dkv::ChemState::Snapshot::Piece *snapshot_piece(const dkv::ChemState &chem, uint64_t id) {
+	auto it = chem.latest.pieces.find((int)id);
+	return it == chem.latest.pieces.end() ? nullptr : &it->second;
 }
 } // namespace
 
@@ -112,7 +108,7 @@ Dictionary VoxelFragment::get_chemistry(Vector3 global_pos) const {
 	const int mat = dkv::mat_of(core->vol.get(x, y, z));
 	const dkv::ChemState &chem = *world->st->chem;
 	float v[dkv::chem::FIELD_COUNT];
-	absolute_fields(chem, snapshot_cells(chem, id), mat, dkv::chem::cell_key(x, y, z), v);
+	absolute_fields(chem, snapshot_piece(chem, id), mat, dkv::chem::cell_key(x, y, z), v);
 	const bool burning = v[dkv::chem::F_burn] > 0.0f;
 	d["temperature"] = v[dkv::chem::F_temperature];
 	d["wetness"] = v[dkv::chem::F_wetness];
@@ -212,7 +208,7 @@ void VoxelFragment::set_mesh_data(const dkv::MeshData &m) {
 		const int nz = nx > 0 ? (int)(samples.size() / ((size_t)nx * ny)) : 0;
 		const float cell = core->vol.cell;
 		const dkv::ChemState *chem = world ? world->st->chem.get() : nullptr;
-		const auto *cells = chem ? snapshot_cells(*chem, id) : nullptr;
+		const auto *piece = chem ? snapshot_piece(*chem, id) : nullptr;
 		uint8_t *cw = custom.ptrw();
 		for (int i = 0; i < nv; i++) {
 			const float lx = m.pos[i * 3] - core->origin.x, ly = m.pos[i * 3 + 1] - core->origin.y, lz = m.pos[i * 3 + 2] - core->origin.z;
@@ -237,7 +233,7 @@ void VoxelFragment::set_mesh_data(const dkv::MeshData &m) {
 			chem_mats[i] = dkv::mat_of(samples[(size_t)bx + (size_t)nx * (by + (size_t)ny * bz)]);
 			if (!chem) continue; // untracked: no snapshot to read, and zero is rest
 			float v[dkv::chem::FIELD_COUNT];
-			absolute_fields(*chem, cells, chem_mats[i], chem_cells[i], v);
+			absolute_fields(*chem, piece, chem_mats[i], chem_cells[i], v);
 			chem_bytes(v, cw + (size_t)i * 4);
 		}
 	}
@@ -272,11 +268,11 @@ void VoxelFragment::update_vertex_chemistry() {
 	if (!core || !world || nv == 0 || !mesh.is_valid() || chem_stride <= 0) return;
 	if (chem_attr.size() != (int64_t)nv * chem_stride) return; // no layout (an older mesh) or an empty surface
 	const dkv::ChemState &chem = *world->st->chem;
-	const auto *cells = snapshot_cells(chem, id);
+	const auto *piece = snapshot_piece(chem, id);
 	uint8_t *aw = chem_attr.ptrw();
 	for (int i = 0; i < nv; i++) {
 		float v[dkv::chem::FIELD_COUNT];
-		absolute_fields(chem, cells, chem_mats[i], chem_cells[i], v);
+		absolute_fields(chem, piece, chem_mats[i], chem_cells[i], v);
 		chem_bytes(v, aw + (size_t)i * chem_stride + chem_aoff);
 	}
 	RenderingServer::get_singleton()->mesh_surface_update_attribute_region(mesh->get_rid(), 0, 0, chem_attr);

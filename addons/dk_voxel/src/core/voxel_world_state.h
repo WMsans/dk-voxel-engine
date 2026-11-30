@@ -160,7 +160,6 @@ struct WorldState {
 	uint64_t chem_tex_gen = 0;
 	uint64_t chem_tex_hash = 0;
 	bool chem_tex_uploaded = false;
-	float chem_tex_t = 0.0f; // seconds since the last chemistry cube upload
 	std::vector<Ref<Image>> chem_slices; // reused upload staging, so a re-upload does not allocate `side` Images
 	std::vector<PackedByteArray> chem_bytes;
 	int chem_max_batch = 0; // test hook: most transitions any one frame has applied

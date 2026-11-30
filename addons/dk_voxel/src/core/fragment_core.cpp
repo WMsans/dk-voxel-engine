@@ -112,6 +112,39 @@ EditResult FragmentCore::dig(Shape s, Vec3 local_center, Vec3 half, const float 
 	return r;
 }
 
+EditResult FragmentCore::apply(const std::vector<chem::CellChange> &changes) {
+	const EditResult r = vol.apply_cells(changes);
+	if (r.changed) rebuild_bounds();
+	return r;
+}
+
+uint64_t FragmentCore::copy(std::vector<Voxel> &out, int size[3]) const {
+	// Read the version before the voxels so a racing write invalidates this copy on the next tick.
+	const Bounds cur = bounds();
+	for (int a = 0; a < 3; a++) size[a] = std::max(0, cur.hi[a] + 1);
+	if (size[0] == 0 || size[1] == 0 || size[2] == 0) {
+		out.clear();
+		return cur.version;
+	}
+	const int nx = size[0], ny = size[1], nz = size[2];
+	out.assign((size_t)nx * ny * nz, Voxel{});
+	Voxel buf[CHUNK * CHUNK * CHUNK];
+	for (int cz = 0; cz * CHUNK < nz; cz++)
+		for (int cy = 0; cy * CHUNK < ny; cy++)
+			for (int cx = 0; cx * CHUNK < nx; cx++) {
+				if (!vol.copy_chunk(cx, cy, cz, buf)) continue;
+				const int x_end = std::min(CHUNK, nx - cx * CHUNK);
+				const int y_end = std::min(CHUNK, ny - cy * CHUNK);
+				const int z_end = std::min(CHUNK, nz - cz * CHUNK);
+				for (int vz = 0; vz < z_end; vz++)
+					for (int vy = 0; vy < y_end; vy++)
+						for (int vx = 0; vx < x_end; vx++)
+							out[idx(cx * CHUNK + vx, cy * CHUNK + vy, cz * CHUNK + vz, nx, ny)] =
+									buf[vx + CHUNK * (vy + CHUNK * vz)];
+			}
+	return cur.version;
+}
+
 FragmentCore::Bounds FragmentCore::bounds() const {
 	std::shared_lock lk(mtx);
 	return b;

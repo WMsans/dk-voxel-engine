@@ -41,6 +41,13 @@ inline uint64_t cell_key(int x, int y, int z) {
 	return ox | oy << 21 | oz << 42;
 }
 
+// Real time since the last tick, limited to [0, 2 * period] so a hitch loses time rather than blowing up rules.
+inline float tick_dt(double elapsed, double period) {
+	if (!(elapsed > 0.0) || !(period > 0.0)) return 0.0f;
+	const double cap = 2.0 * period;
+	return (float)(elapsed < cap ? elapsed : cap);
+}
+
 // Inert defaults: a material set that names no properties behaves exactly as it did before chemistry.
 struct MaterialProps {
 	float heat_capacity = 1, thermal_conductivity = 0, electrical_resistivity = INFINITY;
