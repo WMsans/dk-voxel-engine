@@ -10,6 +10,7 @@
 #include <godot_cpp/variant/vector3i.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cmath>
 #include <cstdint>
@@ -71,11 +72,28 @@ struct ChemState {
 		Vector3i tex_origin; // the cell coordinate (not metres) of tex[0]
 		int tex_side = 0;
 		uint64_t tex_hash = 0; // FNV-1a of `tex`, so an unchanged snapshot is not re-uploaded
+		bool tex_changed = false; // false between 2 Hz cube fills: main thread keeps its current cube
 		std::vector<Vector3> burning; // volume space, cell centres
 		// Sparse active cells: the deviations of every cell that holds state. The queries read these, so they
 		// are right at any viewer; the cube is for the shader only.
 		std::unordered_map<uint64_t, chem::SeedCell> cells; // terrain, volume cell coords
 		std::unordered_map<int, std::unordered_map<uint64_t, chem::SeedCell>> fragment_cells; // local sample coords
+
+		void swap_state(Snapshot &o) {
+			std::swap(gen, o.gen);
+			changes.swap(o.changes);
+			fragment_changes.swap(o.fragment_changes);
+			burning.swap(o.burning);
+			cells.swap(o.cells);
+			fragment_cells.swap(o.fragment_cells);
+		}
+		void swap_cube(Snapshot &o) {
+			tex.swap(o.tex);
+			std::swap(tex_origin, o.tex_origin);
+			std::swap(tex_side, o.tex_side);
+			std::swap(tex_hash, o.tex_hash);
+			std::swap(tex_changed, o.tex_changed);
+		}
 	};
 
 	ChemState();
@@ -138,6 +156,7 @@ struct ChemState {
 	float drain_removed[256] = {};
 	std::atomic<int> last_stepped{0}; // fragments the last tick stepped, for get_stats()
 	std::atomic<double> tick_ms{0.0}; // the last tick's thread time, for get_stats()
+	std::atomic<float> last_dt{0.0f}; // the last tick's dt, for get_stats().chem_dt
 
 private:
 	struct Op {
@@ -156,7 +175,8 @@ private:
 	void apply(Op &o);
 	void copy_props(const WorldProps &wp); // thread: into `sim`
 	void mark_props(); // main thread: the sim's copy is stale, one handoff
-	void fill_snapshot(uint64_t gen, const std::vector<chem::Zone> &zn, const Vec3 &focus, bool have_focus); // thread: into `scratch`
+	void fill_snapshot(uint64_t gen, const std::vector<chem::Zone> &zn, const Vec3 &focus, bool have_focus,
+			std::chrono::steady_clock::time_point tick_deadline, std::chrono::steady_clock::time_point now, double period_s); // thread: into `scratch`
 
 	std::unique_ptr<chem::SimSet> sim; // the thread's, between start() and stop()
 	Snapshot scratch; // the thread's buffer; swapped with `published` once a tick
@@ -178,6 +198,12 @@ private:
 	std::unordered_map<int, Pose> frag_poses; // guarded by m: latest value, written only when it changed
 	Vec3 focus; // guarded by m
 	bool have_focus = false; // guarded by m
+	// Thread-only state for the 2 Hz cube cadence.
+	bool cube_have = false;
+	uint64_t cube_gen = 0;
+	Vector3i cube_origin;
+	int cube_side = 0;
+	std::chrono::steady_clock::time_point cube_deadline{};
 };
 
 } // namespace dkv

@@ -3003,6 +3003,7 @@ func _initialize() -> void:
 	c13.free()
 	cv13.free()
 
+	await realtime_chem_checks()
 	await thread_reset_checks()
 	await fragment_chem_checks()
 	await fragment_look_checks()
@@ -3012,3 +3013,83 @@ func _initialize() -> void:
 
 	print("ALL GODOT TESTS PASSED" if failed == 0 else "FAILED (%d)" % failed)
 	quit(1 if failed else 0)
+
+
+## Piece Chemistry at Scale Task 8: real-time ticks (chem_dt <= 0.2, 8-12 ticks/s after a 2 s main-thread
+## block and after chemistry_enabled off 3 s then on) and 2 Hz cube fills (retained between fills, cleared
+## at once when disabled, resized at once when chemistry_distance changes).
+func realtime_chem_checks() -> void:
+	var w := VoxelWorld.new()
+	w.bounds_size = Vector3i(4, 2, 4)
+	w.cell_size = 0.5
+	w.material_set = slow_fire_set()
+	root.add_child(w)
+	w.build_box(Transform3D(Basis(), Vector3(16, 1, 16)), Vector3(14, 1, 14), 3)
+	w.build_box(Transform3D(Basis(), Vector3(16, 4, 16)), Vector3(1.5, 1, 1.5), 1)
+	var cv := VoxelViewer.new()
+	cv.position = Vector3(16, 8, 16)
+	cv.chemistry_distance = 4.0
+	root.add_child(cv)
+	check(await await_ready(w, AABB(Vector3(8, 0, 8), Vector3(16, 8, 16))), "chemistry: real-time world ready")
+	w.add_element_sphere(Vector3(16, 4, 16), 1.5, {"temperature": 600.0, "fire_strength": 1.0}, 15.0)
+	check(await await_chem(4.0, func() -> bool:
+		var st := w.get_stats()
+		return st.has("chem_dt") and st.chem_dt > 0.0 and w.get_chemistry_texture() != null),
+		"chemistry: initial tick and cube landed")
+	var st0 := w.get_stats()
+	var want_bytes := int(st0.chem_bytes)
+	OS.delay_msec(2000)
+	await process_frame
+	var post := w.get_stats()
+	var max_dt: float = post.get("chem_dt", 999.0)
+	var min_bytes: int = int(post.chem_bytes)
+	var prev_tick: float = post.chem_tick_ms
+	var prev_dt: float = post.get("chem_dt", -1.0)
+	var ticks := 0
+	var until := Time.get_ticks_msec() + 1000
+	while Time.get_ticks_msec() < until:
+		await process_frame
+		var s := w.get_stats()
+		var dt: float = s.get("chem_dt", 999.0)
+		max_dt = maxf(max_dt, dt)
+		min_bytes = mini(min_bytes, int(s.chem_bytes))
+		if s.chem_tick_ms != prev_tick or dt != prev_dt:
+			ticks += 1
+			prev_tick = s.chem_tick_ms
+			prev_dt = dt
+	check(max_dt <= 0.2 + 1e-6, "chemistry: chem_dt never above 0.2 after 2 s block (max %.4f)" % max_dt)
+	check(ticks >= 8 and ticks <= 12, "chemistry: 8 to 12 ticks in 1 s after 2 s block (%d)" % ticks)
+	check(min_bytes == want_bytes and want_bytes > 0,
+			"chemistry: cube kept between 2 Hz fills (%d / %d bytes)" % [min_bytes, want_bytes])
+
+	cv.chemistry_distance = 8.0
+	var side_big: int = mini(128, int(ceil(2.0 * 8.0 / w.cell_size)) + 2)
+	var resized := await await_chem(0.4, func() -> bool:
+		var tx: Texture3D = w.get_chemistry_texture()
+		return tx != null and tx.get_width() == side_big)
+	check(resized, "chemistry: cube resized promptly on chemistry_distance change (want %d)" % side_big)
+
+	w.chemistry_enabled = false
+	await await_seconds(3.0)
+	check(w.get_chemistry_texture() == null, "chemistry: empty zones clear the cube when disabled")
+	var before_on := w.get_stats()
+	prev_tick = before_on.chem_tick_ms
+	prev_dt = before_on.get("chem_dt", -1.0)
+	var max_dt_on: float = 0.0
+	var ticks_on := 0
+	w.chemistry_enabled = true
+	var until_on := Time.get_ticks_msec() + 1000
+	while Time.get_ticks_msec() < until_on:
+		await process_frame
+		var s := w.get_stats()
+		var dt: float = s.get("chem_dt", 999.0)
+		max_dt_on = maxf(max_dt_on, dt)
+		if s.chem_tick_ms != prev_tick or dt != prev_dt:
+			ticks_on += 1
+			prev_tick = s.chem_tick_ms
+			prev_dt = dt
+	check(max_dt_on <= 0.2 + 1e-6, "chemistry: chem_dt never above 0.2 after 3 s off then on (max %.4f)" % max_dt_on)
+	check(ticks_on >= 8 and ticks_on <= 12, "chemistry: 8 to 12 ticks in 1 s after re-enabling (%d)" % ticks_on)
+	check(w.get_chemistry_texture() != null, "chemistry: cube returns after re-enabling")
+	w.free()
+	cv.free()

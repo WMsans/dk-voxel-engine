@@ -4567,6 +4567,14 @@ int main() {
 				CHECK(transitions_equal, "thread count changed the transitions");
 			}
 		}
+
+		{ // Task 8: tick_dt bounds elapsed to [0, 2 * period]
+			CHECK(chem::tick_dt(0.1, 0.1) == 0.1f, "tick_dt(0.1, 0.1) != 0.1f (%g)", chem::tick_dt(0.1, 0.1));
+			CHECK(chem::tick_dt(0.15, 0.1) == 0.15f, "tick_dt(0.15, 0.1) != 0.15f (%g)", chem::tick_dt(0.15, 0.1));
+			CHECK(chem::tick_dt(5, 0.1) == 0.2f, "tick_dt(5, 0.1) != 0.2f (%g)", chem::tick_dt(5, 0.1));
+			CHECK(chem::tick_dt(-1, 0.1) == 0.0f, "tick_dt(-1, 0.1) != 0 (%g)", chem::tick_dt(-1, 0.1));
+			CHECK(chem::tick_dt(0.0, 0.1) == 0.0f, "tick_dt(0.0, 0.1) != 0 (%g)", chem::tick_dt(0.0, 0.1));
+		}
 	}
 
 	printf(failures ? "FAILED (%d)\n" : "ALL CORE TESTS PASSED\n", failures);

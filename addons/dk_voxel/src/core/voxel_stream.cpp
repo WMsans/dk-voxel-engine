@@ -69,7 +69,10 @@ void update_viewers(WorldState &st, VoxelWorld &world) {
 		st.active_viewers = std::move(found);
 		st.need_scan = st.need_stream = true;
 	} else {
-		for (size_t i = 0; i < found.size(); i++) st.active_viewers[i].pos = found[i].pos;
+		for (size_t i = 0; i < found.size(); i++) {
+			st.active_viewers[i].pos = found[i].pos;
+			st.active_viewers[i].chemistry_distance = found[i].chemistry_distance;
+		}
 	}
 }
 

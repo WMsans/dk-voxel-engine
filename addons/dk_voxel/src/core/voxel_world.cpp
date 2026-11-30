@@ -582,7 +582,6 @@ void VoxelWorld::reset() {
 	st->chem_origin = Vector3();
 	st->chem_size = 0.0f;
 	st->chem_tex_uploaded = false;
-	st->chem_tex_t = 0.0f;
 	dkv::push_chemistry_params(*st);
 }
 
@@ -1251,9 +1250,6 @@ static constexpr int CHEM_REMESH_MAX = 8;
 // A burning chunk is edited again every 0.25 s batch; remeshing it every batch churns the renderer and its
 // collision. A chunk waits 0.5 s (2 Hz) between chemistry remeshes; its queued change is never dropped, it is
 // just applied a little later, so the final shape still lands.
-// The cube is a visual: uploading every changed 10 Hz snapshot costs ~0.7 ms a frame it lands on. Uploading
-// at 2 Hz (and leaving the origin alone between uploads) keeps the shader's mapping and content in step.
-static constexpr float CHEM_TEX_SECONDS = 0.5f;
 
 void VoxelWorld::chem_process(double delta) {
 	std::vector<dkv::chem::Zone> zones;
@@ -1278,20 +1274,15 @@ void VoxelWorld::chem_process(double delta) {
 		const Vector3 up = gx().basis.xform_inv(Vector3(0, 1, 0));
 		st->chem->set_flood({up.x, up.y, up.z}, st->flood_height - gx().origin.y);
 	}
-	st->chem_tex_t += (float)delta;
 	if (st->chem->take(st->generation)) { // a snapshot from another generation is dropped in take()
 		for (const dkv::chem::CellChange &c : st->chem->latest.changes) st->chem->gathered.push_back({0, c});
 		for (const auto &kv : st->chem->latest.fragment_changes)
 			for (const dkv::chem::CellChange &c : kv.second) st->chem->gathered_frags.push_back({kv.first, c});
 		st->chem->latest.changes.clear();
 		st->chem->latest.fragment_changes.clear();
-		// Upload immediately on a new cube or generation, and clear at once when nobody is watching; otherwise
-		// throttle, so a changed snapshot does not re-upload the whole cube every 100 ms.
-		if (!st->chem_tex_uploaded || st->chem_tex_gen != st->chem->latest.gen || st->chem->latest.tex_side <= 0 ||
-				st->chem_tex_t >= CHEM_TEX_SECONDS) {
-			st->chem_tex_t = 0.0f;
-			update_chemistry_texture();
-		}
+		// Fill already runs at 2 Hz (and at once on a new generation, cube position/side, or empty zones);
+		// between fills `tex_changed` is false and the main thread keeps the cube it has.
+		if (st->chem->latest.tex_changed) update_chemistry_texture();
 	}
 	process_fragments();
 	st->chem->apply_t += (float)delta;
@@ -1323,7 +1314,8 @@ void VoxelWorld::update_chemistry_texture() {
 	const int side = s.tex_side;
 	// ponytail: one texture around the nearest viewer; one per viewer if split-screen arrives. Godot has no
 	// partial 3D upload, so a changed snapshot re-uploads the whole cube.
-	if (!st->chem_tex_uploaded || st->chem_tex_gen != s.gen || st->chem_tex_hash != s.tex_hash) {
+	if (!st->chem_tex_uploaded || st->chem_tex_gen != s.gen || st->chem_tex_hash != s.tex_hash ||
+			st->chem_texture.is_null() || st->chem_texture->get_width() != side) {
 		const size_t slice_bytes = (size_t)side * side * 4;
 		if ((int)st->chem_slices.size() != side) { // a new cube size: make the staging images once
 			st->chem_slices.resize(side);
@@ -1551,6 +1543,7 @@ Dictionary VoxelWorld::get_stats() {
 	d["fragments"] = (int64_t)st->frag_refs.size();
 	d["fragments_stepped"] = st->chem->last_stepped.load();
 	d["chem_tick_ms"] = st->chem->tick_ms.load();
+	d["chem_dt"] = st->chem->last_dt.load();
 	d["chem_bytes"] = (int64_t)st->chem->latest.tex.size();
 	d["mesh_ms"] = st->stat_jobs ? st->stat_ms / st->stat_jobs : 0.0;
 	d["threads"] = (int)st->workers.size();
