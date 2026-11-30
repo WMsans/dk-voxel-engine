@@ -230,7 +230,7 @@ public:
 	// Null when dry air or the chunk was not copied this tick. The returned Cell is valid until the next call.
 	Cell *neighbor(const Cell &c, int dx, int dy, int dz);
 	void activate(int x, int y, int z); // marks a cell that holds state active, creating its storage
-	void transition(const Cell &c, int16_t to);
+	void transition(const Cell &c, int16_t to, bool exploded = false);
 	float field(int x, int y, int z, FieldId f) const; // deviation, 0 if no storage (tests, snapshot)
 	// Pointer to active cell's field deviations, or nullptr when at rest.
 	const float *stored(int x, int y, int z) const {
@@ -243,6 +243,13 @@ public:
 		if (it == storage.end()) return nullptr;
 		const int idx = local(x, y, z);
 		return it->second->is_active.test(idx) ? it->second->v[idx] : nullptr;
+	}
+	// The same cell for writing, as a rule would see it this tick: null outside every zone, over the cap, or when its
+	// chunk was not copied.
+	float *writable(int x, int y, int z) {
+		if (!in_zone(x, y, z) || (!skipped.empty() && skipped.count(key(x, y, z)))) return nullptr;
+		if (!bounded && !sample(ChunkKey(floordiv(x, CHUNK), floordiv(y, CHUNK), floordiv(z, CHUNK)))) return nullptr;
+		return const_cast<float *>(stored(x, y, z));
 	}
 	const Voxel *flat_voxels() const { return flat_vox.data(); }
 	const int *grid_size() const { return size_; }

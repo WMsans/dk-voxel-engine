@@ -442,8 +442,13 @@ void VoxelWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("build_mesh", "mesh", "transform", "material"), &VoxelWorld::build_mesh);
 	ClassDB::bind_method(D_METHOD("tear_sphere", "center", "radius", "power"), &VoxelWorld::tear_sphere, DEFVAL(0));
 	ClassDB::bind_method(D_METHOD("tear_box", "transform", "half_extents", "power"), &VoxelWorld::tear_box, DEFVAL(0));
+	ADD_SIGNAL(MethodInfo("exploded", PropertyInfo(Variant::VECTOR3, "center"), PropertyInfo(Variant::FLOAT, "radius"), PropertyInfo(Variant::DICTIONARY, "result")));
+	ADD_SIGNAL(MethodInfo("shattered", PropertyInfo(Variant::VECTOR3, "position"), PropertyInfo(Variant::INT, "material"), PropertyInfo(Variant::FLOAT, "volume"), PropertyInfo(Variant::OBJECT, "fragment", PROPERTY_HINT_RESOURCE_TYPE, "VoxelFragment")));
+	ClassDB::bind_method(D_METHOD("explode", "center", "radius", "power", "heat"), &VoxelWorld::explode, DEFVAL(1), DEFVAL(800.0));
+	ClassDB::bind_method(D_METHOD("impact", "position", "impulse"), &VoxelWorld::impact);
 	ClassDB::bind_method(D_METHOD("get_fragments_in", "aabb"), &VoxelWorld::get_fragments_in);
 	ClassDB::bind_method(D_METHOD("fragments_touch", "a", "b"), &VoxelWorld::fragments_touch);
+	ClassDB::bind_method(D_METHOD("is_fragment_grounded", "fragment"), &VoxelWorld::is_fragment_grounded);
 	ClassDB::bind_method(D_METHOD("merge_fragment", "fragment", "transform"), &VoxelWorld::merge_fragment);
 	ClassDB::bind_method(D_METHOD("track_fragment", "fragment", "node"), &VoxelWorld::track_fragment);
 	ClassDB::bind_method(D_METHOD("untrack_fragment", "fragment"), &VoxelWorld::untrack_fragment);
@@ -597,6 +602,7 @@ void VoxelWorld::reset() {
 	ensure_volume();
 	dkv::start_workers(*st);
 	if (st->vol) st->chem->start(*st->vol, st->generation);
+	blasts.clear();
 	// A reset drops the old generation's snapshot: the old cube must not keep shading the new world.
 	st->chem_texture.unref();
 	st->chem_origin = Vector3();
@@ -732,7 +738,7 @@ Ref<VoxelFragment> VoxelWorld::tear_sphere(Vector3 c, float radius, int power) {
 	f->id = next_fragment_id++;
 	const dkv::MeshData m = f->core->mesh();
 	if (m.idx.empty()) return Ref<VoxelFragment>();
-	f->refresh_state();
+	f->refresh_state(st->physical);
 	f->set_mesh_data(m);
 	f->center = gx().xform(Vector3(f->pivot.x, f->pivot.y, f->pivot.z));
 
@@ -768,7 +774,7 @@ Ref<VoxelFragment> VoxelWorld::tear_box(const Transform3D &xf, Vector3 half, int
 	f->id = next_fragment_id++;
 	const dkv::MeshData m = f->core->mesh();
 	if (m.idx.empty()) return Ref<VoxelFragment>();
-	f->refresh_state();
+	f->refresh_state(st->physical);
 	f->set_mesh_data(m);
 	f->center = gx().xform(Vector3(f->pivot.x, f->pivot.y, f->pivot.z));
 
@@ -783,6 +789,75 @@ Ref<VoxelFragment> VoxelWorld::tear_box(const Transform3D &xf, Vector3 half, int
 
 	do_grid(shape, dkv::ERASE, 0, power);
 	return f;
+}
+
+Dictionary VoxelWorld::explode(Vector3 center, float radius, int power, float heat) {
+	ERR_FAIL_COND_V_MSG(!(radius > 0.0f), Dictionary(), "VoxelWorld: explode radius must be > 0");
+	Dictionary out = dig_sphere(center, radius, power);
+	Dictionary removed = out["removed"];
+	float total = out["volume"];
+	const Vector3 half(radius, radius, radius);
+	const TypedArray<VoxelFragment> hit = get_fragments_in(AABB(center - half, half * 2.0f));
+	for (int i = 0; i < hit.size(); i++) {
+		const Ref<VoxelFragment> f = hit[i];
+		const Dictionary r = f->dig_sphere(center, radius, power);
+		if (!bool(r["changed"])) continue;
+		out["changed"] = true;
+		total += (float)r["volume"];
+		const Dictionary rm = r["removed"];
+		const Array keys = rm.keys();
+		for (int k = 0; k < keys.size(); k++) removed[keys[k]] = (float)removed.get(keys[k], 0.0) + (float)rm[keys[k]];
+	}
+	out["removed"] = removed;
+	out["volume"] = total;
+	if (heat > 0.0f) {
+		Dictionary values;
+		values["temperature"] = heat;
+		values["fire_strength"] = 1.0;
+		add_element_sphere(center, radius * 1.5f, values, 0.5f, 10.0f); // past the hole: what is left is the rim
+	}
+	emit_signal("exploded", center, radius, out);
+	return out;
+}
+
+Dictionary VoxelWorld::impact(Vector3 position, float impulse) {
+	ensure_volume();
+	Dictionary out;
+	out["changed"] = false;
+	out["removed"] = Dictionary();
+	out["volume"] = 0.0;
+	if (!st->vol) return out;
+	bool want[256], any = false;
+	for (int i = 0; i < 256; i++) {
+		want[i] = st->physical[i].shatter_impulse > 0.0f && impulse >= st->physical[i].shatter_impulse;
+		any = any || want[i];
+	}
+	const Vector3 l = gx().affine_inverse().xform(position);
+	int c[3];
+	if (!any || !dkv::nearest_cell(*st->vol, {(float)l.x, (float)l.y, (float)l.z}, want, c)) return out;
+	const uint8_t m = dkv::mat_of(st->vol->get(c[0], c[1], c[2]));
+	const auto cells = dkv::connected_cells(*st->vol, c[0], c[1], c[2], st->physical[m].shatter_radius / st->vol->cell);
+	// A grid that erases exactly these samples, so the edit path (chunks, far levels, saving, the signal) is the usual one.
+	dkv::SdfGrid g;
+	g.cell = st->vol->cell;
+	int lo[3] = {INT32_MAX, INT32_MAX, INT32_MAX}, hi[3] = {INT32_MIN, INT32_MIN, INT32_MIN};
+	for (const auto &q : cells)
+		for (int a = 0; a < 3; a++) {
+			lo[a] = MIN(lo[a], q[a]);
+			hi[a] = MAX(hi[a], q[a]);
+		}
+	for (int a = 0; a < 3; a++) {
+		g.n[a] = hi[a] - lo[a] + 3;
+		g.origin[a] = (lo[a] - 1) * g.cell;
+	}
+	g.sd.assign((size_t)g.n[0] * g.n[1] * g.n[2], 127);
+	for (const auto &q : cells) g.sd[(q[0] - lo[0] + 1) + g.n[0] * ((q[1] - lo[1] + 1) + g.n[1] * (q[2] - lo[2] + 1))] = -16;
+	const bool inner = st->vol->expose_inner;
+	st->vol->expose_inner = false; // what it was set in did not break
+	out = do_grid(g, dkv::ERASE, 0, 255);
+	st->vol->expose_inner = inner;
+	if (bool(out["changed"])) emit_signal("shattered", position, (int)m, out["volume"], Variant());
+	return out;
 }
 
 TypedArray<VoxelFragment> VoxelWorld::get_fragments_in(const AABB &aabb) {
@@ -800,6 +875,11 @@ bool VoxelWorld::fragments_touch(const Ref<VoxelFragment> &a, const Ref<VoxelFra
 	if (a.is_null() || b.is_null() || !a->core || !b->core) return false;
 	if (!a->node3d() || !b->node3d()) return false;
 	return dkv::FragmentCore::touch(*a->core, volume_pose(a->pose(), a->core->origin), *b->core, volume_pose(b->pose(), b->core->origin));
+}
+
+bool VoxelWorld::is_fragment_grounded(const Ref<VoxelFragment> &f) {
+	if (f.is_null() || !f->core || !f->node3d() || !st->vol) return false;
+	return dkv::FragmentCore::touch_volume(*f->core, volume_pose(f->pose(), f->core->origin), *st->vol);
 }
 
 Ref<Material> VoxelWorld::get_fragment_material() {
@@ -1351,6 +1431,7 @@ void VoxelWorld::chem_process(double delta) {
 			st->chem->pending.swap(st->chem->gathered);
 		}
 	}
+	drain_explosions();
 	apply_chem_changes(); // at most CHEM_APPLY_MAX transitions, so one frame never pays the whole batch
 	process_fragment_remesh(); // at most one fragment remesh per fragment per 0.5 s
 	drain_chem_remesh(); // at most CHEM_REMESH_MAX chunks, so a batch's remeshes and collision rebuilds spread
@@ -1420,6 +1501,17 @@ void VoxelWorld::apply_chem_changes() {
 	if (batch.empty()) return;
 	const size_t n = batch.size();
 	st->chem_max_batch = MAX(st->chem_max_batch, (int)n); // test hook
+	for (const dkv::ChemState::PendingChange &pc : batch) { // where the fuses ran out, before the cells are gone
+		if (!pc.c.exploded) continue;
+		dkv::Vec3 p(pc.c.x * st->vol->cell, pc.c.y * st->vol->cell, pc.c.z * st->vol->cell);
+		if (pc.fragment != 0) {
+			auto it = st->frag_refs.find((uint64_t)pc.fragment);
+			dkv::Pose pose;
+			if (it == st->frag_refs.end() || !it->second.is_valid() || !it->second->core || !fragment_pose((uint64_t)pc.fragment, pose)) continue;
+			p = pose.to(it->second->core->sample_pos(pc.c.x, pc.c.y, pc.c.z));
+		}
+		blasts.push_back({gx().xform(Vector3(p.x, p.y, p.z)), pc.c.from});
+	}
 	// Fragments first: their cells are applied to the live core, and the Task 2 split/remesh path follows.
 	std::unordered_map<int, std::vector<dkv::chem::CellChange>> by_frag;
 	std::vector<dkv::chem::CellChange> terrain;
@@ -1497,6 +1589,30 @@ void VoxelWorld::apply_chem_changes() {
 	chem.drain_chunk_have = false;
 	chem.drain_changed = false;
 	for (float &v : chem.drain_removed) v = 0.0f;
+}
+
+// A drum is many cells whose fuses run out together: they go off as one, at their middle, and what the blast does not
+// remove is lit by it. A chain runs at most EXPLOSIONS_MAX links a frame.
+static constexpr int EXPLOSIONS_MAX = 2;
+
+void VoxelWorld::drain_explosions() {
+	for (int n = 0; n < EXPLOSIONS_MAX && !blasts.empty(); n++) {
+		const Blast first = blasts.front();
+		const dkv::PhysicalProps p = st->physical[first.material];
+		Vector3 sum;
+		int count = 0;
+		std::vector<Blast> rest;
+		for (const Blast &b : blasts) {
+			if (b.material != first.material || b.at.distance_to(first.at) > p.explosion_radius) {
+				rest.push_back(b);
+				continue;
+			}
+			sum += b.at;
+			count++;
+		}
+		blasts.swap(rest);
+		if (p.explosion_radius > 0.0f) explode(sum / (float)count, p.explosion_radius, p.explosion_power); // a handler may reset()
+	}
 }
 
 void VoxelWorld::drain_chem_remesh() {

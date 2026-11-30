@@ -19,7 +19,8 @@ while [ $# -gt 0 ]; do
 	shift
 done
 case "$(uname -m)" in x86_64|amd64) ARCH=x86_64 ;; arm64|aarch64) ARCH=arm64 ;; *) echo "unsupported arch" >&2; exit 1 ;; esac
-case "$(uname -s)" in Linux) PLATFORM=linux ;; Darwin) PLATFORM=macos ;; *) echo "unsupported OS" >&2; exit 1 ;; esac
+# Windows: run it from Git Bash or MSYS2, with Python, SCons and MSVC (or MinGW: set SCONSFLAGS=use_mingw=yes).
+case "$(uname -s)" in Linux) PLATFORM=linux ;; Darwin) PLATFORM=macos ;; MINGW*|MSYS*|CYGWIN*) PLATFORM=windows ;; *) echo "unsupported OS" >&2; exit 1 ;; esac
 
 # godot-cpp, pinned to the 4.7 API commit. Cloned on first build.
 TP="$ADDON/thirdparty"

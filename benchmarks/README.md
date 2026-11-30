@@ -184,6 +184,23 @@ Terrain-only chemistry (`terrain fire only`: `1.04–1.05 ms` p95, `0.985–0.99
 `T10-17-54`) and the non-fragment engine rows in `bench_core.gd` (`generate`, `level load`, `endless load`,
 `endless fly`, `edits`, `raycast`, `get_density`, `build_mesh`) are within noise of `core_2026-11-29T05-21-41`..`T05-24-07`.
 
+### A tower: 1,000 touching pieces, all burning
+
+The rows above hold pieces 2.4–2.5 m apart, which touch nothing. `pieces 1000 touching all burning moving` is a solid
+20×10×20 m tower of flush 2×1×2 m slabs on one moving body, lit at the foot until all of it burns
+(`core_2026-11-30T10-57-44`, headless, M1): tick p95 **22.4 ms**, period p50 100.4 ms, target ≤ 50 ms, met. The same run:
+300 burning moving 4.0 ms (12.0 before), rain 17.3, at rest 0.09.
+
+With real `BondServer` welds and the bridge's main-thread work, `tests/voxel/bench_tower.gd` in tk_build: tick p95
+32–34 ms all burning (168 before this change), 10 carves a second 0.6 ms p50 / 2.5 ms p95 a working frame, all 1,000
+burning down 0.9 / 6.9 ms (max 16).
+
+The cost was `contact_pass`: single-threaded, sorting every touching cell pair by world position in each of six passes,
+four of them for charge with no charge anywhere, and re-scanning the terrain for every moving piece even in open air.
+Now each body gathers its own contacts in parallel into per-cell slots, bodies rather than cells are put in canonical
+order, a field with no source anywhere skips its passes, lists are looked up once a tick, and pieces with no solid
+terrain round them skip the terrain.
+
 ### Where the time went (and what fixed every row)
 
 - **`at rest + terrain fire` (`1.36–1.42 ms` added, `2.41–2.45 ms` total `tick_p95_ms` → `0.049–0.079 ms` added, `1.10–1.12 ms` total):**

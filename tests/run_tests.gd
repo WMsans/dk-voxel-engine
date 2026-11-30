@@ -218,6 +218,78 @@ func liquid_set(n: int, liquids: Array) -> VoxelMaterialSet:
 
 
 ## Water Task 5: the liquid flag, water instances, the liquid queries, the camera uniforms and a save round trip.
+## What a material weighs, how it breaks and how it goes off (the city set's concrete, glass and fuel).
+func physical_checks() -> void:
+	var w := VoxelWorld.new()
+	w.cell_size = 0.5
+	w.bounds_size = Vector3i(8, 4, 8)
+	w.material_set = load("res://demo/city_materials.tres")
+	root.add_child(w)
+	var v := VoxelViewer.new()
+	v.position = Vector3(32, 10, 32)
+	v.chemistry_distance = 60.0
+	v.view_distance = 100.0
+	root.add_child(v)
+	await await_idle(w)
+	w.build_box(Transform3D(Basis(), Vector3(32, 4, 32)), Vector3(28, 3, 28), 1, true) # concrete, top at 7
+	w.build_box(Transform3D(Basis(), Vector3(12, 9, 12)), Vector3(2, 2, 0.5), 4, true) # a glass pane
+	w.build_box(Transform3D(Basis(), Vector3(12, 9, 24)), Vector3(2, 1, 2), 4, true)
+	w.build_box(Transform3D(Basis(), Vector3(12, 8, 40)), Vector3(2, 1, 2), 3, true)
+	for x in [36, 40]:
+		w.build_box(Transform3D(Basis(), Vector3(x, 8, 40)), Vector3(0.75, 1, 0.75), 6, true) # fuel
+	await await_idle(w)
+	var broken := []
+	var booms := []
+	w.shattered.connect(func(at: Vector3, m: int, vol: float, f: VoxelFragment) -> void: broken.append([at, m, vol, f]))
+	w.exploded.connect(func(at: Vector3, r: float, _res: Dictionary) -> void: booms.append([at, r]))
+
+	check(not w.impact(Vector3(12, 9, 12.5), 30.0).changed and broken.is_empty(), "physical: a tap does not break glass")
+	check(not w.impact(Vector3(20, 7, 20), 1e9).changed, "physical: no blow shatters concrete")
+	var r := w.impact(Vector3(12, 9, 12.5), 100.0)
+	check(r.changed and r.volume > 4.0 and broken.size() == 1 and broken[0][1] == 4 and broken[0][3] == null, "physical: a blow breaks the pane (%.1f m3)" % r.volume)
+	check(w.get_density(Vector3(12, 6.5, 12)) > 0.9, "physical: and not the concrete it stands on")
+
+	var steel := w.tear_box(Transform3D(Basis(), Vector3(12, 8, 40)), Vector3(2, 1, 2), 9)
+	var weighs := 0.0
+	var slide := 0.0
+	for id: int in steel.get_materials(): # the foot shares a layer with the concrete it stood on
+		weighs += steel.get_materials()[id] * w.material_set.materials[id].density
+		slide += steel.get_materials()[id] * w.material_set.materials[id].friction
+	slide /= steel.get_volume()
+	check(absf(steel.get_mass() / weighs - 1.0) < 0.001 and steel.get_mass() > 7000.0 * steel.get_volume(), "physical: steel weighs its volume (%.0f kg)" % steel.get_mass())
+	check(absf(steel.get_friction() - slide) < 0.001, "physical: and slides like what it is made of (%.2f)" % steel.get_friction())
+	var body := RigidBody3D.new()
+	body.freeze = true
+	body.position = steel.get_center()
+	root.add_child(body)
+	w.track_fragment(steel, body)
+	steel.update_body(body, true)
+	check(is_equal_approx(body.mass, steel.get_mass()) and is_equal_approx(body.physics_material_override.friction, steel.get_friction()), "physical: update_body hands it to the body")
+	check(steel.get_material(body.position) == 3, "physical: get_material names it")
+	check(w.is_fragment_grounded(steel), "physical: torn in place, it still touches the terrain")
+	var was := steel.get_mass()
+	steel.dig_sphere(body.position, 0.8, 9)
+	check(steel.get_mass() < was - 100.0, "physical: a dig makes it lighter at once")
+	body.position.y += 3.0
+	check(not w.is_fragment_grounded(steel), "physical: lifted, it touches nothing")
+
+	var glass := w.tear_box(Transform3D(Basis(), Vector3(12, 9, 24)), Vector3(1.5, 0.5, 1.5), 9)
+	var gb := RigidBody3D.new()
+	gb.freeze = true
+	gb.position = glass.get_center() + Vector3(0, 6, 0)
+	root.add_child(gb)
+	w.track_fragment(glass, gb)
+	broken.clear()
+	check(not glass.impact(gb.position, 5.0).changed and glass.impact(gb.position, 500.0).changed, "physical: a piece of glass breaks under a blow")
+	check(broken.size() == 1 and broken[0][3] == glass, "physical: and says which piece")
+
+	w.add_element_sphere(Vector3(36, 8, 40), 1.0, {temperature = 600.0, fire_strength = 1.0}, 0.5)
+	check(await await_chem(10.0, func() -> bool: return booms.size() >= 2), "physical: a lit drum goes off and lights the next (%d)" % booms.size())
+	check(w.get_density(Vector3(36, 8, 40)) < 0.5 and w.get_density(Vector3(40, 8, 40)) < 0.5, "physical: both are gone")
+	for n: Node in [body, gb, v, w]:
+		n.free()
+
+
 func water_checks() -> void:
 	var dir := "user://dkv_test_save_water"
 	rm_dir(dir)
@@ -3181,6 +3253,7 @@ func _initialize() -> void:
 	await fragment_chem_checks()
 	await fragment_look_checks()
 	await fragment_checks()
+	await physical_checks()
 	await water_checks()
 	await demo_checks()
 

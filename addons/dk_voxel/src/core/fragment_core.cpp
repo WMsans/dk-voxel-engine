@@ -44,6 +44,46 @@ void read_samples(const Volume &v, std::vector<Voxel> &out) {
 
 } // namespace
 
+std::vector<std::array<int, 3>> connected_cells(const Volume &v, int x, int y, int z, float radius) {
+	std::vector<std::array<int, 3>> out;
+	const Voxel first = v.get(x, y, z);
+	if (first.d < 128) return out;
+	const int r = (int)std::ceil(radius), w = 2 * r + 1;
+	std::vector<uint8_t> seen((size_t)w * w * w, 0);
+	out.push_back({x, y, z});
+	seen[idx(r, r, r, w, w)] = 1;
+	for (size_t i = 0; i < out.size(); i++) {
+		const std::array<int, 3> c = out[i];
+		for (const auto &d : N6) {
+			const int q[3] = {c[0] + d[0], c[1] + d[1], c[2] + d[2]};
+			const int o[3] = {q[0] - x, q[1] - y, q[2] - z};
+			if (o[0] * o[0] + o[1] * o[1] + o[2] * o[2] > radius * radius) continue;
+			uint8_t &s = seen[idx(o[0] + r, o[1] + r, o[2] + r, w, w)];
+			if (s) continue;
+			s = 1;
+			const Voxel n = v.get(q[0], q[1], q[2]);
+			if (n.d >= 128 && mat_of(n) == mat_of(first)) out.push_back({q[0], q[1], q[2]});
+		}
+	}
+	return out;
+}
+
+bool nearest_cell(const Volume &v, Vec3 p, const bool want[256], int out[3]) {
+	float best = 3e38f;
+	const int c[3] = {(int)std::lround(p.x / v.cell), (int)std::lround(p.y / v.cell), (int)std::lround(p.z / v.cell)};
+	for (int z = c[2] - 2; z <= c[2] + 2; z++)
+		for (int y = c[1] - 2; y <= c[1] + 2; y++)
+			for (int x = c[0] - 2; x <= c[0] + 2; x++) {
+				const Voxel n = v.get(x, y, z);
+				if (n.d < 128 || !want[mat_of(n)]) continue;
+				const Vec3 d = Vec3(x * v.cell, y * v.cell, z * v.cell) - p;
+				if (d.dot(d) >= best) continue;
+				best = d.dot(d);
+				out[0] = x, out[1] = y, out[2] = z;
+			}
+	return best < 3e38f;
+}
+
 FragmentCore::FragmentCore(int chunks_x, int chunks_y, int chunks_z, float cell) : vol(chunks_x, chunks_y, chunks_z, cell) {}
 
 std::shared_ptr<FragmentCore> FragmentCore::build(const SdfGrid &g, Vec3 shift, const Volume &rules) {
@@ -51,7 +91,7 @@ std::shared_ptr<FragmentCore> FragmentCore::build(const SdfGrid &g, Vec3 shift, 
 	for (int z = 0; z < g.n[2]; z++)
 		for (int y = 0; y < g.n[1]; y++)
 			for (int x = 0; x < g.n[0]; x++)
-				if (g.sd[idx(x, y, z, g.n[0], g.n[1])] < 0)
+				if (g.sd[idx(x, y, z, g.n[0], g.n[1])] <= 0) // 0 is density 128: solid
 					for (int a = 0; a < 3; a++) {
 						const int v[3] = {x, y, z};
 						lo[a] = std::min(lo[a], v[a]);
@@ -274,10 +314,37 @@ std::vector<LocalBox> FragmentCore::boxes() const {
 					for (int j = y; j <= y1; j++)
 						for (int i = x; i <= x1; i++) used[idx(i, j, k, nx, ny)] = 1;
 				LocalBox b;
+				const int v[3] = {x, y, z}, w[3] = {x1, y1, z1};
 				for (int a = 0; a < 3; a++) {
-					const int v[3] = {x, y, z}, w[3] = {x1, y1, z1};
-					b.min[a] = origin[a] + (v[a] - 0.5f) * cell;
-					b.max[a] = origin[a] + (w[a] + 0.5f) * cell;
+					// A face open to air everywhere goes where the surface is, so two pieces cut apart do not start out
+					// overlapping; a face that meets another box keeps the half cell that joins them.
+					auto reach = [&](int side) {
+						const int u1 = (a + 1) % 3, u2 = (a + 2) % 3;
+						float sum = 0;
+						int count = 0;
+						int q[3];
+						q[a] = side > 0 ? w[a] : v[a];
+						for (q[u1] = v[u1]; q[u1] <= w[u1]; q[u1]++)
+							for (q[u2] = v[u2]; q[u2] <= w[u2]; q[u2]++) {
+								int o[3] = {q[0], q[1], q[2]};
+								o[a] += side;
+								const float d0 = s[idx(q[0], q[1], q[2], nx, ny)].d;
+								float d1 = 0;
+								if (o[a] >= 0 && o[a] < (a == 0 ? nx : a == 1 ? ny : nz)) d1 = s[idx(o[0], o[1], o[2], nx, ny)].d;
+								if (d1 >= 128) return 0.5f;
+								sum += (d0 - 127.5f) / (d0 - d1);
+								count++;
+							}
+						return sum / count;
+					};
+					float below = reach(-1), above = reach(1);
+					const float thin = 0.5f - (w[a] - v[a] + below + above); // a sheet one sample thick stays a solid box
+					if (thin > 0) {
+						below += thin * 0.5f;
+						above += thin * 0.5f;
+					}
+					b.min[a] = origin[a] + (v[a] - below) * cell;
+					b.max[a] = origin[a] + (w[a] + above) * cell;
 				}
 				out.push_back(b);
 			}
@@ -288,23 +355,42 @@ bool FragmentCore::contact(const Pose &self, int x, int y, int z, const Volume &
 	return probe_contact(vol, self, x, y, z, other, op, out);
 }
 
-bool FragmentCore::touch(const FragmentCore &a, const Pose &pa, const FragmentCore &b, const Pose &pb) {
+// Whether a surface sample of `a` meets solid in `b`. Samples outside [lo, hi] (metres in b's volume frame) are skipped:
+// nothing there can reach.
+static bool surface_meets(const FragmentCore &a, const Pose &pa, const Volume &b, const Pose &pb, const Vec3 *lo, const Vec3 *hi) {
 	std::vector<Voxel> s;
-	read_samples(a.vol, s);
-	const int nx = a.vol.bmax[0] * CHUNK, ny = a.vol.bmax[1] * CHUNK;
+	int n[3];
+	a.copy(s, n);
+	auto d_at = [&](int x, int y, int z) -> int {
+		if (x < 0 || y < 0 || z < 0 || x >= n[0] || y >= n[1] || z >= n[2]) return 0;
+		return s[idx(x, y, z, n[0], n[1])].d;
+	};
 	int out[3];
-	for (int z = 0; z < a.vol.bmax[2] * CHUNK; z++)
-		for (int y = 0; y < ny; y++)
-			for (int x = 0; x < nx; x++) {
-				if (s[idx(x, y, z, nx, ny)].d < 128) continue;
-				for (int k = 0; k < 6; k++) {
-					const int q[3] = {x + N6[k][0], y + N6[k][1], z + N6[k][2]};
-					if (q[0] < 0 || q[0] >= nx || q[1] < 0 || q[1] >= ny || q[2] < 0 || q[2] >= a.vol.bmax[2] * CHUNK) continue;
-					if (s[idx(q[0], q[1], q[2], nx, ny)].d >= 128) continue; // not a surface along this axis
-					if (probe_contact(a.vol, pa, x, y, z, b.vol, pb, out)) return true;
+	for (int z = 0; z < n[2]; z++)
+		for (int y = 0; y < n[1]; y++)
+			for (int x = 0; x < n[0]; x++) {
+				if (d_at(x, y, z) < 128) continue;
+				if (lo) {
+					const Vec3 q = pb.from(pa.to(Vec3(x * a.vol.cell, y * a.vol.cell, z * a.vol.cell)));
+					if (q.x < lo->x || q.y < lo->y || q.z < lo->z || q.x > hi->x || q.y > hi->y || q.z > hi->z) continue;
 				}
+				bool surface = false;
+				for (int k = 0; k < 6 && !surface; k++) surface = d_at(x + N6[k][0], y + N6[k][1], z + N6[k][2]) < 128;
+				if (surface && probe_contact(a.vol, pa, x, y, z, b, pb, out)) return true;
 			}
 	return false;
+}
+
+bool FragmentCore::touch(const FragmentCore &a, const Pose &pa, const FragmentCore &b, const Pose &pb) {
+	const Bounds bb = b.bounds();
+	if (bb.hi[0] < bb.lo[0]) return false;
+	const float c = b.vol.cell, pad = 2 * c; // probe_contact reaches 1.25 cells
+	const Vec3 lo(bb.lo[0] * c - pad, bb.lo[1] * c - pad, bb.lo[2] * c - pad), hi(bb.hi[0] * c + pad, bb.hi[1] * c + pad, bb.hi[2] * c + pad);
+	return surface_meets(a, pa, b.vol, pb, &lo, &hi);
+}
+
+bool FragmentCore::touch_volume(const FragmentCore &a, const Pose &pa, const Volume &v) {
+	return surface_meets(a, pa, v, Pose{}, nullptr, nullptr);
 }
 
 FragmentCore::Split FragmentCore::split() {
@@ -363,7 +449,7 @@ FragmentCore::Split FragmentCore::split() {
 		for (int k : cells[c]) {
 			const int x = k % nx, y = (k / nx) % ny, z = k / (nx * ny);
 			cut[k] = 1;
-			if (sd_of(s[k]) < 0) // build() crops to the samples it reads as solid, the ones past the iso
+			if (sd_of(s[k]) <= 0) // build() crops to the samples it reads as solid
 				for (int a = 0; a < 3; a++) {
 					const int v[3] = {x, y, z};
 					lo[a] = std::min(lo[a], v[a]);

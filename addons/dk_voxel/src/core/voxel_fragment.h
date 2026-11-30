@@ -25,6 +25,16 @@ using namespace godot;
 
 class VoxelWorld;
 
+namespace dkv {
+// A material's bodily properties, one per id in WorldState::physical.
+struct PhysicalProps {
+	float density = 600.0f, friction = 1.0f, bounce = 0.0f;
+	float shatter_impulse = 0.0f, shatter_radius = 2.0f;
+	float explosion_radius = 0.0f;
+	int explosion_power = 2;
+};
+} // namespace dkv
+
 class VoxelFragment : public RefCounted {
 	GDCLASS(VoxelFragment, RefCounted)
 
@@ -37,6 +47,7 @@ public:
 	Vector3 center; // centre of mass, global, when torn
 	float volume = 0; // m^3, current
 	Dictionary materials; // material id -> m^3, current
+	float mass = 0.0f, friction = 1.0f, bounce = 0.0f; // of those materials, by volume
 	Ref<ArrayMesh> mesh;
 	std::shared_ptr<dkv::FragmentCore> core; // the live voxels; null only for a fragment torn before this task
 	dkv::Vec3 com; // current centre of mass, local
@@ -64,6 +75,11 @@ public:
 	Vector3 get_center() const { return center; }
 	float get_volume() const { return volume; }
 	Dictionary get_materials() const { return materials; }
+	float get_mass() const { return mass; }
+	float get_friction() const { return friction; }
+	float get_bounce() const { return bounce; }
+	// The material id of the solid nearest a global point, -1 with none within 2 cells.
+	int get_material(Vector3 global_pos) const;
 	float get_temperature() const { return temperature; }
 	float get_wetness() const { return wetness; }
 	float get_charge() const { return charge; }
@@ -86,9 +102,13 @@ public:
 	// like VoxelWorld::dig_sphere's, plus "empty".
 	Dictionary dig_sphere(Vector3 global_center, float radius, int power = 0);
 	Dictionary dig_box(const Transform3D &global_xf, Vector3 half, int power = 0, bool sharp = false);
+	// A blow of `impulse` N*s at a global point: material whose shatter_impulse it reaches breaks away there.
+	// Returns the dig dictionary (changed = false when it held).
+	Dictionary impact(Vector3 global_pos, float impulse);
+	// With `physics`, also gives a RigidBody3D the piece's mass, centre of mass, friction and bounce.
 	// Rewrites a CollisionObject3D's shapes from the current mesh (uncarved) or boxes (carved). The body's
 	// velocity and its CollisionShape3D children survive.
-	void update_body(CollisionObject3D *body);
+	void update_body(CollisionObject3D *body, bool physics = false);
 
 	// Fills `mesh` from a worker's MeshData (local frame).
 	void set_mesh_data(const dkv::MeshData &m);
@@ -96,10 +116,13 @@ public:
 	// clock calls this (at most every 0.5 s), and only for a fragment whose cells hold state.
 	void update_vertex_chemistry();
 	// Recomputes volume, materials and the local centre of mass from the core.
-	void refresh_state();
+	void refresh_state(const dkv::PhysicalProps *props = nullptr); // null = the world's
 
 private:
 	Dictionary dig(dkv::Shape s, const Transform3D &global_xf, Vector3 half, int power, bool sharp);
+	// What every change to the live core ends with: the split, the remesh job and the result dictionary.
+	Dictionary finish_edit(const dkv::EditResult &r);
+	Transform3D to_local() const; // global -> the fragment's frame; needs a world and a node
 
 	// The mesh's attribute stream (colour and CUSTOM0), kept so a refresh rewrites it in place: the surface
 	// stores no readable copy of a region update. `chem_cells` is the nearest solid sample of each vertex.

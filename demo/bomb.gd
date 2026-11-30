@@ -18,9 +18,7 @@ func _ready() -> void:
 
 func _explode() -> void:
 	var at := global_position
-	var result := world.dig_sphere(at, radius, power)
-	for f: VoxelFragment in world.get_fragments_in(AABB(at - Vector3.ONE * radius, Vector3.ONE * radius * 2.0)):
-		f.dig_sphere(at, radius, power)
+	var result := world.explode(at, radius, power, 0.0)
 	exploded.emit(result, at, radius)
 	var flash := OmniLight3D.new()
 	flash.light_color = Color(1.0, 0.6, 0.2)

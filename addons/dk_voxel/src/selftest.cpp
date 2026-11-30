@@ -697,6 +697,49 @@ int main() {
 		printf("  3-cell remnant: %.3f m3 of slivers, %d cells left; uncut core: no pieces\n", slivers, f->solid_cells());
 	}
 
+	{ // boxes() end at the surface, a sheet one sample thick is a piece with a solid box, and connected_cells() stays put
+		const Volume rules(1, 1, 1, 0.5f);
+		auto slab = FragmentCore::make(box_grid({4, 2, 4}, 0.5f, 3), {0, 0, 0}, rules);
+		Vec3 lo(1e9f, 1e9f, 1e9f), hi(-1e9f, -1e9f, -1e9f);
+		for (const LocalBox &b : slab->boxes())
+			for (int a = 0; a < 3; a++) {
+				lo[a] = std::min(lo[a], b.min[a]);
+				hi[a] = std::max(hi[a], b.max[a]);
+			}
+		const Vec3 size = hi - lo;
+		CHECK((size - Vec3(4, 2, 4)).len() < 0.05f, "a 4x2x4 m slab collides as %.2f x %.2f x %.2f", size.x, size.y, size.z);
+
+		SdfGrid g;
+		g.cell = 0.5f;
+		g.n[0] = 12; g.n[1] = 6; g.n[2] = 5;
+		g.origin[0] = g.origin[1] = g.origin[2] = -0.5f;
+		g.sd.assign((size_t)g.n[0] * g.n[1] * g.n[2], 16);
+		g.mat.assign(g.sd.size(), 3);
+		for (int z = 1; z < 4; z++)
+			for (int y = 1; y < 5; y++) {
+				for (int x = 1; x <= 4; x++) g.sd[x + g.n[0] * (y + g.n[1] * z)] = -16;
+				g.sd[8 + g.n[0] * (y + g.n[1] * z)] = 0; // a 12-sample sheet of density 128
+			}
+		auto f = FragmentCore::make(g, {0, 0, 0}, rules);
+		FragmentCore::Split sp = f->split();
+		CHECK(sp.pieces.size() == 1 && sp.pieces[0]->solid_cells() == 12, "the thin sheet did not survive the split (%zu pieces)", sp.pieces.size());
+		if (sp.pieces.size() == 1) {
+			float thin = 1e9f;
+			for (const LocalBox &b : sp.pieces[0]->boxes()) thin = std::min(thin, b.max.x - b.min.x);
+			CHECK(thin > 0.2f && thin < 0.6f, "the thin sheet's box is %.3f m thick", thin);
+		}
+
+		auto cube4 = FragmentCore::make(box_grid({4, 4, 4}, 0.5f, 3), {0, 0, 0}, rules);
+		const FragmentCore::Bounds sb = cube4->bounds();
+		const int mid[3] = {(sb.lo[0] + sb.hi[0]) / 2, (sb.lo[1] + sb.hi[1]) / 2, (sb.lo[2] + sb.hi[2]) / 2};
+		const auto near = connected_cells(cube4->vol, mid[0], mid[1], mid[2], 2.0f);
+		bool inside = true;
+		for (const auto &c : near)
+			inside = inside && (c[0] - mid[0]) * (c[0] - mid[0]) + (c[1] - mid[1]) * (c[1] - mid[1]) + (c[2] - mid[2]) * (c[2] - mid[2]) <= 4;
+		CHECK(near.size() == 33 && inside, "connected_cells took %zu cells, want the 33 within 2", near.size());
+		CHECK(connected_cells(cube4->vol, 0, 0, 0, 2.0f).empty(), "connected_cells started on air");
+	}
+
 	{ // touch() sees two slabs flush, at any relative rotation about the contact normal
 		const Volume rules(1, 1, 1, 0.5f);
 		auto a = FragmentCore::make(box_grid({4, 4, 1}, 0.5f, 3), {0, 0, 0}, rules);

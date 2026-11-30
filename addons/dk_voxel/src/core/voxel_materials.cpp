@@ -77,6 +77,13 @@ void dkv::apply_material_rules(WorldState &st) {
 		else UtilityFunctions::push_error("VoxelWorld: material " + String::num_int64(i) + " is liquid but is not water: a set has one liquid, below id 128");
 	}
 	st.water_id = wid;
+	for (int i = 0; i < 256; i++) {
+		const Ref<VoxelMaterialDef> d = material_def(st.material_set, i);
+		st.physical[i] = {d->get_density(), d->get_friction(), d->get_bounce(), d->get_shatter_impulse(), d->get_shatter_radius(),
+				d->get_explosion_radius(), d->get_explosion_power()};
+	}
+	for (const auto &kv : st.frag_refs)
+		if (kv.second.is_valid()) kv.second->refresh_state(st.physical); // its mass follows the set
 	apply_chem_props(st); // no volume needed: the chemistry props table is the set's own
 	if (!st.vol) return;
 	if (wid != st.vol->water_id) { // water surfaces appear or go: remesh everything loaded, far levels included
@@ -205,6 +212,7 @@ void dkv::apply_chem_props(WorldState &st) {
 		p.melted_material = (int16_t)d->get_melted_material();
 		p.freeze_temperature = d->get_freeze_temperature_enabled() ? d->get_freeze_temperature() : NAN;
 		p.frozen_material = (int16_t)d->get_frozen_material();
+		p.explosive = d->get_explosion_radius() > 0.0f;
 	}
 	st.chem->props.water_id = st.water_id; // set_material_props hands it over with the table
 	st.chem->set_material_props(table);
@@ -253,6 +261,18 @@ void VoxelMaterialDef::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_ao_map", "v"), &VoxelMaterialDef::set_ao_map);
 	ClassDB::bind_method(D_METHOD("get_ao_map"), &VoxelMaterialDef::get_ao_map);
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "ao_map", PROPERTY_HINT_RESOURCE_TYPE, "Texture2D"), "set_ao_map", "get_ao_map");
+#define PHYS_PROP(type, name) \
+	ClassDB::bind_method(D_METHOD("set_" #name, "v"), &VoxelMaterialDef::set_##name); \
+	ClassDB::bind_method(D_METHOD("get_" #name), &VoxelMaterialDef::get_##name); \
+	ADD_PROPERTY(PropertyInfo(type, #name), "set_" #name, "get_" #name);
+	PHYS_PROP(Variant::FLOAT, density)
+	PHYS_PROP(Variant::FLOAT, friction)
+	PHYS_PROP(Variant::FLOAT, bounce)
+	PHYS_PROP(Variant::FLOAT, shatter_impulse)
+	PHYS_PROP(Variant::FLOAT, shatter_radius)
+	PHYS_PROP(Variant::FLOAT, explosion_radius)
+	PHYS_PROP(Variant::INT, explosion_power)
+#undef PHYS_PROP
 #define CHEM_PROP(type, name) \
 	ClassDB::bind_method(D_METHOD("set_chem_" #name, "v"), &VoxelMaterialDef::set_##name); \
 	ClassDB::bind_method(D_METHOD("get_chem_" #name), &VoxelMaterialDef::get_##name); \

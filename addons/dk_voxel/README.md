@@ -158,7 +158,7 @@ whichever piece it still touches and drops the bonds the cut took away. A piece 
 `empty`, or emits `fragment_burned_out` when chemistry emptied it.
 
 Collision is the mesh's convex hull until the first change, then greedy merged boxes over the solid samples
-(`get_collision_boxes()`, boxes in the piece's frame): holes exact to one cell, 8 boxes for an 8×4×1 m wall with
+(`get_collision_boxes()`, boxes in the piece's frame), each open face at the surface: holes exact to one cell, 8 boxes for an 8×4×1 m wall with
 a hole, 155 for a 4 m ball, about 30 µs to compute. Round pieces therefore get stepped collision under a smooth
 mesh.
 
@@ -167,8 +167,30 @@ keeping its materials and its cells' chemical state (it untracks the piece itsel
 full carry, throw, carve, split and fuse loop; `demo/bomb.gd` carves the loose pieces a blast reaches;
 `demo/voxel_tools.gd` carves whichever the crosshair hits.
 
-What it does not do, all deliberate: a round piece's collision is stepped boxes under a smooth mesh; `BondServer`
-(tk_build) has no anchor, so an assembly cannot be anchored to the world yet; there is no networking — every
+### Weight, blows and blasts
+
+`VoxelMaterialDef` also says what a body made of the material is like: `density` (kg/m³, default 600), `friction`
+and `bounce`; `shatter_impulse` (N·s, 0 = never) and `shatter_radius`; `explosion_radius` (0 = none) and
+`explosion_power`. A fragment adds them up over what it holds now: `get_mass()`, `get_friction()`, `get_bounce()`,
+and `update_body(body, true)` hands them to a `RigidBody3D` with its centre of mass. `get_material(global_pos)` names
+the id at a point, for footsteps and hit effects. Terrain chunks share one static body each, so terrain friction is
+not per material: read the id under the feet with `raycast`.
+
+- `world.impact(position, impulse)` and `fragment.impact(position, impulse)` are a blow: material whose
+  `shatter_impulse` it reaches breaks away, connected and within `shatter_radius`. `shattered(position, material,
+  volume, fragment)` follows (`fragment` null for terrain). Nothing calls them by itself: a game, or tk_build's
+  `VoxelBridge`, reports the blows.
+- `world.explode(center, radius, power = 1, heat = 800)` digs terrain and tracked pieces alike, leaves a moment of fire
+  one and a half radii wide and emits `exploded(center, radius, result)`; pushing bodies is the game's.
+- A cell of an explosive material that catches fire goes off when its `burn_duration` runs out: the cells of one drum
+  as one blast, and the fire it leaves lights the next.
+- `world.is_fragment_grounded(fragment)`: whether a piece touches the terrain's voxels, as `fragments_touch` does
+  between pieces.
+
+`demo/city_materials.tres` is a set that uses all of it: rubble, concrete, timber, steel, glass, ice, fuel and water.
+
+What it does not do, all deliberate: a round piece's collision is stepped boxes under a smooth mesh; anchoring is
+`BondServer`'s (tk_build's `VoxelBridge` joins the two); there is no networking — every
 change to a piece goes through one per-fragment cell-change list, the single place a later sync would listen; a
 piece released with `release_fragment` keeps its voxels and volume but loses its chemistry, so the game frees its
 body itself; and a tracked piece's chemistry uses a compact flat grid over its own solid bounds (allocated only
@@ -273,7 +295,8 @@ none of its cells stepped, and zones, elements, water hooks and `up_cell` are pr
 Heat, fire and charge cross between touching pieces and between pieces and terrain: flush faces couple at any
 relative rotation or grid offset, and surfaces one cell (0.5 m) apart never conduct. Touching-cell contact lists
 are cached per pair until a piece or touched terrain chunk changes or any corner shifts more than 5 mm from when
-the list was built, and pairs are evaluated in parallel on the helper pool. What crosses is declared in the rule
+the list was built; every body gathers its own contacts in parallel on the helper pool, in an order that depends only on
+where the bodies are. What crosses is declared in the rule
 files with `DKV_CHEM_CONTACT`, so a piece dropped in a fire heats up, a burning one lights the grass it lands on,
 and a charge front runs across a welded mast. The world's cell cap covers terrain and pieces together.
 
@@ -344,13 +367,14 @@ static void temperature_pair(const ContactCell &from, const ContactCell &to, Con
 	out.pull(F_temperature, from.v ? from.v[F_temperature] : 0.0f, std::min(k, to.p.heat_capacity / 6) / to.p.heat_capacity);
 }
 
-DKV_CHEM_CONTACT(temperature, 1, temperature_pair, nullptr); // field, passes, pair fn, after fn
+DKV_CHEM_CONTACT(temperature, 1, temperature_pair, nullptr); // field, passes, pair fn, after fn[, source fn]
 ```
 
 The pair function reads both cells' old values and writes only through `out`, so the exchange is symmetric and
 does not depend on which grid the pass walked first. `passes` runs it again in one tick (charge uses 4 so a front
 crosses several joints per tick); `after` runs once per receiving grid after its writes (charge sweeps the
-front there). The build's generator collects all three macros; nothing else is edited.
+front there). A `source` function, if given, says whether a cell can give anything at all: with none anywhere, the
+field's passes are skipped (no charge in the world costs no charge pass). The build's generator collects all three macros; nothing else is edited.
 
 ### BotW evidence
 

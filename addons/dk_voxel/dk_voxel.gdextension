@@ -7,5 +7,7 @@ compatibility_minimum = "4.7"
 
 linux.debug.x86_64 = "res://addons/dk_voxel/bin/libdk_voxel.linux.template_debug.x86_64.so"
 linux.release.x86_64 = "res://addons/dk_voxel/bin/libdk_voxel.linux.template_release.x86_64.so"
+windows.debug.x86_64 = "res://addons/dk_voxel/bin/libdk_voxel.windows.template_debug.x86_64.dll"
+windows.release.x86_64 = "res://addons/dk_voxel/bin/libdk_voxel.windows.template_release.x86_64.dll"
 macos.debug.arm64 = "res://addons/dk_voxel/bin/libdk_voxel.macos.template_debug.arm64.dylib"
 macos.release.arm64 = "res://addons/dk_voxel/bin/libdk_voxel.macos.template_release.arm64.dylib"
