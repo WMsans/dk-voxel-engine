@@ -42,6 +42,7 @@ struct TerrainChunkCache {
 
 	void begin_tick(const Volume &v);
 	Voxel get(int x, int y, int z);
+	Voxel get_cached(int x, int y, int z) const;
 };
 
 // Descriptor for one side of a contact pair passed to ContactCache::list().

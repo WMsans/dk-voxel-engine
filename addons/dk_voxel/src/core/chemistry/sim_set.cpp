@@ -47,14 +47,14 @@ bool overlap_box(Vec3 alo, Vec3 ahi, Vec3 blo, Vec3 bhi) {
 }
 
 struct WriteKey {
-	Sim *sim;
+	int body;
 	int x, y, z;
-	bool operator==(const WriteKey &o) const { return sim == o.sim && x == o.x && y == o.y && z == o.z; }
+	bool operator==(const WriteKey &o) const { return body == o.body && x == o.x && y == o.y && z == o.z; }
 };
 
 struct WriteHash {
 	size_t operator()(const WriteKey &k) const {
-		uint64_t h = (uint64_t)(uintptr_t)k.sim * 0x9e3779b97f4a7c15ull;
+		uint64_t h = (uint64_t)(uint32_t)k.body * 0x9e3779b97f4a7c15ull;
 		h ^= ckey(k.x, k.y, k.z);
 		h ^= h >> 29;
 		h *= 0xbf58476d1ce4e5b9ull;
@@ -66,12 +66,20 @@ struct WriteHash {
 // The target cell's accumulated writes: its current deviation (null = at rest), zone flag and the
 // ContactOut the pair functions filled.
 struct Write {
+	int body;
 	Sim *sim;
 	int x, y, z;
 	bool in_zone;
 	bool done;
 	const float *v;
 	ContactOut out;
+};
+
+struct EntryOut {
+	ContactOut toB;
+	ContactOut toA;
+	bool in_zone_a = false;
+	bool in_zone_b = false;
 };
 
 float final_value(const Write &w, int f) {
@@ -94,21 +102,6 @@ ContactCell make_cell(Sim &sim, Voxel vox, const float *v) {
 	ContactCell c{sim.props[m], v, {}};
 	for (int f = 0; f < FIELD_COUNT; f++) c.rest[f] = FIELDS[f]->rest ? FIELDS[f]->rest(c.p, sim.world) : 0.0f;
 	return c;
-}
-
-Write &get_write(std::unordered_map<WriteKey, Write, WriteHash> &writes, Sim *sim, int x, int y, int z, bool in_zone, const ContactCell &c) {
-	WriteKey k{sim, x, y, z};
-	auto it = writes.find(k);
-	if (it != writes.end()) return it->second;
-	Write w;
-	w.sim = sim;
-	w.x = x;
-	w.y = y;
-	w.z = z;
-	w.in_zone = in_zone;
-	w.done = false;
-	w.v = c.v;
-	return writes.emplace(k, w).first->second;
 }
 
 // World box of source sample positions that can reach target T via probe_contact.
@@ -148,6 +141,13 @@ struct EvalItem {
 } // namespace
 
 SimSet::SimSet(float cell) : cell_(cell), terrain_(cell) {}
+
+void SimSet::set_helpers(int n) {
+	n = std::max(0, n);
+	if (n == helpers_) return;
+	helpers_ = n;
+	pool_ = n > 0 ? std::make_unique<TickPool>(n) : nullptr;
+}
 
 void SimSet::put(int id, std::shared_ptr<FragmentCore> core, const Pose &pose, std::vector<SeedCell> seed) {
 	contacts_.drop(id);
@@ -225,6 +225,7 @@ bool SimSet::frag_aabb(Frag &f, Vec3 &lo, Vec3 &hi) {
 			f.local_version = b.version;
 		} else {
 			const Voxel *vox = nullptr;
+			std::vector<Voxel> local_scratch;
 			int size[3] = {0, 0, 0};
 			uint64_t ver = b.version;
 			if (f.vox_valid && f.vox_version == b.version) {
@@ -234,8 +235,8 @@ bool SimSet::frag_aabb(Frag &f, Vec3 &lo, Vec3 &hi) {
 				size[1] = gs[1];
 				size[2] = gs[2];
 			} else {
-				ver = f.core->copy(vox_scratch_, size);
-				vox = vox_scratch_.data();
+				ver = f.core->copy(local_scratch, size);
+				vox = local_scratch.data();
 			}
 			int slo_i[3] = {size[0], size[1], size[2]};
 			int shi_i[3] = {-1, -1, -1};
@@ -292,8 +293,9 @@ bool SimSet::frag_aabb(Frag &f, Vec3 &lo, Vec3 &hi) {
 void SimSet::ensure_voxels(Frag &f) {
 	if (f.vox_valid && f.core->bounds().version == f.vox_version) return;
 	int size[3];
-	f.vox_version = f.core->copy(vox_scratch_, size);
-	f.sim->set_voxels(vox_scratch_, size);
+	std::vector<Voxel> scratch;
+	f.vox_version = f.core->copy(scratch, size);
+	f.sim->set_voxels(scratch, size);
 	f.vox_valid = true;
 }
 
@@ -388,12 +390,12 @@ void SimSet::begin_fragment(Frag &f, float dt) {
 	f.seed.clear(); // the Sim has taken them
 	f.seed_pending = false;
 	f.begun = true;
-	++stepped_;
+	stepped_.fetch_add(1, std::memory_order_relaxed);
 }
 
 void SimSet::tick(const Volume &vol, const std::vector<Zone> &zones, float dt, std::vector<CellChange> &out,
 		std::unordered_map<int, std::vector<CellChange>> &fragment_out) {
-	stepped_ = 0;
+	stepped_.store(0, std::memory_order_relaxed);
 	fragment_out.clear();
 
 	terrain_.outside_water = nullptr;
@@ -465,59 +467,84 @@ void SimSet::tick(const Volume &vol, const std::vector<Zone> &zones, float dt, s
 		if (capped) {
 			for (int id : step_ids) sum_total += std::max<size_t>(1, frags_[id].sim->grid_cells());
 		}
-		if (capped && sum_total > cap_left_ && step_ids.size() > 1) {
-			std::vector<std::pair<float, int>> order;
-			order.reserve(step_ids.size());
+		if (capped && sum_total > cap_left_) {
+			if (step_ids.size() > 1) {
+				std::vector<std::pair<float, int>> order;
+				order.reserve(step_ids.size());
+				for (int id : step_ids) {
+					Frag &f = frags_[id];
+					Vec3 lo, hi;
+					float best = std::numeric_limits<float>::max();
+					if (frag_aabb(f, lo, hi)) {
+						const Vec3 c = (lo + hi) * 0.5f;
+						for (const Zone &z : zones) best = std::min(best, (c - z.center).len());
+					}
+					order.push_back({best, id});
+				}
+				std::sort(order.begin(), order.end(), [](const std::pair<float, int> &a, const std::pair<float, int> &b) {
+					return a.first < b.first || (a.first == b.first && a.second < b.second);
+				});
+				for (size_t i = 0; i < order.size(); i++) step_ids[i] = order[i].second;
+			}
+			size_t left = step_ids.size();
 			for (int id : step_ids) {
 				Frag &f = frags_[id];
-				Vec3 lo, hi;
-				float best = std::numeric_limits<float>::max();
-				if (frag_aabb(f, lo, hi)) {
-					const Vec3 c = (lo + hi) * 0.5f;
-					for (const Zone &z : zones) best = std::min(best, (c - z.center).len());
-				}
-				order.push_back({best, id});
-			}
-			std::sort(order.begin(), order.end(), [](const std::pair<float, int> &a, const std::pair<float, int> &b) {
-				return a.first < b.first || (a.first == b.first && a.second < b.second);
-			});
-			for (size_t i = 0; i < order.size(); i++) step_ids[i] = order[i].second;
-		}
-		size_t left = step_ids.size();
-		for (int id : step_ids) {
-			Frag &f = frags_[id];
-			const size_t reserve = left > 0 ? left - 1 : 0;
-			f.cap = capped ? (cap_left_ > reserve ? cap_left_ - reserve : cap_left_) : 0;
-			--left;
-			if (capped && !f.cap) continue; // nothing left: this fragment waits for the next tick
-			begin_fragment(f, dt);
-			if (capped) {
+				const size_t reserve = left > 0 ? left - 1 : 0;
+				f.cap = cap_left_ > reserve ? cap_left_ - reserve : cap_left_;
+				--left;
+				if (!f.cap) continue; // nothing left: this fragment waits for the next tick
+				begin_fragment(f, dt);
 				// count_in_zone counts active cells, skipped ones included: the cap is what actually stepped.
 				const size_t used = std::min(count_in_zone(*f.sim), f.cap);
 				cap_left_ = cap_left_ > used ? cap_left_ - used : 0;
 			}
+		} else {
+			std::vector<Frag *> step_frags;
+			step_frags.reserve(step_ids.size());
+			for (int id : step_ids) step_frags.push_back(&frags_[id]);
+			std::vector<size_t> used(step_frags.size(), 0);
+			run_pool((int)step_frags.size(), [&](int i) {
+				Frag &f = *step_frags[i];
+				f.cap = 0;
+				begin_fragment(f, dt);
+				if (capped) used[i] = count_in_zone(*f.sim);
+			});
+			if (capped) {
+				for (size_t u : used) cap_left_ = cap_left_ > u ? cap_left_ - u : 0;
+			}
 		}
 	}
 
-	terrain_.rules(dt);
+	std::vector<Sim *> rule_sims;
+	rule_sims.reserve(step_ids.size() + 1);
+	rule_sims.push_back(&terrain_);
 	for (int id : step_ids) {
 		Frag &f = frags_[id];
-		if (f.begun) f.sim->rules(dt);
+		if (f.begun) rule_sims.push_back(f.sim.get());
 	}
+	run_pool((int)rule_sims.size(), [&](int i) { rule_sims[i]->rules(dt); });
 
 	contact_pass(vol, zones, dt, water_chunks);
 
 	terrain_.end(out);
-	for (auto &kv : frags_) {
-		if (!kv.second.begun) continue;
-		std::vector<CellChange> changes;
-		kv.second.sim->end(changes);
+	struct EndItem {
+		int id;
+		Frag *frag;
+	};
+	std::vector<EndItem> begun_frags;
+	for (auto &kv : frags_)
+		if (kv.second.begun) begun_frags.push_back({kv.first, &kv.second});
+	std::vector<std::vector<CellChange>> per_frag(begun_frags.size());
+	run_pool((int)begun_frags.size(), [&](int i) {
+		std::vector<CellChange> &changes = per_frag[i];
+		begun_frags[i].frag->sim->end(changes);
 		// A fragment has no liquid of its own: melting into the terrain's water id removes the cell.
 		if (water_id_ >= 0)
 			for (CellChange &ch : changes)
 				if (ch.to == water_id_) ch.to = REMOVE;
-		if (!changes.empty()) fragment_out[kv.first] = std::move(changes);
-	}
+	});
+	for (size_t i = 0; i < begun_frags.size(); i++)
+		if (!per_frag[i].empty()) fragment_out[begun_frags[i].id] = std::move(per_frag[i]);
 }
 
 void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, float dt,
@@ -539,7 +566,9 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 	terrain_cache_.begin_tick(vol);
 
 	std::vector<Body> bodies;
+	std::vector<Frag *> body_frag;
 	bodies.reserve(frags_.size() + 1);
+	body_frag.reserve(frags_.size() + 1);
 	Vec3 tlo(std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max());
 	Vec3 thi(std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest());
 	for (const ChunkKey &k : vol.loaded_chunks()) {
@@ -549,8 +578,8 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 		thi = Vec3(std::max(thi.x, e.x), std::max(thi.y, e.y), std::max(thi.z, e.z));
 	}
 	bodies.push_back(Body{0, &terrain_, Pose{}, 0, tlo, thi, Vec3(0, 0, 0), Vec3(-1, -1, -1), 0, &zones});
+	body_frag.push_back(nullptr);
 
-	std::unordered_map<Sim *, Frag *> frag_of;
 	std::vector<int> ids;
 	ids.reserve(frags_.size());
 	for (const auto &kv : frags_) ids.push_back(kv.first);
@@ -569,8 +598,8 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 		}
 		const Pose vp = volume_pose(f.pose, f.core->origin);
 		const int idx = (int)bodies.size();
-		frag_of[f.sim.get()] = &f;
 		bodies.push_back(Body{id, f.sim.get(), vp, idx, blo, bhi, f.local_lo, f.local_hi, f.aabb_version, &f.zones});
+		body_frag.push_back(&f);
 		frag_boxes.push_back(Aabb{blo, bhi});
 	}
 
@@ -599,7 +628,7 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 	std::vector<Vec3> act_lo(bodies.size()), act_hi(bodies.size());
 	std::vector<uint8_t> act_has(bodies.size(), 0);
 	std::vector<PrepareCtx> pctx(bodies.size());
-	for (size_t i = 1; i < bodies.size(); i++) pctx[i] = PrepareCtx{this, frag_of[bodies[i].sim]};
+	for (size_t i = 1; i < bodies.size(); i++) pctx[i] = PrepareCtx{this, body_frag[i]};
 
 	auto make_cb = [&](const Body &B) {
 		ContactBody cb{};
@@ -615,7 +644,7 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 		if (cb.is_terrain) {
 			cb.terrain = &terrain_cache_;
 		} else {
-			Frag &f = *frag_of[B.sim];
+			Frag &f = *body_frag[B.index];
 			if (f.vox_valid && f.vox_version == B.version) {
 				cb.vox = B.sim->flat_voxels();
 				const int *gs = B.sim->grid_size();
@@ -664,10 +693,11 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 		const ContactDef &def = *CONTACTS[d];
 		if (!def.pair) continue;
 		for (int pass = 0; pass < def.passes; pass++) {
-			for (size_t i = 1; i < bodies.size(); i++) {
+			run_pool((int)bodies.size() - 1, [&](int idx) {
+				const size_t i = (size_t)idx + 1;
 				if (bodies[i].sim->active_count() == 0) {
 					act_has[i] = 0;
-					continue;
+					return;
 				}
 				Vec3 alo(std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max());
 				Vec3 ahi(std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest());
@@ -680,7 +710,7 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 				act_lo[i] = alo;
 				act_hi[i] = ahi;
 				act_has[i] = ahi.x >= alo.x ? 1 : 0;
-			}
+			});
 
 			eval_list.clear();
 			for (const auto &bp : bpairs) {
@@ -716,103 +746,176 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 				return p.bz < q.bz;
 			});
 
-			auto in_zone = [&](const Body &B, int x, int y, int z) {
-				if (B.index > 0) {
-					Frag &f = *frag_of[B.sim];
-					if (!f.zones_ready) setup_zones(f, zones);
-				}
+			// Pre-populate zones, fragment voxel copies, and terrain cache chunks so parallel evaluation is read-only.
+			std::vector<uint8_t> body_used(bodies.size(), 0);
+			for (const EvalItem &it : eval_list) {
+				body_used[it.ba] = 1;
+				body_used[it.bb] = 1;
+				if (it.ba == 0) terrain_cache_.get(it.ax, it.ay, it.az);
+				if (it.bb == 0) terrain_cache_.get(it.bx, it.by, it.bz);
+			}
+			for (size_t bi = 1; bi < bodies.size(); bi++) {
+				if (!body_used[bi]) continue;
+				Frag &f = *body_frag[bi];
+				if (!f.zones_ready) setup_zones(f, zones);
+				if (!f.vox_valid || f.vox_version != bodies[bi].version) ensure_voxels(f);
+			}
+
+			auto in_zone_ro = [&](const Body &B, int x, int y, int z) {
 				const Vec3 p((x + 0.5f) * cell_, (y + 0.5f) * cell_, (z + 0.5f) * cell_);
 				for (const Zone &zn : *B.zones)
 					if ((p - zn.center).len() <= zn.radius) return true;
 				return false;
 			};
-			auto read_voxel = [&](const Body &B, int x, int y, int z) -> Voxel {
-				if (B.index == 0) return terrain_cache_.get(x, y, z);
-				Frag &f = *frag_of[B.sim];
-				if (!f.vox_valid || f.vox_version != B.version) ensure_voxels(f);
+			auto read_voxel_ro = [&](const Body &B, int x, int y, int z) -> Voxel {
+				if (B.index == 0) return terrain_cache_.get_cached(x, y, z);
 				return B.sim->voxel(x, y, z);
 			};
 
-			std::unordered_map<WriteKey, Write, WriteHash> writes;
-			for (const EvalItem &it : eval_list) {
-				const Body &A = bodies[it.ba];
-				const Body &B = bodies[it.bb];
-				ContactCell fromA = make_cell(*A.sim, read_voxel(A, it.ax, it.ay, it.az), it.va);
-				ContactCell toB = make_cell(*B.sim, read_voxel(B, it.bx, it.by, it.bz), it.vb);
-				Write &wB = get_write(writes, B.sim, it.bx, it.by, it.bz, in_zone(B, it.bx, it.by, it.bz), toB);
-				def.pair(fromA, toB, wB.out, dt);
-				Write &wA = get_write(writes, A.sim, it.ax, it.ay, it.az, in_zone(A, it.ax, it.ay, it.az), fromA);
-				def.pair(toB, fromA, wA.out, dt);
+			constexpr int EVAL_BLOCK = 64;
+			const int total_eval = (int)eval_list.size();
+			const int num_blocks = (total_eval + EVAL_BLOCK - 1) / EVAL_BLOCK;
+			std::vector<EntryOut> entry_outs(total_eval);
+			run_pool(num_blocks, [&](int blk) {
+				const int start = blk * EVAL_BLOCK;
+				const int end = std::min(total_eval, start + EVAL_BLOCK);
+				for (int idx = start; idx < end; idx++) {
+					const EvalItem &it = eval_list[idx];
+					const Body &A = bodies[it.ba];
+					const Body &B = bodies[it.bb];
+					const ContactCell fromA = make_cell(*A.sim, read_voxel_ro(A, it.ax, it.ay, it.az), it.va);
+					const ContactCell toB = make_cell(*B.sim, read_voxel_ro(B, it.bx, it.by, it.bz), it.vb);
+					EntryOut &eo = entry_outs[idx];
+					eo.in_zone_b = in_zone_ro(B, it.bx, it.by, it.bz);
+					eo.in_zone_a = in_zone_ro(A, it.ax, it.ay, it.az);
+					def.pair(fromA, toB, eo.toB, dt);
+					def.pair(toB, fromA, eo.toA, dt);
+				}
+			});
+
+			std::vector<Write> writes;
+			writes.reserve(total_eval);
+			std::unordered_map<WriteKey, size_t, WriteHash> write_map;
+			write_map.reserve(total_eval);
+			auto merge_write = [&](int body_idx, int x, int y, int z, bool in_zone, const float *v, const ContactOut &co) {
+				const WriteKey k{body_idx, x, y, z};
+				auto [it, inserted] = write_map.emplace(k, writes.size());
+				if (inserted) {
+					Write w{};
+					w.body = body_idx;
+					w.sim = bodies[body_idx].sim;
+					w.x = x;
+					w.y = y;
+					w.z = z;
+					w.in_zone = in_zone;
+					w.done = false;
+					w.v = v;
+					w.out = co;
+					writes.push_back(w);
+				} else {
+					Write &w = writes[it->second];
+					for (int f = 0; f < FIELD_COUNT; f++) {
+						w.out.wsum[f] += co.wsum[f];
+						w.out.frac[f] += co.frac[f];
+						if (co.raised[f] > w.out.raised[f]) w.out.raised[f] = co.raised[f];
+					}
+				}
+			};
+			for (int idx = 0; idx < total_eval; idx++) {
+				const EvalItem &it = eval_list[idx];
+				const EntryOut &eo = entry_outs[idx];
+				merge_write(it.bb, it.bx, it.by, it.bz, eo.in_zone_b, it.vb, eo.toB);
+				merge_write(it.ba, it.ax, it.ay, it.az, eo.in_zone_a, it.va, eo.toA);
 			}
 
 			// Apply: a resting target activates only when the change exceeds the field's epsilon and it is in a
 			// zone; a fragment that was skipped gets its begin() now, before the write can take hold.
-			std::unordered_map<Sim *, std::vector<Write *>> by_sim;
-			for (auto &kv : writes) by_sim[kv.first.sim].push_back(&kv.second);
-			for (auto &kv : by_sim) {
-				Sim &sim = *kv.first;
-				auto fit = frag_of.find(&sim);
-				if (fit != frag_of.end() && !fit->second->begun) {
-					Frag &f = *fit->second;
-					// A clean fragment has no copied chunks: a zero seed roots each target cell's chunk so the
-					// write below can take hold. Only a write above the field's epsilon may activate a cell, so the
-					// epsilon decision comes before any seed.
-					std::vector<Write *> hot;
-					for (Write *w : kv.second)
-						if (w->in_zone && above_epsilon(*w)) hot.push_back(w);
-					if (!hot.empty()) {
-						Vec3 lo, hi;
-						const bool has = frag_aabb(f, lo, hi);
-						setup_zones(f, zones);
-						setup_water_hook(f, vol, water_chunks, lo, hi, has);
-						for (Write *w : hot) {
-							SeedCell sc;
-							sc.x = w->x;
-							sc.y = w->y;
-							sc.z = w->z;
-							for (int fi = 0; fi < FIELD_COUNT; fi++) sc.v[fi] = 0;
-							f.sim->seed({sc});
-						}
-						if (world_.cell_cap) f.cap = cap_left_;
-						if (!world_.cell_cap || f.cap) begin_fragment(f, dt);
-						else f.seed_pending = true; // no cap left: the seeds wait for the next begin
-						if (world_.cell_cap) {
-							const size_t used = std::min(count_in_zone(sim), f.cap);
-							cap_left_ = cap_left_ > used ? cap_left_ - used : 0;
-						}
-					}
+			std::vector<std::vector<size_t>> by_body(bodies.size());
+			std::vector<int> target_bodies;
+			for (size_t wi = 0; wi < writes.size(); wi++) {
+				const int b = writes[wi].body;
+				if (by_body[b].empty()) target_bodies.push_back(b);
+				by_body[b].push_back(wi);
+			}
+			std::sort(target_bodies.begin(), target_bodies.end());
+
+			auto wake_fragment = [&](int b) {
+				Frag &f = *body_frag[b];
+				if (f.begun) return;
+				// A clean fragment has no copied chunks: a zero seed roots each target cell's chunk so the
+				// write below can take hold. Only a write above the field's epsilon may activate a cell, so the
+				// epsilon decision comes before any seed.
+				std::vector<const Write *> hot;
+				for (size_t wi : by_body[b]) {
+					const Write *w = &writes[wi];
+					if (w->in_zone && above_epsilon(*w)) hot.push_back(w);
 				}
-				for (Write *w : kv.second) {
-					if (w->v || !w->in_zone) continue;
-					if (above_epsilon(*w)) sim.activate(w->x, w->y, w->z);
-				}
-				std::unordered_map<uint64_t, float *> ptrs;
-				sim.each_active([&](Sim::Cell &c) { ptrs[ckey(c.x, c.y, c.z)] = c.v; });
-				bool received = false;
-				for (Write *w : kv.second) {
-					if (!w->in_zone) continue;
-					auto it = ptrs.find(ckey(w->x, w->y, w->z));
-					if (it == ptrs.end() || !it->second) continue;
-					float *v = it->second;
-					for (int f = 0; f < FIELD_COUNT; f++) v[f] = final_value(*w, f);
-					w->done = true;
-					received = true;
-				}
-				// A target whose chunk was not copied (the terrain at rest, or a fragment the source only just
-				// touched) takes the write as a seed for the next begin, so it is never lost.
-				for (Write *w : kv.second) {
-					if (w->done || !w->in_zone || pass + 1 < def.passes) continue;
-					if (!w->v && !above_epsilon(*w)) continue; // a resting target below epsilon stays at rest
+				if (hot.empty()) return;
+				Vec3 lo, hi;
+				const bool has = frag_aabb(f, lo, hi);
+				setup_zones(f, zones);
+				setup_water_hook(f, vol, water_chunks, lo, hi, has);
+				for (const Write *w : hot) {
 					SeedCell sc;
 					sc.x = w->x;
 					sc.y = w->y;
 					sc.z = w->z;
-					for (int f = 0; f < FIELD_COUNT; f++) sc.v[f] = final_value(*w, f) - (w->v ? w->v[f] : 0.0f);
+					for (int fi = 0; fi < FIELD_COUNT; fi++) sc.v[fi] = 0;
+					f.sim->seed({sc});
+				}
+				if (world_.cell_cap) f.cap = cap_left_;
+				if (!world_.cell_cap || f.cap) begin_fragment(f, dt);
+				else f.seed_pending = true; // no cap left: the seeds wait for the next begin
+				if (world_.cell_cap) {
+					const size_t used = std::min(count_in_zone(*f.sim), f.cap);
+					cap_left_ = cap_left_ > used ? cap_left_ - used : 0;
+				}
+			};
+
+			if (world_.cell_cap != 0) {
+				for (int b : target_bodies)
+					if (b > 0) wake_fragment(b);
+			}
+
+			auto apply_target = [&](int b) {
+				if (world_.cell_cap == 0 && b > 0) wake_fragment(b);
+				Sim &sim = *bodies[b].sim;
+				for (size_t wi : by_body[b]) {
+					const Write &w = writes[wi];
+					if (w.v || !w.in_zone) continue;
+					if (above_epsilon(w)) sim.activate(w.x, w.y, w.z);
+				}
+				std::unordered_map<uint64_t, float *> ptrs;
+				sim.each_active([&](Sim::Cell &c) { ptrs[ckey(c.x, c.y, c.z)] = c.v; });
+				bool received = false;
+				for (size_t wi : by_body[b]) {
+					Write &w = writes[wi];
+					if (!w.in_zone) continue;
+					auto it = ptrs.find(ckey(w.x, w.y, w.z));
+					if (it == ptrs.end() || !it->second) continue;
+					float *v = it->second;
+					for (int f = 0; f < FIELD_COUNT; f++) v[f] = final_value(w, f);
+					w.done = true;
+					received = true;
+				}
+				// A target whose chunk was not copied (the terrain at rest, or a fragment the source only just
+				// touched) takes the write as a seed for the next begin, so it is never lost.
+				for (size_t wi : by_body[b]) {
+					const Write &w = writes[wi];
+					if (w.done || !w.in_zone || pass + 1 < def.passes) continue;
+					if (!w.v && !above_epsilon(w)) continue; // a resting target below epsilon stays at rest
+					SeedCell sc;
+					sc.x = w.x;
+					sc.y = w.y;
+					sc.z = w.z;
+					for (int f = 0; f < FIELD_COUNT; f++) sc.v[f] = final_value(w, f) - (w.v ? w.v[f] : 0.0f);
 					sim.seed({sc});
-					if (fit != frag_of.end()) fit->second->seed_pending = true;
+					if (b > 0) body_frag[b]->seed_pending = true;
 				}
 				if (received && def.after) def.after(sim, dt);
-			}
+			};
+
+			run_pool((int)target_bodies.size(), [&](int ti) { apply_target(target_bodies[ti]); });
 		}
 	}
 }

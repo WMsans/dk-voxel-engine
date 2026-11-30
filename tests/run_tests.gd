@@ -638,6 +638,84 @@ func demo_checks() -> void:
 	gview.free()
 
 
+## Chemistry Task 7 (threads): reset() 20 times and free() while 100 burning pieces are tracked.
+func thread_reset_checks() -> void:
+	var w := VoxelWorld.new()
+	w.bounds_size = Vector3i(4, 2, 4)
+	w.cell_size = 0.5
+	w.material_set = slow_fire_set()
+	w.chemistry_rate = 60.0
+	root.add_child(w)
+	w.build_box(Transform3D(Basis(), Vector3(16, 4, 16)), Vector3(10, 0.5, 10), 1)
+	var v := VoxelViewer.new()
+	v.position = Vector3(16, 12, 16)
+	v.chemistry_distance = 30.0
+	root.add_child(v)
+	check(await await_ready(w, AABB(Vector3(6, 0, 6), Vector3(20, 8, 20)), false), "threads: reset-test slab ready")
+
+	var pieces: Array[VoxelFragment] = []
+	var bodies: Array[Node3D] = []
+	for ix in 10:
+		for iz in 10:
+			var pos := Vector3(7.0 + ix * 2.0, 4.0, 7.0 + iz * 2.0)
+			var f: VoxelFragment = w.tear_box(Transform3D(Basis(), pos), Vector3(0.7, 0.5, 0.7), 0)
+			if f != null:
+				pieces.append(f)
+				var b := Node3D.new()
+				b.position = pos
+				root.add_child(b)
+				bodies.append(b)
+	check(pieces.size() == 100, "threads: tore 100 pieces (%d)" % pieces.size())
+
+	var quiet := [false]
+	var post_reset_signals := [0]
+	w.fragment_burned_out.connect(func(_f: VoxelFragment) -> void:
+		if quiet[0]:
+			post_reset_signals[0] += 1)
+	w.fragment_changed.connect(func(_f: VoxelFragment, _r: Dictionary) -> void:
+		if quiet[0]:
+			post_reset_signals[0] += 1)
+	w.fragment_split.connect(func(_f: VoxelFragment, _ps: Array) -> void:
+		if quiet[0]:
+			post_reset_signals[0] += 1)
+	w.terrain_edited.connect(func(_aabb: AABB, result: Dictionary) -> void:
+		if quiet[0] and result.get("chemistry", false):
+			post_reset_signals[0] += 1)
+
+	var track_and_burn := func() -> bool:
+		for i in pieces.size():
+			w.track_fragment(pieces[i], bodies[i])
+		w.add_element_box(Transform3D(Basis(), Vector3(16, 4, 16)), Vector3(12, 2, 12),
+			{"temperature": 600.0, "fire_strength": 1.0}, 10.0, 20.0)
+		return await await_chem(5.0, func() -> bool:
+			for p in pieces:
+				if not p.is_burning():
+					return false
+			return true)
+
+	var all_burned := true
+	for r in 20:
+		if not await track_and_burn.call():
+			all_burned = false
+		await settle(2)
+		quiet[0] = true
+		w.reset()
+		await settle(2)
+		quiet[0] = false
+	check(all_burned, "threads: all 100 pieces burned before each of the 20 resets")
+
+	check(await track_and_burn.call(), "threads: all 100 pieces burned before free")
+	await settle(2)
+	quiet[0] = true
+	w.free()
+	await settle(10)
+	check(post_reset_signals[0] == 0, "threads: no signal after reset or free (%d)" % post_reset_signals[0])
+
+	v.free()
+	for b in bodies:
+		b.free()
+
+
 ## Live fragments Task 5: per-cell chemistry in tracked fragments, co-op queries and flood_height.
 func fragment_chem_checks() -> void:
 	# A wooden fragment lit at one end loses volume, announces chemistry edits, then burns out once.
@@ -2925,6 +3003,7 @@ func _initialize() -> void:
 	c13.free()
 	cv13.free()
 
+	await thread_reset_checks()
 	await fragment_chem_checks()
 	await fragment_look_checks()
 	await fragment_checks()

@@ -4,8 +4,10 @@
 #pragma once
 #include "core/chemistry/contact_cache.h"
 #include "core/chemistry/sim.h"
+#include "core/chemistry/tick_pool.h"
 #include "core/fragment_core.h"
 
+#include <atomic>
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
@@ -17,6 +19,7 @@ class SimSet {
 public:
 	explicit SimSet(float cell);
 
+	void set_helpers(int n);
 	Sim &terrain() { return terrain_; }
 	void put(int id, std::shared_ptr<FragmentCore> core, const Pose &pose, std::vector<SeedCell> seed);
 	void move(int id, const Pose &pose);
@@ -32,7 +35,7 @@ public:
 	void set_up(Vec3 up);                                                       // terrain-volume space
 	void tick(const Volume &vol, const std::vector<Zone> &zones, float dt, std::vector<CellChange> &out,
 			std::unordered_map<int, std::vector<CellChange>> &fragment_out);
-	int stepped_fragments() const { return stepped_; } // in the last tick, for tests and stats
+	int stepped_fragments() const { return stepped_.load(std::memory_order_relaxed); } // in the last tick, for tests and stats
 	size_t contact_builds() const { return contacts_.builds(); }
 	size_t contact_cache_size() const { return contacts_.size(); }
 
@@ -73,6 +76,14 @@ private:
 	bool dirty(const Frag &f) const {
 		return f.sim->active_count() > 0 || !f.seed.empty() || f.seed_pending || !f.elements.empty();
 	}
+	template <class F> void run_pool(int n, const F &f) {
+		if (n <= 0) return;
+		if (!pool_ || pool_->helpers() == 0 || n == 1) {
+			for (int i = 0; i < n; i++) f(i);
+			return;
+		}
+		pool_->run(n, std::function<void(int)>(std::ref(f)));
+	}
 
 	const float cell_;
 	Sim terrain_;
@@ -85,8 +96,9 @@ private:
 	float flood_height_ = 0;
 	Vec3 up_{0, 1, 0};
 	size_t cap_left_ = 0;
-	int stepped_ = 0;
-	std::vector<Voxel> vox_scratch_;
+	std::atomic<int> stepped_{0};
+	int helpers_ = 0;
+	std::unique_ptr<TickPool> pool_;
 	ContactCache contacts_;
 	BoxGrid grid_;
 	TerrainChunkCache terrain_cache_;

@@ -36,6 +36,7 @@ void ChemState::copy_props(const WorldProps &wp) {
 void ChemState::start(const Volume &v, uint64_t g) {
 	stop();
 	sim = std::make_unique<chem::SimSet>(v.cell);
+	sim->set_helpers(chem::default_helpers());
 	copy_props(props);
 	{
 		std::lock_guard lk(m);

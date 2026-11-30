@@ -97,7 +97,7 @@ DKV_CHEM_RULE(fire) {
 	});
 	// Several sources on one cell share the approach to their target instead of stacking past it: each moves
 	// its own fraction of the gap, so the sum is scaled back by the total fraction when that exceeds 1.
-	std::sort(radiant.begin(), radiant.end(), [](const Radiant &a, const Radiant &b) {
+	std::stable_sort(radiant.begin(), radiant.end(), [](const Radiant &a, const Radiant &b) {
 		return std::less<float *>()(a.v, b.v);
 	});
 	for (size_t i = 0; i < radiant.size();) {

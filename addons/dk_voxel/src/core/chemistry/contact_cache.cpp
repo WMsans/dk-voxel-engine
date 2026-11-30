@@ -181,12 +181,17 @@ void TerrainChunkCache::begin_tick(const Volume &v) {
 	}
 }
 
-Voxel TerrainChunkCache::get(int x, int y, int z) {
-	if (!vol) return Voxel{};
+static bool in_cache_bounds(const Volume *vol, int x, int y, int z) {
+	if (!vol) return false;
 	if (vol->bounded && ((unsigned)(x - 1 - vol->bmin[0] * CHUNK) >= (unsigned)((vol->bmax[0] - vol->bmin[0]) * CHUNK - 1) ||
 			(unsigned)(y - 1 - vol->bmin[1] * CHUNK) >= (unsigned)((vol->bmax[1] - vol->bmin[1]) * CHUNK - 1) ||
 			(unsigned)(z - 1 - vol->bmin[2] * CHUNK) >= (unsigned)((vol->bmax[2] - vol->bmin[2]) * CHUNK - 1)))
-		return Voxel{};
+		return false;
+	return true;
+}
+
+Voxel TerrainChunkCache::get(int x, int y, int z) {
+	if (!in_cache_bounds(vol, x, y, z)) return Voxel{};
 	const ChunkKey k(floordiv(x, CHUNK), floordiv(y, CHUNK), floordiv(z, CHUNK));
 	std::unique_ptr<Entry> &e = chunks[k];
 	if (!e) e = std::make_unique<Entry>();
@@ -196,6 +201,14 @@ Voxel TerrainChunkCache::get(int x, int y, int z) {
 	}
 	if (!e->has) return Voxel{};
 	return e->vox[(x & 15) + CHUNK * ((y & 15) + CHUNK * (z & 15))];
+}
+
+Voxel TerrainChunkCache::get_cached(int x, int y, int z) const {
+	if (!in_cache_bounds(vol, x, y, z)) return Voxel{};
+	const ChunkKey k(floordiv(x, CHUNK), floordiv(y, CHUNK), floordiv(z, CHUNK));
+	auto it = chunks.find(k);
+	if (it == chunks.end() || !it->second || it->second->tick != tick || !it->second->has) return Voxel{};
+	return it->second->vox[(x & 15) + CHUNK * ((y & 15) + CHUNK * (z & 15))];
 }
 
 void ContactCache::begin_tick() {

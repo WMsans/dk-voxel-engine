@@ -4,6 +4,7 @@
 #include "core/chemistry/contact_cache.h"
 #include "core/chemistry/sim.h"
 #include "core/chemistry/sim_set.h"
+#include "core/chemistry/tick_pool.h"
 #include "terrain/demo_terrain.h"
 #include "terrain/level_terrain.h"
 #include "core/fragment_core.h"
@@ -4362,6 +4363,208 @@ int main() {
 				printf("  1,000 at rest: %.3f ms/tick (stepped %d)\n", ms, set.stepped_fragments());
 				CHECK(set.stepped_fragments() == 0, "%d resting pieces stepped", set.stepped_fragments());
 				CHECK(ms <= 1.0, "1,000 at rest took %.3f ms/tick (> 1.0 ms)", ms);
+			}
+		}
+
+		{ // Task 7: TickPool and parallel SimSet::tick bit-identical across thread counts
+			const int def_h = chem::default_helpers();
+			const unsigned hc = std::thread::hardware_concurrency();
+			const int want_h = hc <= 2 ? 0 : std::min(3, (int)(hc / 2));
+			CHECK(def_h == want_h, "default_helpers() %d != expected %d (cores %u)", def_h, want_h, hc);
+
+			// TickPool: run(0), run(1), run(1000) twice; every index exactly once; destroyed right after a run
+			for (int nh : {0, 3}) {
+				{
+					chem::TickPool pool(nh);
+					int c0 = 0;
+					pool.run(0, [&](int) { ++c0; });
+					CHECK(c0 == 0, "TickPool(%d) run(0) invoked callback %d times", nh, c0);
+
+					int c1 = 0;
+					pool.run(1, [&](int idx) { if (idx == 0) ++c1; });
+					CHECK(c1 == 1, "TickPool(%d) run(1) count %d != 1", nh, c1);
+
+					for (int pass = 0; pass < 2; pass++) {
+						std::vector<std::atomic<int>> hits(1000);
+						for (auto &a : hits) a.store(0, std::memory_order_relaxed);
+						pool.run(1000, [&](int idx) { hits[idx].fetch_add(1, std::memory_order_relaxed); });
+						bool ok = true;
+						for (int i = 0; i < 1000; i++)
+							if (hits[i].load(std::memory_order_relaxed) != 1) ok = false;
+						CHECK(ok, "TickPool(%d) run(1000) pass %d did not visit every index once", nh, pass);
+					}
+				}
+				// Destroyed right after a run
+				{
+					chem::TickPool pool(nh);
+					std::atomic<int> sum{0};
+					pool.run(1000, [&](int idx) { sum.fetch_add(idx, std::memory_order_relaxed); });
+					CHECK(sum.load() == 499500, "TickPool(%d) sum %d != 499500", nh, sum.load());
+				}
+			}
+
+			// 200 pieces: fire + rain + charge + carving, 40 ticks, helpers 0 and 3, cell_cap 0 and 3000 (binding)
+			const float cell = 0.5f;
+			for (size_t cap : {size_t(0), size_t(3000)}) {
+				auto build_scene = [&](int helpers,
+											   std::vector<std::shared_ptr<FragmentCore>> &cores,
+											   Volume &terrain,
+											   chem::SimSet &set) {
+					chem::Sim tmp(cell);
+					props(tmp, -1);
+					tmp.world.cell_cap = cap;
+					chem::MaterialProps tab[256];
+					copy_table(tmp, tab);
+					set.set_rules(tab, tmp.world, -1);
+					set.set_helpers(helpers);
+
+					terrain.edit(BOX, BUILD, {12.0f, 0.5f, 12.0f}, {10.0f, 0.5f, 10.0f}, ID, 1, 0, 1, false);
+					cores.resize(200);
+					for (int i = 0; i < 200; i++) {
+						const uint8_t mat = (i % 3 == 0) ? 4 : 1; // metal (4) and wood (1)
+						cores[i] = cube(2.0f, cell, mat);
+						const int gx = i % 10;
+						const int gz = (i / 10) % 10;
+						const int gy = i / 100;
+						// Tightly packed columns touching neighbors and terrain at gy == 0
+						const float y = gy * 2.0f + 1.0f;
+						const float x = 3.0f + gx * 2.0f;
+						const float z = 3.0f + gz * 2.0f;
+						Pose p = turn_y((i % 4) * 15.0f);
+						place(cores[i], p, y - 1.0f, x, z);
+						std::vector<chem::SeedCell> seed;
+						if (i % 10 == 0 && mat == 1) {
+							for (const auto &c : solid_cells(*cores[i])) {
+								chem::SeedCell sc{};
+								sc.x = c[0]; sc.y = c[1]; sc.z = c[2];
+								sc.v[chem::F_burn] = 3.0f;
+								sc.v[chem::F_fire_strength] = 1.0f;
+								sc.v[chem::F_temperature] = 650.0f;
+								seed.push_back(sc);
+							}
+						}
+						set.put(i + 1, cores[i], p, seed);
+					}
+					// Fire, rain, and charge elements
+					set.terrain().add_element(fire_element({5.0f, 1.5f, 5.0f}, 2.0f));
+					chem::Element rain{};
+					rain.shape = BOX;
+					rain.center = {15.0f, 2.0f, 15.0f};
+					rain.half = {5.0f, 3.0f, 5.0f};
+					for (int i = 0; i < 9; i++) rain.basis[i] = ID[i];
+					rain.mask = 1ull << chem::F_wetness;
+					rain.target[chem::F_wetness] = 0.8f;
+					rain.rate = 0.5f;
+					rain.life = 2.0f;
+					set.terrain().add_element(rain);
+
+					chem::Element bolt{};
+					bolt.shape = SPHERE;
+					bolt.center = {9.0f, 2.0f, 9.0f};
+					bolt.half = {4.0f, 4.0f, 4.0f};
+					for (int i = 0; i < 9; i++) bolt.basis[i] = ID[i];
+					bolt.mask = 1ull << chem::F_charge;
+					bolt.target[chem::F_charge] = 1.0f;
+					bolt.rate = 6.0f;
+					bolt.life = 2.0f;
+					set.terrain().add_element(bolt);
+				};
+
+				std::vector<std::shared_ptr<FragmentCore>> cores0, cores3;
+				Volume terr0(4, 2, 4, cell), terr3(4, 2, 4, cell);
+				chem::SimSet set0(cell), set3(cell);
+				build_scene(0, cores0, terr0, set0);
+				build_scene(3, cores3, terr3, set3);
+
+				auto sort_changes = [](std::vector<chem::CellChange> &v) {
+					std::sort(v.begin(), v.end(), [](const chem::CellChange &a, const chem::CellChange &b) {
+						if (a.x != b.x) return a.x < b.x;
+						if (a.y != b.y) return a.y < b.y;
+						if (a.z != b.z) return a.z < b.z;
+						if (a.from != b.from) return a.from < b.from;
+						return a.to < b.to;
+					});
+				};
+
+				std::vector<chem::Zone> zones{{{12.0f, 2.0f, 12.0f}, 40.0f}};
+				bool transitions_equal = true;
+				size_t total_transitions = 0;
+				bool cap_bound = false;
+
+				for (int t = 0; t < 40; t++) {
+					if (t == 10 || t == 25) {
+						for (int k = 0; k < 200; k += 20) {
+							const Vec3 c = cores0[k]->sample_pos(2, 2, 2);
+							cores0[k]->dig(SPHERE, c, {0.8f, 0.8f, 0.8f}, ID, 255, false);
+							cores3[k]->dig(SPHERE, c, {0.8f, 0.8f, 0.8f}, ID, 255, false);
+						}
+					}
+					std::vector<chem::CellChange> o0, o3;
+					std::unordered_map<int, std::vector<chem::CellChange>> fo0, fo3;
+					set0.tick(terr0, zones, 0.1f, o0, fo0);
+					set3.tick(terr3, zones, 0.1f, o3, fo3);
+
+					if (cap > 0) {
+						size_t tot_act = set0.terrain().active_count();
+						for (int i = 1; i <= 200; i++) tot_act += set0.fragment(i)->active_count();
+						if (tot_act > cap) cap_bound = true;
+					}
+
+					sort_changes(o0);
+					sort_changes(o3);
+					total_transitions += o0.size();
+					if (o0.size() != o3.size()) transitions_equal = false;
+					else {
+						for (size_t i = 0; i < o0.size(); i++)
+							if (o0[i].x != o3[i].x || o0[i].y != o3[i].y || o0[i].z != o3[i].z ||
+									o0[i].from != o3[i].from || o0[i].to != o3[i].to)
+								transitions_equal = false;
+					}
+					if (fo0.size() != fo3.size()) transitions_equal = false;
+					for (const auto &kv : fo0) {
+						auto it3 = fo3.find(kv.first);
+						if (it3 == fo3.end()) { transitions_equal = false; continue; }
+						auto a = kv.second, b = it3->second;
+						sort_changes(a);
+						sort_changes(b);
+						total_transitions += a.size();
+						if (a.size() != b.size()) transitions_equal = false;
+						else {
+							for (size_t i = 0; i < a.size(); i++)
+								if (a[i].x != b[i].x || a[i].y != b[i].y || a[i].z != b[i].z ||
+										a[i].from != b[i].from || a[i].to != b[i].to)
+									transitions_equal = false;
+						}
+					}
+					terr0.apply_cells(o0);
+					terr3.apply_cells(o3);
+					for (const auto &kv : fo0) cores0[kv.first - 1]->apply(kv.second);
+					for (const auto &kv : fo3) cores3[kv.first - 1]->apply(kv.second);
+				}
+
+				auto sim_fields_equal = [](const chem::Sim &a, const chem::Sim &b) {
+					std::map<std::array<int, 3>, std::array<uint32_t, chem::FIELD_COUNT>> ma, mb;
+					auto pack = [](const float *v) {
+						std::array<uint32_t, chem::FIELD_COUNT> bits{};
+						for (int f = 0; f < chem::FIELD_COUNT; f++) std::memcpy(&bits[f], &v[f], 4);
+						return bits;
+					};
+					a.each_stored([&](int x, int y, int z, const float *v) { ma[{x, y, z}] = pack(v); });
+					b.each_stored([&](int x, int y, int z, const float *v) { mb[{x, y, z}] = pack(v); });
+					return ma == mb;
+				};
+				bool fields_equal_bitwise = sim_fields_equal(set0.terrain(), set3.terrain());
+				size_t active_sum = set0.terrain().active_count();
+				for (int i = 1; i <= 200; i++) {
+					active_sum += set0.fragment(i)->active_count();
+					if (!sim_fields_equal(*set0.fragment(i), *set3.fragment(i))) fields_equal_bitwise = false;
+				}
+				printf("  parallel 200 pieces (cap %zu): active %zu, transitions %zu, cap_bound %d, bitwise %d, trans_eq %d\n",
+						cap, active_sum, total_transitions, cap_bound, fields_equal_bitwise, transitions_equal);
+				CHECK(active_sum > 0 && total_transitions > 0, "200-piece scene had no activity");
+				CHECK(cap == 0 || cap_bound || set0.stepped_fragments() < 200, "cap %zu never bound", cap);
+				CHECK(fields_equal_bitwise, "thread count changed a field");
+				CHECK(transitions_equal, "thread count changed the transitions");
 			}
 		}
 	}
