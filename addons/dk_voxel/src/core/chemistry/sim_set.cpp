@@ -586,16 +586,41 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 	contacts_.begin_tick();
 	if (!CONTACT_COUNT || frags_.empty()) return;
 
-	bool any_active = terrain_.active_count() > 0;
-	if (!any_active) {
-		for (const auto &kv : frags_) {
-			if (kv.second.sim->active_count() > 0) {
-				any_active = true;
+	const bool terrain_active = terrain_.active_count() > 0;
+	bool any_frag_active = false;
+	for (const auto &kv : frags_) {
+		if (kv.second.sim->active_count() > 0) {
+			any_frag_active = true;
+			break;
+		}
+	}
+	if (!terrain_active && !any_frag_active) return;
+
+	// When every fragment is at rest, only terrain contacts can wake one. Skip BoxGrid and TickPool
+	// unless at least one fragment overlaps the terrain's active world box; build BoxGrid lazily only
+	// if a terrain contact wakes a fragment during a pass.
+	Vec3 tact_lo(std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max());
+	Vec3 tact_hi(std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest());
+	if (!any_frag_active) {
+		terrain_.each_stored([&](int x, int y, int z, const float *) {
+			const Vec3 w(x * cell_, y * cell_, z * cell_);
+			tact_lo = Vec3(std::min(tact_lo.x, w.x), std::min(tact_lo.y, w.y), std::min(tact_lo.z, w.z));
+			tact_hi = Vec3(std::max(tact_hi.x, w.x), std::max(tact_hi.y, w.y), std::max(tact_hi.z, w.z));
+		});
+		if (tact_hi.x < tact_lo.x) return;
+		const float tpad = 3.0f * cell_ + 1e-4f;
+		tact_lo = tact_lo - Vec3(tpad, tpad, tpad);
+		tact_hi = tact_hi + Vec3(tpad, tpad, tpad);
+		bool any_overlap = false;
+		for (auto &kv : frags_) {
+			Vec3 lo, hi;
+			if (frag_aabb(kv.second, lo, hi) && overlap_box(lo, hi, tact_lo, tact_hi)) {
+				any_overlap = true;
 				break;
 			}
 		}
+		if (!any_overlap) return;
 	}
-	if (!any_active) return;
 
 	terrain_cache_.begin_tick(vol);
 
@@ -619,13 +644,13 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 	for (const auto &kv : frags_) ids.push_back(kv.first);
 	std::sort(ids.begin(), ids.end());
 
-	std::vector<Aabb> frag_boxes;
-	frag_boxes.reserve(ids.size());
+	std::vector<std::pair<int, int>> bpairs;
 	for (int id : ids) {
 		Frag &f = frags_[id];
 		Vec3 lo, hi;
 		Vec3 blo(0, 0, 0), bhi(-1, -1, -1);
-		if (frag_aabb(f, lo, hi)) {
+		const bool has_box = frag_aabb(f, lo, hi);
+		if (has_box) {
 			const float m = cell_;
 			blo = Vec3(lo.x - m, lo.y - m, lo.z - m);
 			bhi = Vec3(hi.x + m, hi.y + m, hi.z + m);
@@ -634,14 +659,26 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 		const int idx = (int)bodies.size();
 		bodies.push_back(Body{id, f.sim.get(), vp, idx, blo, bhi, f.local_lo, f.local_hi, f.aabb_version, &f.zones});
 		body_frag.push_back(&f);
-		frag_boxes.push_back(Aabb{blo, bhi});
+		if (!any_frag_active && has_box && overlap_box(lo, hi, tact_lo, tact_hi) &&
+				overlap_box(bodies[0].lo, bodies[0].hi, blo, bhi)) {
+			bpairs.emplace_back(0, idx);
+		}
 	}
 
-	std::vector<std::pair<int, int>> bpairs;
-	for (int i = 1; i < (int)bodies.size(); i++) {
-		if (overlap_box(bodies[0].lo, bodies[0].hi, bodies[i].lo, bodies[i].hi)) bpairs.emplace_back(0, i);
-	}
-	for (const auto &p : grid_.pairs(frag_boxes)) bpairs.emplace_back(p.first + 1, p.second + 1);
+	bool full_bpairs_built = false;
+	auto ensure_full_bpairs = [&]() {
+		if (full_bpairs_built) return;
+		bpairs.clear();
+		std::vector<Aabb> frag_boxes;
+		frag_boxes.reserve(bodies.size() - 1);
+		for (size_t i = 1; i < bodies.size(); i++) {
+			if (overlap_box(bodies[0].lo, bodies[0].hi, bodies[i].lo, bodies[i].hi)) bpairs.emplace_back(0, (int)i);
+			frag_boxes.push_back(Aabb{bodies[i].lo, bodies[i].hi});
+		}
+		for (const auto &p : grid_.pairs(frag_boxes)) bpairs.emplace_back(p.first + 1, p.second + 1);
+		full_bpairs_built = true;
+	};
+	if (any_frag_active) ensure_full_bpairs();
 	if (bpairs.empty()) return;
 
 	struct PrepareCtx {
@@ -727,24 +764,27 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 		const ContactDef &def = *CONTACTS[d];
 		if (!def.pair) continue;
 		for (int pass = 0; pass < def.passes; pass++) {
-			run_pool((int)bodies.size() - 1, [&](int idx) {
-				const size_t i = (size_t)idx + 1;
-				if (bodies[i].sim->active_count() == 0) {
-					act_has[i] = 0;
-					return;
-				}
-				Vec3 alo(std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max());
-				Vec3 ahi(std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest());
-				const Pose &vp = bodies[i].vp;
-				bodies[i].sim->each_stored([&](int x, int y, int z, const float *) {
-					const Vec3 w = vp.to(Vec3(x * cell_, y * cell_, z * cell_));
-					alo = Vec3(std::min(alo.x, w.x), std::min(alo.y, w.y), std::min(alo.z, w.z));
-					ahi = Vec3(std::max(ahi.x, w.x), std::max(ahi.y, w.y), std::max(ahi.z, w.z));
+			if (any_frag_active) {
+				ensure_full_bpairs();
+				run_pool((int)bodies.size() - 1, [&](int idx) {
+					const size_t i = (size_t)idx + 1;
+					if (bodies[i].sim->active_count() == 0) {
+						act_has[i] = 0;
+						return;
+					}
+					Vec3 alo(std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max());
+					Vec3 ahi(std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest());
+					const Pose &vp = bodies[i].vp;
+					bodies[i].sim->each_stored([&](int x, int y, int z, const float *) {
+						const Vec3 w = vp.to(Vec3(x * cell_, y * cell_, z * cell_));
+						alo = Vec3(std::min(alo.x, w.x), std::min(alo.y, w.y), std::min(alo.z, w.z));
+						ahi = Vec3(std::max(ahi.x, w.x), std::max(ahi.y, w.y), std::max(ahi.z, w.z));
+					});
+					act_lo[i] = alo;
+					act_hi[i] = ahi;
+					act_has[i] = ahi.x >= alo.x ? 1 : 0;
 				});
-				act_lo[i] = alo;
-				act_hi[i] = ahi;
-				act_has[i] = ahi.x >= alo.x ? 1 : 0;
-			});
+			}
 
 			eval_list.clear();
 			for (const auto &bp : bpairs) {
@@ -764,7 +804,9 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 							e.b[0], e.b[1], e.b[2], va, vb});
 				}
 			}
-			if (eval_list.empty()) continue;
+			// eval_list only depends on current Sim state and bpairs, never on d or pass, so an empty
+			// list means every remaining pass in this tick will also be empty.
+			if (eval_list.empty()) return;
 
 			// A canonical order (world positions, not ids or hash order) makes the accumulated writes identical
 			// however the caller inserted the fragments.
@@ -950,6 +992,14 @@ void SimSet::contact_pass(const Volume &vol, const std::vector<Zone> &zones, flo
 			};
 
 			run_pool((int)target_bodies.size(), [&](int ti) { apply_target(target_bodies[ti]); });
+			if (!any_frag_active) {
+				for (int b : target_bodies) {
+					if (b > 0 && bodies[b].sim->active_count() > 0) {
+						any_frag_active = true;
+						break;
+					}
+				}
+			}
 		}
 	}
 }

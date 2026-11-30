@@ -4614,6 +4614,215 @@ int main() {
 			set.fragment_rest_totals(1, solid, rsum);
 			CHECK(solid == 0, "fully dug piece still has solid %d", solid);
 		}
+
+		{ // Final-Review Fix: terrain fire + 1,000 resting (non-touching fast path AND touching wake-up bit-identical)
+			const float cell = 0.5f;
+			auto sim_fields_equal = [](const chem::Sim &a, const chem::Sim &b) {
+				std::map<std::array<int, 3>, std::array<uint32_t, chem::FIELD_COUNT>> ma, mb;
+				auto pack = [](const float *v) {
+					std::array<uint32_t, chem::FIELD_COUNT> bits{};
+					for (int f = 0; f < chem::FIELD_COUNT; f++) std::memcpy(&bits[f], &v[f], 4);
+					return bits;
+				};
+				a.each_stored([&](int x, int y, int z, const float *v) { ma[{x, y, z}] = pack(v); });
+				b.each_stored([&](int x, int y, int z, const float *v) { mb[{x, y, z}] = pack(v); });
+				return ma == mb;
+			};
+			auto sort_changes = [](std::vector<chem::CellChange> &v) {
+				std::sort(v.begin(), v.end(), [](const chem::CellChange &a, const chem::CellChange &b) {
+					if (a.x != b.x) return a.x < b.x;
+					if (a.y != b.y) return a.y < b.y;
+					if (a.z != b.z) return a.z < b.z;
+					if (a.from != b.from) return a.from < b.from;
+					return a.to < b.to;
+				});
+			};
+
+			// 1) Non-touching: 1,444-cell terrain fire + 1,000 tightly packed resting pieces far away
+			{
+				chem::Sim tmp(cell);
+				props(tmp, -1);
+				chem::MaterialProps tab[256];
+				copy_table(tmp, tab);
+				tab[1].burn_duration = 10.0f;
+				Volume terr_base(8, 6, 8, cell), terr0(8, 6, 8, cell), terr3(8, 6, 8, cell);
+				for (Volume *tv : {&terr_base, &terr0, &terr3})
+					tv->edit(BOX, BUILD, {48.0f, 1.0f, 48.0f}, {9.25f, 0.25f, 9.25f}, ID, 1, 0, 1, false);
+				std::vector<chem::SeedCell> tseed;
+				for (int zc = 72; zc < 120; zc++)
+					for (int xc = 72; xc < 120; xc++)
+						if (terr_base.get(xc, 2, zc).d >= 128) {
+							chem::SeedCell s{};
+							s.x = xc; s.y = 2; s.z = zc;
+							s.v[chem::F_burn] = 2.0f;
+							s.v[chem::F_fire_strength] = 1.0f;
+							s.v[chem::F_temperature] = 600.0f;
+							tseed.push_back(s);
+						}
+
+				auto core = cube(2.0f, cell, 1);
+				chem::SimSet base(cell), set0(cell), set3(cell);
+				base.set_rules(tab, tmp.world, -1);
+				base.set_helpers(3);
+				base.terrain().seed(tseed);
+
+				set0.set_rules(tab, tmp.world, -1);
+				set0.set_helpers(0);
+				set0.terrain().seed(tseed);
+
+				set3.set_rules(tab, tmp.world, -1);
+				set3.set_helpers(3);
+				set3.terrain().seed(tseed);
+
+				for (int i = 0; i < 1000; i++) {
+					Pose p;
+					place(core, p, 4.0f + (i / 100) * 2.4f, 2.0f + (i % 10) * 2.4f, 2.0f + ((i / 10) % 10) * 2.4f);
+					set0.put(i + 1, core, p, {});
+					set3.put(i + 1, core, p, {});
+				}
+				std::vector<chem::Zone> z{{{32.0f, 10.0f, 32.0f}, 80.0f}};
+				auto measure = [&](chem::SimSet &s, Volume &tv, int ticks) {
+					std::vector<chem::CellChange> lo;
+					std::unordered_map<int, std::vector<chem::CellChange>> lfo;
+					s.tick(tv, z, 0.1f, lo, lfo); // warmup
+					lo.clear(); lfo.clear();
+					const auto t0 = std::chrono::steady_clock::now();
+					for (int t = 0; t < ticks; t++) {
+						s.tick(tv, z, 0.1f, lo, lfo);
+						lo.clear(); lfo.clear();
+					}
+					return ms_since(t0) / ticks;
+				};
+				const double base_ms = measure(base, terr_base, 20);
+				const size_t active_terr = base.terrain().active_count();
+				const double s0_ms = measure(set0, terr0, 20);
+				const double s3_ms = measure(set3, terr3, 20);
+				const double added_ms = s3_ms - base_ms;
+				printf("  terrain fire + 1,000 resting (non-touching): base %.3f ms, 0h %.3f ms, 3h %.3f ms, added %.3f ms (%zu terrain cells, stepped %d)\n",
+						base_ms, s0_ms, s3_ms, added_ms, active_terr, set3.stepped_fragments());
+
+				bool eq = sim_fields_equal(set0.terrain(), set3.terrain());
+				int any_frag_act = 0;
+				for (int i = 1; i <= 1000; i++) {
+					if (set0.fragment(i)->active_count() > 0 || set3.fragment(i)->active_count() > 0) any_frag_act++;
+					if (!sim_fields_equal(*set0.fragment(i), *set3.fragment(i))) eq = false;
+				}
+				CHECK(active_terr >= 1300 && active_terr <= 1600, "expected ~1400 active terrain cells, got %zu", active_terr);
+				CHECK(set0.stepped_fragments() == 0 && set3.stepped_fragments() == 0 && any_frag_act == 0,
+						"non-touching resting pieces woke up: s0=%d s3=%d act=%d", set0.stepped_fragments(), set3.stepped_fragments(), any_frag_act);
+				CHECK(added_ms < 1.0, "terrain fire + 1,000 resting added %.3f ms (>= 1.0 ms)", added_ms);
+				CHECK(eq, "non-touching terrain fire + 1,000 resting differed between 0 and 3 helpers");
+			}
+
+			// 2) Touching wake-up: terrain fire touches bottom layer of 1,000 resting pieces, cap 0 and binding cap
+			for (size_t cap : {size_t(0), size_t(1600)}) {
+				chem::Sim tmp(cell);
+				props(tmp, -1);
+				tmp.world.cell_cap = cap;
+				chem::MaterialProps tab[256];
+				copy_table(tmp, tab);
+				tab[1].burn_duration = 0.8f;
+
+				Volume terr0(6, 4, 6, cell), terr3(6, 4, 6, cell);
+				terr0.edit(BOX, BUILD, {16.0f, 1.0f, 16.0f}, {9.25f, 0.25f, 9.25f}, ID, 1, 0, 1, false);
+				terr3.edit(BOX, BUILD, {16.0f, 1.0f, 16.0f}, {9.25f, 0.25f, 9.25f}, ID, 1, 0, 1, false);
+				std::vector<chem::SeedCell> tseed;
+				for (int zc = 10; zc < 54; zc++)
+					for (int xc = 10; xc < 54; xc++)
+						if (terr0.get(xc, 2, zc).d >= 128) {
+							chem::SeedCell s{};
+							s.x = xc; s.y = 2; s.z = zc;
+							s.v[chem::F_burn] = 2.0f;
+							s.v[chem::F_fire_strength] = 1.0f;
+							s.v[chem::F_temperature] = 600.0f;
+							tseed.push_back(s);
+						}
+
+				chem::SimSet set0(cell), set3(cell);
+				set0.set_rules(tab, tmp.world, -1);
+				set0.set_helpers(0);
+				set0.terrain().seed(tseed);
+
+				set3.set_rules(tab, tmp.world, -1);
+				set3.set_helpers(3);
+				set3.terrain().seed(tseed);
+
+				std::vector<std::shared_ptr<FragmentCore>> cores0(1000), cores3(1000);
+				for (int i = 0; i < 1000; i++) {
+					cores0[i] = cube(2.0f, cell, 1);
+					cores3[i] = cube(2.0f, cell, 1);
+					Pose p = turn_y((i % 4) * 15.0f);
+					place(cores0[i], p, 1.25f + (i / 100) * 2.0f, 7.0f + (i % 10) * 2.0f, 7.0f + ((i / 10) % 10) * 2.0f);
+					set0.put(i + 1, cores0[i], p, {});
+					set3.put(i + 1, cores3[i], p, {});
+				}
+
+				std::vector<chem::Zone> z{{{16.0f, 10.0f, 16.0f}, 60.0f}};
+				bool trans_eq = true;
+				size_t frag_transitions = 0;
+				bool upper_layer_active = false;
+				bool cap_bound = false;
+
+				for (int t = 0; t < 20; t++) {
+					std::vector<chem::CellChange> o0, o3;
+					std::unordered_map<int, std::vector<chem::CellChange>> fo0, fo3;
+					set0.tick(terr0, z, 0.1f, o0, fo0);
+					set3.tick(terr3, z, 0.1f, o3, fo3);
+
+					if (cap > 0) {
+						size_t tot = set0.terrain().active_count();
+						for (int i = 1; i <= 1000; i++) tot += set0.fragment(i)->active_count();
+						if (tot >= cap) cap_bound = true;
+					}
+					for (int i = 101; i <= 200; i++)
+						if (set0.fragment(i)->active_count() > 0) upper_layer_active = true;
+
+					sort_changes(o0);
+					sort_changes(o3);
+					if (o0.size() != o3.size()) trans_eq = false;
+					else {
+						for (size_t i = 0; i < o0.size(); i++)
+							if (o0[i].x != o3[i].x || o0[i].y != o3[i].y || o0[i].z != o3[i].z ||
+									o0[i].from != o3[i].from || o0[i].to != o3[i].to)
+								trans_eq = false;
+					}
+					if (fo0.size() != fo3.size()) trans_eq = false;
+					for (const auto &kv : fo0) {
+						auto it3 = fo3.find(kv.first);
+						if (it3 == fo3.end()) { trans_eq = false; continue; }
+						auto a = kv.second, b = it3->second;
+						sort_changes(a);
+						sort_changes(b);
+						frag_transitions += a.size();
+						if (a.size() != b.size()) trans_eq = false;
+						else {
+							for (size_t i = 0; i < a.size(); i++)
+								if (a[i].x != b[i].x || a[i].y != b[i].y || a[i].z != b[i].z ||
+										a[i].from != b[i].from || a[i].to != b[i].to)
+									trans_eq = false;
+						}
+					}
+					terr0.apply_cells(o0);
+					terr3.apply_cells(o3);
+					for (const auto &kv : fo0) cores0[kv.first - 1]->apply(kv.second);
+					for (const auto &kv : fo3) cores3[kv.first - 1]->apply(kv.second);
+				}
+
+				bool fields_eq = sim_fields_equal(set0.terrain(), set3.terrain());
+				size_t woke_frags = 0;
+				for (int i = 1; i <= 1000; i++) {
+					if (set0.fragment(i)->active_count() > 0) woke_frags++;
+					if (!sim_fields_equal(*set0.fragment(i), *set3.fragment(i))) fields_eq = false;
+				}
+				printf("  terrain fire + 1,000 touching wake-up (cap %zu): woke %zu, upper %d, trans %zu, cap_bound %d, bitwise %d, trans_eq %d\n",
+						cap, woke_frags, upper_layer_active, frag_transitions, cap_bound, fields_eq, trans_eq);
+				CHECK(woke_frags > 0 && frag_transitions > 0, "touching fragments did not wake up");
+				CHECK(cap > 0 || upper_layer_active, "lazy BoxGrid did not propagate heat to layer 1 fragments");
+				CHECK(cap == 0 || cap_bound, "cap %zu never bound", cap);
+				CHECK(fields_eq, "touching wake-up (cap %zu) differed bitwise between 0 and 3 helpers", cap);
+				CHECK(trans_eq, "touching wake-up (cap %zu) transitions differed between 0 and 3 helpers", cap);
+			}
+		}
 	}
 
 	printf(failures ? "FAILED (%d)\n" : "ALL CORE TESTS PASSED\n", failures);

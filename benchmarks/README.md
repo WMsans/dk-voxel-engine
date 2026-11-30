@@ -116,7 +116,7 @@ The `dry` rows (water hidden) read 0.2–0.4 ms below the old `full` but are not
 
 ## Live fragments
 
-`core_2026-11-29T17-27-34`, `T17-28-48`, `T17-30-00` (headless) and `render_2026-11-29T17-35-50`, `T17-42-00`,
+`core_2026-11-29T21-45-18`, `T21-46-31`, `T21-47-43` (headless) and `render_2026-11-29T17-35-50`, `T17-42-00`,
 `T17-47-56` (**windowed**, Metal 4.0, Apple M1 (Apple7), `1920×1018`, VSync off, `DynamicResolution` active)
 on the Mac mini (Macmini9,1): Apple M1, 8 cores, 8 GB, macOS 26.4.1, Godot 4.7.2 `template_debug`. All six
 runs completed. `bench_core.gd` runs headless (`met_frame = headless` on the 1,000-piece rows); `bench_render.gd`
@@ -138,13 +138,13 @@ view with the pieces absent. Targets are from `docs/superpowers/specs/2026-11-28
 
 | case | target | before | run 1 | run 2 | run 3 | |
 |---|---|---|---|---|---|---|
-| 300 at rest: added main thread, a frame | ≤ 0.2 ms | 0.039–0.040 | 0.038 | 0.038 | 0.040 | met |
-| 300 at rest: the tick (p95) | ≤ 1 ms | 1.06–1.20 | 0.012 | 0.013 | 0.065 | met |
-| 30 burning, body moving: added p99 | ≤ 2 ms | 0.67–0.68 | 0.075 | 0.069 | 0.081 | met |
-| 30 burning, body moving: the tick (p95) | ≤ 50 ms | 48.0–54.5 | 3.13 | 3.08 | 3.02 | met |
-| 10 carves a second: added p99 | ≤ 2 ms | 0.50–0.52 | 0.033 | 0.028 | 0.041 | met |
-| 10 carves a second: hole in mesh & collision, p95 | ≤ 100 ms | 0.63 | 0.42 | 0.45 | 0.43 | met |
-| rain over all 300: the tick (p95) | ≤ 100 ms | 9374–9377 | 38.96 | 39.19 | 38.99 | met |
+| 300 at rest: added main thread, a frame | ≤ 0.2 ms | 0.039–0.040 | 0.046 | 0.047 | 0.047 | met |
+| 300 at rest: the tick (p95) | ≤ 1 ms | 1.06–1.20 | 0.068 | 0.049 | 0.013 | met |
+| 30 burning, body moving: added p99 | ≤ 2 ms | 0.67–0.68 | 0.088 | 0.079 | 0.080 | met |
+| 30 burning, body moving: the tick (p95) | ≤ 50 ms | 48.0–54.5 | 2.74 | 2.68 | 2.68 | met |
+| 10 carves a second: added p99 | ≤ 2 ms | 0.50–0.52 | 0.038 | 0.038 | 0.037 | met |
+| 10 carves a second: hole in mesh & collision, p95 | ≤ 100 ms | 0.63 | 0.50 | 0.40 | 0.46 | met |
+| rain over all 300: the tick (p95) | ≤ 100 ms | 9374–9377 | 39.25 | 39.04 | 39.31 | met |
 
 `bench_render.gd`, windowed (`1920×1018`), level / procedural, three runs (bare p99 `11.34–13.43` ms level,
 `21.28–21.42` ms procedural; before ticks from headless `render_2026-11-29T05-29-38`..`T05-37-55`):
@@ -159,63 +159,54 @@ view with the pieces absent. Targets are from `docs/superpowers/specs/2026-11-28
 ### 1,000 tracked pieces, four viewers, and terrain fire
 
 In `bench_core.gd` (`--only=pieces`), 1,000 2 m wood pieces (10 layers of 10×10, 2.4–2.5 m apart) sit on one
-moving compound `RigidBody3D` inside four `VoxelViewer`s (`chemistry_distance = 40`), with and without a
-1,443-cell burning wooden floor patch underneath (`pieces_tick_p95` subtracts `terrain fire only` p95 from the
-row's tick p95). Every tick row waits for 20 ticks; before is `core_2026-11-29T10-17-54` (`unmeasured` rows had
-only 2–8 ticks inside the 25 s timeout):
+compound `RigidBody3D` (stationary at rest and under rain; moving in the `burning moving` rows) inside four
+`VoxelViewer`s (`chemistry_distance = 40`), with and without a 1,443-cell burning wooden floor patch underneath
+(`pieces_tick_p95` subtracts `terrain fire only` p95 from the row's tick p95). Every tick row waits for 20 ticks;
+before is `core_2026-11-29T10-17-54` (`unmeasured` rows had only 2–8 ticks inside the 25 s timeout):
 
 | case (1,000 pieces) | target | before | run 1 | run 2 | run 3 | period p50 (ms) | added p99 (headless) | |
 |---|---|---|---|---|---|---|---|---|
-| at rest | ≤ 1 ms | 2.54 | 0.042 | 0.056 | 0.041 | 99.97 / 99.995 / 100.09 | 0.13 / 0.10 / 0.14 | tick met; period* |
-| 300 burning, body moving | ≤ 50 ms | 607.6 | 17.23 | 16.76 | 16.79 | 99.83 / 100.08 / 100.06 | 0.54 / 0.52 / 0.51 | tick met; period* |
-| rain over all 1,000 | ≤ 50 ms | 8267 (2 ticks) | 28.14 | 28.11 | 27.71 | 100.13 / 99.75 / 100.16 | 0.22 / 0.23 / 0.22 | tick met; period* |
-| terrain fire only (1,443 cells) | — | 1.05 | 1.039 | 1.053 | 1.037 | 100.06 / 99.995 / 100.02 | 0.000–0.005 | baseline |
-| at rest + terrain fire (added) | ≤ 1 ms | 2714 (8 ticks) | 1.375 | 1.359 | 1.417 | 100.07 / 100.02 / 100.07 | 0.13 / 0.13 / 0.14 | **tick missed** |
-| 300 burning + terrain fire (added) | ≤ 50 ms | 3310 (7 ticks) | 17.18 | 17.13 | 16.77 | 100.30 / 99.999 / 100.53 | 0.57 / 0.56 / 0.53 | tick met; period* |
-| rain + terrain fire (added) | ≤ 50 ms | 10989 (2 ticks) | 27.82 | 27.88 | 27.54 | 100.01 / 99.985 / 100.50 | 0.22 / 0.22 / 0.21 | tick met; period* |
+| at rest | ≤ 1 ms | 2.54 | 0.101 | 0.041 | 0.063 | 100.03 / 99.95 / 100.02 | 0.13 / 0.14 / 0.14 | tick met; period* |
+| 300 burning, body moving | ≤ 50 ms | 607.6 | 12.00 | 12.04 | 12.44 | 100.04 / 100.02 / 100.08 | 0.52 / 0.52 / 0.53 | tick met; period met |
+| rain over all 1,000 | ≤ 50 ms | 8267 (2 ticks) | 18.05 | 17.73 | 17.93 | 99.99 / 100.00 / 99.99 | 0.21 / 0.24 / 0.24 | tick met; period* |
+| terrain fire only (1,443 cells) | — | 1.05 | 1.052 | 1.050 | 1.042 | 100.26 / 100.05 / 100.02 | 0.001–0.005 | baseline |
+| at rest + terrain fire (added) | ≤ 1 ms | 2714 (8 ticks) | 0.049 | 0.065 | 0.079 | 99.95 / 99.99 / 100.05 | 0.13 / 0.14 / 0.15 | tick met; period* |
+| 300 burning + terrain fire (added) | ≤ 50 ms | 3310 (7 ticks) | 11.71 | 11.80 | 11.74 | 99.98 / 100.15 / 100.03 | 0.55 / 0.55 / 0.55 | tick met; period* |
+| rain + terrain fire (added) | ≤ 50 ms | 10989 (2 ticks) | 17.08 | 16.96 | 17.26 | 100.10 / 100.03 / 99.23 | 0.22 / 0.28 / 0.22 | tick met; period* |
 
 `*` `met_period` requires median period in `[100.0, 110.0]` ms. Because the chemistry thread waits to an exact
 100.0 ms deadline (`wait_until`), sub-millisecond OS wakeup and frame-poll jitter put `period_p50_ms` at
-`99.75–99.999` ms on 2 rows in run 1 and 5 rows in run 2 (`met_period = false`), and `100.02–100.53` ms on all
-7 rows in run 3 (`met_period = true`). Mean cadence stays 10 Hz across all runs; only the strict `100.0` floor
-with no jitter band fails.
+`99.23–99.99` ms on 2–3 rows per run (`met_period = false`), and `100.00–100.26` ms on the remaining 4–5 rows
+per run (`met_period = true`). Mean cadence stays 10 Hz across all runs; only the strict `100.0` floor with no
+jitter band fails.
 
-Terrain-only chemistry (`terrain fire only`: `1.04–1.05 ms` p95, `0.98–1.00 ms` p50 vs `1.05 ms` / `1.04 ms` in
+Terrain-only chemistry (`terrain fire only`: `1.04–1.05 ms` p95, `0.985–0.993 ms` p50 vs `1.05 ms` / `1.04 ms` in
 `T10-17-54`) and the non-fragment engine rows in `bench_core.gd` (`generate`, `level load`, `endless load`,
 `endless fly`, `edits`, `raycast`, `get_density`, `build_mesh`) are within noise of `core_2026-11-29T05-21-41`..`T05-24-07`.
 
-### Missed row and where the time goes
+### Where the time went (and what fixed every row)
 
-**Missed: `pieces 1000 at rest + terrain fire` (`1.36–1.42 ms` added p95 against `≤ 1.00 ms`, total tick `2.41–2.46 ms`).**
-Profiling the unmodified `template_debug` binary with `sample` (`chemistry_rate = 60` on the same 1,000-piece +
-terrain-fire scene) and a standalone C++ timer breakdown of `SimSet::tick` showed why:
-
-- When `terrain_.active_count() > 0` (`1,443` cells) and all 1,000 pieces are at rest (`active_count() == 0`),
-  `SimSet::contact_pass` sees `any_active = true` and does not exit early.
-- `contact_pass` unconditionally builds `bodies`/`frag_boxes` and runs `BoxGrid::pairs` across all 1,000 packed
-  pieces (`0.47 ms` standalone, ~65% of `contact_pass` in `sample`), emitting `10,476` overlapping piece–piece
-  pairs plus `1,000` `(0, i)` terrain–piece pairs (`11,476` `bpairs` total).
-- Across the 6 contact passes (`1` temperature + `1` fire + `4` charge), it wakes `TickPool` 6 times (`0.07 ms`)
-  only for all 1,000 pieces to return `active_count() == 0`, then walks `6 × 11,476 = 68,856` pair checks,
-  calling `has_active_in(terrain, piece)` (`terrain_.each_stored_in`) `6,000` times (`~0.75 ms`). By contrast,
-  when no pieces overlap (`0` `bpairs`), those 1,000 resting pieces add `0.11 ms` to the terrain fire.
-
-What fixed the other bottlenecks (and correcting the old `copy_voxels` note):
-
-- **Rain (`9,375 ms` → `39 ms` for 300 pieces, `>8.3 s` → `27.7–28.1 ms` for 1,000):** The old README blamed
+- **`at rest + terrain fire` (`1.36–1.42 ms` added, `2.41–2.45 ms` total `tick_p95_ms` → `0.049–0.079 ms` added, `1.10–1.12 ms` total):**
+  Previously, when `terrain_.active_count() > 0` and all 1,000 pieces were at rest, `SimSet::contact_pass`
+  built `BoxGrid::pairs` across all 1,000 packed pieces (`10,476` piece–piece pairs), woke `TickPool` 6 times,
+  and scanned `has_active_in(terrain, piece)` `6,000` times across the 6 contact passes. Tracking
+  `any_frag_active`, computing terrain's active world AABB once when all fragments rest, and skipping `BoxGrid`
+  and `TickPool` unless a fragment overlaps terrain's active box (building `BoxGrid` lazily only if a terrain
+  contact wakes a fragment, and exiting `contact_pass` once `eval_list` is empty) brought added p95 under `0.08 ms`.
+- **Rain (`9,375 ms` → `39 ms` for 300 pieces, `>8.3 s` → `17.7–18.1 ms` for 1,000):** The old README blamed
   `Sim::copy_voxels` copying chunks around the rain box. Profiling the Godot-free core showed ~85% of the rain
   cost was **each piece's `write_element` scanning the whole rain element** (every coordinate inside the
   `44×12×44 m` box, outside the 2 m piece). Clamping both `copy_voxels` and `write_element` to each piece's
   bounded volume, storing active piece cells in a compact flat grid allocated only while active (~9 KB for a 2 m
   piece, freed at rest instead of 99 KB per `16³` chunk), and stepping pieces across `TickPool` (`min(3, cores/2)`
-  helpers) cut 1,000-piece rain below 29 ms.
-- **Demo scenes (`188 / 773 ms` → `7.6 / 7.4 ms`) and 1,000 burning (`608 ms` → `16.8–17.2 ms`):** `sample` on the
+  helpers) cut 1,000-piece rain below 18.1 ms.
+- **Demo scenes (`188 / 773 ms` → `7.55–7.88 / 7.40–7.45 ms`) and 1,000 burning (`608 ms` → `12.0–12.4 ms`):** `sample` on the
   procedural demo scene measured **98.2% of `SimSet::tick`** in `find_pairs` walking every active terrain cell
   against all 300 pieces (`6 × Volume::get` and `Volume::density` per-voxel shared-mutex locks in `surface` and
   `probe_contact`) across 5 passes per tick. Limiting terrain scans to `each_stored_in` over each piece's grown
   box, caching persistent touching-cell lists (`ContactCache`, invalidated by core version, terrain chunk stamp,
   or `> 5 mm` corner drift, with per-tick chunk copies), and evaluating pairs in parallel brought both demo scenes
-  under 8 ms and 1,000 burning pieces to ~17 ms.
+  under 8 ms and 1,000 burning pieces to ~12 ms.
 - **Main-thread frame budget (`≤ 2 ms` added p99):** Computing piece mean state on the chemistry thread per
   snapshot (`Snapshot::Piece`) instead of per frame, batching changed poses under one lock, filling and uploading
   the 3D shader cube together at 2 Hz, and budgeting 2 Hz `CUSTOM0` vertex refreshes to `0.5 ms`/frame brought all
