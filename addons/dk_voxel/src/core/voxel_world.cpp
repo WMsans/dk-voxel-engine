@@ -66,63 +66,59 @@ float rest_value(const dkv::ChemState &chem, int mat, int field) {
 	return dkv::chem::FIELDS[field]->rest ? dkv::chem::FIELDS[field]->rest(p, w) : 0.0f;
 }
 
-// Fills a fragment's aggregate chemical state from the snapshot cells that became it: the mean absolute
-// state of its solid samples (or rest mean over all solid cells when `seeds` is empty), and burning when any
-// of them burns. The cells are deviations, so the material's rest values are added back.
+// Fills a fragment's aggregate chemical state from its solid samples and the active deviations in `seeds`:
+// the mean absolute state of every solid cell, and burning when any of them burns.
 void fill_fragment_state(VoxelFragment &f, const std::vector<dkv::chem::SeedCell> &seeds, const dkv::ChemState &chem) {
 	const int mat = dominant_material(f.materials);
 	const dkv::chem::MaterialProps &mp = chem.props.props[mat];
 	const dkv::chem::World world{chem.props.ambient, chem.props.charge_speed, 0};
-	if (seeds.empty()) {
-		double sum_t = 0.0, sum_w = 0.0, sum_c = 0.0;
-		int solid = 0;
-		if (f.core) {
-			std::vector<dkv::Voxel> vox;
-			int size[3] = {0, 0, 0};
-			f.core->copy(vox, size);
-			for (const dkv::Voxel &v : vox) {
-				if (v.d < 128) continue;
-				const dkv::chem::MaterialProps &p = chem.props.props[dkv::mat_of(v)];
-				sum_t += dkv::chem::FIELDS[dkv::chem::F_temperature]->rest ? dkv::chem::FIELDS[dkv::chem::F_temperature]->rest(p, world) : 0.0f;
-				sum_w += dkv::chem::FIELDS[dkv::chem::F_wetness]->rest ? dkv::chem::FIELDS[dkv::chem::F_wetness]->rest(p, world) : 0.0f;
-				sum_c += dkv::chem::FIELDS[dkv::chem::F_charge]->rest ? dkv::chem::FIELDS[dkv::chem::F_charge]->rest(p, world) : 0.0f;
-				solid++;
-			}
-		}
-		f.temperature = solid ? (float)(sum_t / solid) : (std::isnan(mp.rest_temperature) ? chem.props.ambient : mp.rest_temperature);
-		f.wetness = solid ? (float)(sum_w / solid) : 0.0f;
-		f.charge = solid ? (float)(sum_c / solid) : 0.0f;
+	if (!f.core) {
+		f.temperature = std::isnan(mp.rest_temperature) ? chem.props.ambient : mp.rest_temperature;
+		f.wetness = 0.0f;
+		f.charge = 0.0f;
 		f.burning = false;
 		f.fire_strength = 0.0f;
 		f.burn = 0.0f;
 		return;
 	}
-	float sum[3] = {}; // temperature, wetness, charge
-	float fire = 0.0f, burn = 0.0f;
-	int n = 0, lit = 0;
-	for (const dkv::chem::SeedCell &s : seeds) {
-		if (!f.core)
-			continue;
-		const int m = dkv::mat_of(f.core->vol.get(s.x, s.y, s.z));
+	std::vector<dkv::Voxel> vox;
+	int size[3] = {0, 0, 0};
+	f.core->copy(vox, size);
+	const int nx = size[0], ny = size[1], nz = size[2];
+	auto rest_of = [&](int m, int field) {
 		const dkv::chem::MaterialProps &p = chem.props.props[m];
-		auto absolute = [&](int field) {
-			const float r = dkv::chem::FIELDS[field]->rest ? dkv::chem::FIELDS[field]->rest(p, world) : 0.0f;
-			return s.v[field] + r;
-		};
-		sum[0] += absolute(dkv::chem::F_temperature);
-		sum[1] += absolute(dkv::chem::F_wetness);
-		sum[2] += absolute(dkv::chem::F_charge);
-		const float b = absolute(dkv::chem::F_burn);
-		if (b > 0) {
+		return dkv::chem::FIELDS[field]->rest ? dkv::chem::FIELDS[field]->rest(p, world) : 0.0f;
+	};
+	int solid = 0;
+	double sum[3] = {}; // temperature, wetness, charge
+	for (const dkv::Voxel &v : vox) {
+		if (v.d < 128) continue;
+		const int m = dkv::mat_of(v);
+		sum[0] += rest_of(m, dkv::chem::F_temperature);
+		sum[1] += rest_of(m, dkv::chem::F_wetness);
+		sum[2] += rest_of(m, dkv::chem::F_charge);
+		solid++;
+	}
+	float fire = 0.0f, burn = 0.0f;
+	int lit = 0;
+	for (const dkv::chem::SeedCell &s : seeds) {
+		if (s.x < 0 || s.y < 0 || s.z < 0 || s.x >= nx || s.y >= ny || s.z >= nz) continue;
+		const dkv::Voxel v = vox[(size_t)s.x + (size_t)nx * ((size_t)s.y + (size_t)ny * (size_t)s.z)];
+		if (v.d < 128) continue;
+		const int m = dkv::mat_of(v);
+		sum[0] += s.v[dkv::chem::F_temperature];
+		sum[1] += s.v[dkv::chem::F_wetness];
+		sum[2] += s.v[dkv::chem::F_charge];
+		const float b = s.v[dkv::chem::F_burn] + rest_of(m, dkv::chem::F_burn);
+		if (b > 0.0f) {
 			lit++;
-			fire += absolute(dkv::chem::F_fire_strength);
+			fire += s.v[dkv::chem::F_fire_strength] + rest_of(m, dkv::chem::F_fire_strength);
 			burn = std::max(burn, b);
 		}
-		n++;
 	}
-	f.temperature = n ? sum[0] / n : (std::isnan(mp.rest_temperature) ? chem.props.ambient : mp.rest_temperature);
-	f.wetness = n ? sum[1] / n : 0.0f;
-	f.charge = n ? sum[2] / n : 0.0f;
+	f.temperature = solid ? (float)(sum[0] / solid) : (std::isnan(mp.rest_temperature) ? chem.props.ambient : mp.rest_temperature);
+	f.wetness = solid ? (float)(sum[1] / solid) : 0.0f;
+	f.charge = solid ? (float)(sum[2] / solid) : 0.0f;
 	f.burning = lit > 0;
 	f.fire_strength = lit ? fire / lit : 0.0f;
 	f.burn = burn;
@@ -1104,6 +1100,7 @@ VoxelWorld::FragSplit VoxelWorld::split_fragment(VoxelFragment &f) {
 		auto push_shifted = [&](const dkv::chem::SeedCell &sc) {
 			dkv::chem::SeedCell t;
 			t.x = sc.x - off[0]; t.y = sc.y - off[1]; t.z = sc.z - off[2];
+			if (piece->core->vol.get(t.x, t.y, t.z).d < 128) return;
 			for (int field = 0; field < dkv::chem::FIELD_COUNT; field++) t.v[field] = sc.v[field];
 			seeds.push_back(t);
 		};

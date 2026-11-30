@@ -4602,9 +4602,17 @@ int main() {
 			static const float ID3[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
 			const Vec3 mid = core->sample_pos(mx, my, mz);
 			CHECK(core->dig(SPHERE, mid, {1.0f, 0, 0}, ID3, 0, false).changed, "dig changed nothing");
+			// Concurrent/out-of-zone dig before fragment_rest_totals refreshes flat_vox before each_stored runs.
+			set.fragment_rest_totals(1, solid, rsum);
+			const chem::Sim *fs = set.fragment(1);
+			CHECK(solid == core->solid_cells() && solid < expect_solid, "post-dig solid count %d vs %d", solid, core->solid_cells());
+			CHECK(fs && !fs->holds_state(fs->voxel(mx, my, mz)), "dug active cell still holds_state in flat_vox");
 			set.tick(vol, {chem::Zone{{0, 0, 0}, 50.0f}}, 0.1f, out, fout);
 			set.fragment_rest_totals(1, solid, rsum);
-			CHECK(solid == core->solid_cells() && solid < expect_solid, "post-dig solid count %d vs %d", solid, core->solid_cells());
+			CHECK(solid == core->solid_cells(), "post-tick solid count %d vs %d", solid, core->solid_cells());
+			CHECK(core->dig(SPHERE, mid, {10.0f, 0, 0}, ID3, 0, false).changed, "full dig changed nothing");
+			set.fragment_rest_totals(1, solid, rsum);
+			CHECK(solid == 0, "fully dug piece still has solid %d", solid);
 		}
 	}
 

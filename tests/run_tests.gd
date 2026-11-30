@@ -779,7 +779,7 @@ func fragment_chem_checks() -> void:
 		w2.fragment_split.connect(func(_f: VoxelFragment, ps: Array) -> void: pieces2.append_array(ps))
 		w2.track_fragment(f2, b2)
 		w2.add_element_sphere(Vector3(16, 3, 16), 1.0, {"temperature": 600.0, "fire_strength": 1.0}, 8.0)
-		check(await await_chem(8.0, func() -> bool: return f2.is_burning()), "fragchem: the middle of the slab caught fire")
+		check(await await_chem(8.0, func() -> bool: return f2.is_burning() and f2.get_chemistry(Vector3(17.25, 3.0, 16.0)).burning), "fragchem: the middle of the slab caught fire")
 		f2.dig_box(Transform3D(Basis(), Vector3(16, 3, 16)), Vector3(0.25, 2.0, 1.0), 0, false)
 		var split2 := await await_chem(8.0, func() -> bool: return not pieces2.is_empty())
 		check(split2, "fragchem: burning through the middle fires fragment_split (%d)" % pieces2.size())
@@ -1358,6 +1358,56 @@ func fragment_chem_checks() -> void:
 					"fragchem: half-burning wetness summary matches solid-cell mean (%.4f vs %.4f)" % [f18.get_wetness(), mean_w])
 			check(absf(f18.get_charge() - mean_c) <= 0.01,
 					"fragchem: half-burning charge summary matches solid-cell mean (%.4f vs %.4f)" % [f18.get_charge(), mean_c])
+		# Half-burning split summary (fill_fragment_state on split_fragment, before the child piece ticks):
+		# cut at x = 15.5 so the smaller split piece [13.0..15.0] carries the burning end plus unlit cells,
+		# and compare its synchronous split summary against parent's snapshot cells.
+		var sp18_pieces: Array = []
+		w18.fragment_split.connect(func(_pf: VoxelFragment, ps: Array) -> void: sp18_pieces.append_array(ps))
+		var p_cells_t: Array = []
+		var p_cells_w: Array = []
+		var p_cells_c: Array = []
+		var p_cells_pos: Array = []
+		for ix in range(25, 32): # x in [12.5, 15.5], covers the smaller split piece [13.0..15.0] after cutting at x = 15.5
+			for iy in range(4, 9):
+				for iz in range(30, 35):
+					var p := Vector3(ix * 0.5, iy * 0.5, iz * 0.5)
+					if f18.get_density(p) > 0.5:
+						var cc := f18.get_chemistry(p + Vector3(0.01, 0.01, 0.01))
+						p_cells_pos.append(p)
+						p_cells_t.append(float(cc.temperature))
+						p_cells_w.append(float(cc.wetness))
+						p_cells_c.append(float(cc.charge))
+		f18.dig_box(Transform3D(Basis(), Vector3(15.5, 3.0, 16.0)), Vector3(0.25, 1.0, 1.0), 0, true)
+		var got_sp18 := await await_chem(5.0, func() -> bool: return not sp18_pieces.is_empty())
+		check(got_sp18, "fragchem: half-burning piece splits cleanly")
+		if got_sp18:
+			var child18: VoxelFragment = sp18_pieces[0]
+			var child_sync_t := child18.get_temperature()
+			var child_sync_w := child18.get_wetness()
+			var child_sync_c := child18.get_charge()
+			var bc18 := Node3D.new()
+			bc18.position = b18.position # split child keeps parent's local frame origin
+			root.add_child(bc18)
+			w18.track_fragment(child18, bc18)
+			var exp_t := 0.0
+			var exp_w := 0.0
+			var exp_c := 0.0
+			var exp_n := 0
+			for idx in p_cells_pos.size():
+				if child18.get_density(p_cells_pos[idx]) > 0.5:
+					exp_t += p_cells_t[idx]
+					exp_w += p_cells_w[idx]
+					exp_c += p_cells_c[idx]
+					exp_n += 1
+			check(exp_n > 0, "fragchem: counted solid cells of split child (%d)" % exp_n)
+			if exp_n > 0:
+				check(absf(child_sync_t - exp_t / exp_n) <= 1.0,
+						"fragchem: split child summary temp matches solid-cell mean before tick (%.2f vs %.2f)" % [child_sync_t, exp_t / exp_n])
+				check(absf(child_sync_w - exp_w / exp_n) <= 0.01,
+						"fragchem: split child summary wetness matches solid-cell mean before tick (%.4f vs %.4f)" % [child_sync_w, exp_w / exp_n])
+				check(absf(child_sync_c - exp_c / exp_n) <= 0.01,
+						"fragchem: split child summary charge matches solid-cell mean before tick (%.4f vs %.4f)" % [child_sync_c, exp_c / exp_n])
+			bc18.queue_free()
 		# After reset(), nothing from the old world is read.
 		w18.reset()
 		check(w18.get_stats().fragments == 0, "fragchem: reset drops tracked fragment count to 0")

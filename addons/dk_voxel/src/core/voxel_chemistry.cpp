@@ -308,18 +308,25 @@ void ChemState::fill_snapshot(uint64_t g, const std::vector<chem::Zone> &zn, con
 		if (!fs || fs->active_count() == 0) continue;
 		Pose p;
 		if (!sim->frag_volume_pose(id, p)) continue;
+		// Refresh solid/rest totals first so ensure_voxels runs before we read fs->voxel/each_stored.
+		int solid = 0;
+		double rest_sum[chem::FIELD_COUNT] = {};
+		sim->fragment_rest_totals(id, solid, rest_sum);
+		if (solid <= 0) continue;
 		// A fragment Sim cell's index is its core sample's index; the core sample's local metres are the pose's.
-		Snapshot::Piece &piece = scratch.pieces[id];
+		Snapshot::Piece piece;
 		piece.cells.reserve(fs->active_count());
 		double dev_sum[3] = {};
 		float fire = 0.0f, burn = 0.0f;
 		int lit = 0;
 		fs->each_stored([&](int x, int y, int z, const float *v) {
+			const Voxel vox = fs->voxel(x, y, z);
+			if (!fs->holds_state(vox)) return; // pruned by a concurrent/out-of-zone dig
 			chem::SeedCell sc;
 			sc.x = x; sc.y = y; sc.z = z;
 			for (int f = 0; f < chem::FIELD_COUNT; f++) sc.v[f] = v[f];
 			piece.cells.push_back(sc);
-			const int m = fs->material_of(fs->voxel(x, y, z));
+			const int m = fs->material_of(vox);
 			const chem::MaterialProps &mp = fs->props[m];
 			auto rest = [&](int field) {
 				return chem::FIELDS[field]->rest ? chem::FIELDS[field]->rest(mp, fs->world) : 0.0f;
@@ -338,24 +345,17 @@ void ChemState::fill_snapshot(uint64_t g, const std::vector<chem::Zone> &zn, con
 				scratch.burning.push_back(Vector3(w.x, w.y, w.z));
 			}
 		});
+		if (piece.cells.empty()) continue;
 		std::sort(piece.cells.begin(), piece.cells.end(), [](const chem::SeedCell &a, const chem::SeedCell &b) {
 			return chem::cell_key(a.x, a.y, a.z) < chem::cell_key(b.x, b.y, b.z);
 		});
-		int solid = 0;
-		double rest_sum[chem::FIELD_COUNT] = {};
-		sim->fragment_rest_totals(id, solid, rest_sum);
-		if (solid > 0) {
-			piece.temperature = (float)((rest_sum[chem::F_temperature] + dev_sum[0]) / solid);
-			piece.wetness = (float)((rest_sum[chem::F_wetness] + dev_sum[1]) / solid);
-			piece.charge = (float)((rest_sum[chem::F_charge] + dev_sum[2]) / solid);
-		} else {
-			piece.temperature = fs->world.ambient;
-			piece.wetness = 0.0f;
-			piece.charge = 0.0f;
-		}
+		piece.temperature = (float)((rest_sum[chem::F_temperature] + dev_sum[0]) / solid);
+		piece.wetness = (float)((rest_sum[chem::F_wetness] + dev_sum[1]) / solid);
+		piece.charge = (float)((rest_sum[chem::F_charge] + dev_sum[2]) / solid);
 		piece.burning = lit > 0;
 		piece.fire_strength = lit ? fire / lit : 0.0f;
 		piece.burn = burn;
+		scratch.pieces.emplace(id, std::move(piece));
 	}
 	if (zn.empty()) { // nobody is watching: no cube, so every query reads rest values
 		if (!cube_have || cube_gen != g || cube_side != 0) {
