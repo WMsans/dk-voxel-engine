@@ -5,10 +5,10 @@
 // lit image made just before, and writes the result back into the colour buffer.
 //
 // Cel: the lit image is banded by luminance through `ramp`; hue is kept. Needs view-independent light (Lambert,
-// no specular or sky reflections, flat ambient, hard shadows) or the bands flicker and speckle.
+// no specular, flat ambient, hard shadows) or the bands flicker and speckle.
 // Outline: drawn where the view-space depth's second derivative across the pixel exceeds depth_threshold
 // metres, or, with no depth step, on the nearer of two surfaces whose hues differ by more than color_threshold
-// (leaves over trunk).
+// (leaves over trunk; not on smooth surfaces, whose hues are reflections).
 // Leaves: `seeds` (leaf_seed.glsl) holds, per 2x2 cell, the nearest leaf pixel in front of it. A pixel under that
 // edge point's bump "becomes" the leaf (its colour and depth), so leaf clumps grow a row of semicircles of
 // radius leaf_bump_px along their edges, and the outline follows them.
@@ -145,7 +145,9 @@ void main() {
 	float edge = smoothstep(p.depth_threshold, p.depth_threshold * 2.0, lap);
 	vec3 cc = chroma(m);
 	float hue = max(max(hue_step(cc, z, l, zl), hue_step(cc, z, r, zr)), max(hue_step(cc, z, u, zu), hue_step(cc, z, dn, zd)));
-	edge = max(edge, smoothstep(p.color_threshold, p.color_threshold * 2.0, hue));
+	if (roughness(m) >= 0.5) { // SSR_ROUGH_MAX in voxel_terrain_cel.gdshader: smoother ones show a reflected image
+		edge = max(edge, smoothstep(p.color_threshold, p.color_threshold * 2.0, hue));
+	}
 	// Grown leaf pixels borrow depth from slightly different leaf points, which the second derivative amplifies
 	// into noise inside the grown band. Where any tap is grown, use a plain step on both sides instead, so the
 	// line follows the scallops and not the mesh edge underneath.

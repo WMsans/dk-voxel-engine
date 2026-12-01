@@ -126,9 +126,6 @@ void fragment() {
 	AO_LIGHT_AFFECT = 0.5;
 	RIM = rim;
 	RIM_TINT = 0.6;
-#ifdef VOXEL_FRAGMENT_HOOK
-	VOXEL_FRAGMENT_HOOK
-#endif
 
 	// Chemistry look. The cube's texels and a fragment's CUSTOM0 bytes are the pinned RGBA8 encoding. Outside
 	// the cube (or with no cube) the texel is zero, which is rest for every look.
@@ -152,4 +149,7 @@ void fragment() {
 	EMISSION += vec3(1.0, 0.32, 0.04) * chem.b * flicker * 1.6;
 	float charge_rim = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
 	EMISSION += vec3(0.65, 0.85, 1.0) * chem.a * (0.6 + 0.4 * flicker) * charge_rim * 2.0;
+#ifdef VOXEL_FRAGMENT_HOOK
+	VOXEL_FRAGMENT_HOOK
+#endif
 }

@@ -21,6 +21,7 @@ extends CompositorEffect
 ## Jump sizes in half-resolution cells, JFA+1. Reach is their sum (16 cells, 32 px), so leaf_bump_px must stay
 ## below it.
 const STEPS: Array[int] = [8, 4, 2, 1, 1]
+const NO_LIT := Projection(Vector4.ZERO, Vector4.ZERO, Vector4.ZERO, Vector4.ZERO) # cel_lit_view_proj: reflect only the sky
 
 ## Luminance (x) to banded colour. Keep its gradient on constant interpolation for hard steps; tint the dark
 ## stops for coloured shadows. The demo's stops are packed from 0.05 to 0.3 because that is where its terrain
@@ -40,10 +41,15 @@ const STEPS: Array[int] = [8, 4, 2, 1, 1]
 ## The water's scene copy, after this effect in the same Compositor: the cel pass writes its result into the copy as
 ## well, which saves the copy its own full-screen read and write. Null = it copies by itself.
 @export var scene_color: VoxelSceneColorEffect
-## Keep the sky reflections on smooth materials under the cel look; off = flat cel light, nothing view-dependent.
+## Keep reflections on smooth materials under the cel look: last frame's scene where it is on screen
+## (voxel_terrain_cel.gdshader marches this effect's snapshot), the sky elsewhere. Off = flat cel light, nothing
+## view-dependent. Not Environment.ssr_enabled: its full-screen passes cost 2.1 to 2.7 ms at 1080p on an M1, half-resolution,
+## whatever is in view; the march costs only the smooth pixels, and sees the image before the bands, so they apply once.
 @export var reflections := true
 ## The material id whose voxels are leaves, scalloped by this pass (-1 = none).
 @export var leaf_material := -1
+
+static var _lit_owner := RID() # what the cel_lit global shows: the _lit of the effect that set it last
 
 var _rd: RenderingDevice
 var _seed_shader: RID
@@ -52,7 +58,12 @@ var _cel_shader: RID
 var _cel_pipeline: RID
 var _sampler: RID
 var _seed: Array[RID] = [] # jump-flood ping-pong pair
-var _copy: RID # snapshot of the lit image, read while the colour buffer is written
+var _copy: RID # snapshot of the lit image (view distance in alpha), read while the colour buffer is written, then by next frame's reflections
+var _old_copies: Array[RID] = [] # replaced snapshots, freed once the swap that retires them has run
+var _lit := Texture2DRD.new() # shows _copy to the cel_lit shader global
+var _view_proj := Projection.IDENTITY # _copy was drawn with
+var _rendered := false # _copy was drawn since the last push, with reflections on
+var _pushed := false # the terrain reflects _copy
 var _size := Vector2i.ZERO
 var _format := -1
 var _bump_px: float = ProjectSettings.get_setting("shader_globals/leaf_bump_px", {"value": 20.0}).value
@@ -73,6 +84,7 @@ func _init_rd() -> void:
 	_cel_shader = _rd.shader_create_from_spirv(load("res://demo/cel/cel_outline.glsl").get_spirv())
 	_cel_pipeline = _rd.compute_pipeline_create(_cel_shader)
 	_sampler = _rd.sampler_create(RDSamplerState.new()) # nearest: every read is a texelFetch
+	RenderingServer.frame_pre_draw.connect(_push_lit)
 
 
 ## Lights the scene for this look: the terrain on voxel_terrain_cel.gdshader (Lambert, no specular, leaves marked
@@ -88,7 +100,12 @@ func light(terrain: ShaderMaterial, sun: Light3D, env: Environment) -> void:
 func _notification(what: int) -> void:
 	if what != NOTIFICATION_PREDELETE or not _rd:
 		return
-	for rid in _seed + [_copy, _sampler, _seed_shader, _cel_shader]: # freeing a shader frees its pipeline
+	if _lit_owner == _lit.get_rid(): # nothing may point at the copy once it is freed (no calls on self in here)
+		_lit_owner = RID()
+		RenderingServer.global_shader_parameter_set(&"cel_lit_view_proj", NO_LIT)
+		RenderingServer.global_shader_parameter_set(&"cel_lit", RID())
+	_lit.texture_rd_rid = RID()
+	for rid in _seed + _old_copies + [_copy, _sampler, _seed_shader, _cel_shader]: # freeing a shader frees its pipeline
 		if rid.is_valid():
 			_rd.free_rid(rid)
 
@@ -109,6 +126,8 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var nr := buffers.get_texture(&"forward_clustered", &"normal_roughness")
 	var depth := buffers.get_depth_layer(0)
 	var proj := render_data.get_render_scene_data().get_cam_projection()
+	_view_proj = proj * Projection(render_data.get_render_scene_data().get_cam_transform().affine_inverse())
+	_rendered = reflections
 	# The reverse-Z projection the depth buffer was written with: view distance = W.z / (depth + Z.z).
 	var groups := Vector3i(ceili(size.x / 8.0), ceili(size.y / 8.0), 1)
 
@@ -153,8 +172,32 @@ func _dispatch(shader: RID, pipeline: RID, groups: Vector3i, pc: PackedByteArray
 	_rd.compute_list_end()
 
 
+## Before each frame: the snapshot and its camera to the terrain shader, or none if this effect did not run (switched
+## off, taken out of the compositor). Between frames: replacing a texture mid-frame drops the material's uniform set
+## under the draws already queued (see VoxelSceneColorEffect).
+func _push_lit() -> void:
+	var resized := _lit.texture_rd_rid != _copy
+	if resized: # with reflections off too: it retires the old copies
+		_lit.texture_rd_rid = _copy
+	if resized or (_rendered and _lit_owner != _lit.get_rid()):
+		_lit_owner = _lit.get_rid()
+		RenderingServer.global_shader_parameter_set(&"cel_lit", _lit.get_rid())
+		var old := _old_copies
+		_old_copies = []
+		RenderingServer.call_on_render_thread(func() -> void:
+			for rid in old:
+				_rd.free_rid(rid))
+	if _rendered or _pushed:
+		RenderingServer.global_shader_parameter_set(&"cel_lit_view_proj", _view_proj if _rendered else NO_LIT)
+	_pushed = _rendered
+	_rendered = false
+
+
 func _make_textures(size: Vector2i, format: int) -> void:
-	_free_textures()
+	for rid in _seed:
+		_rd.free_rid(rid)
+	if _copy.is_valid():
+		_old_copies.append(_copy)
 	var fmt := RDTextureFormat.new()
 	fmt.format = RenderingDevice.DATA_FORMAT_R32_UINT # two packed seed offsets a half-resolution cell, see leaf_seed.glsl
 	fmt.width = (size.x + 1) / 2
@@ -167,14 +210,6 @@ func _make_textures(size: Vector2i, format: int) -> void:
 	_copy = _rd.texture_create(fmt, RDTextureView.new())
 	_size = size
 	_format = format
-
-
-func _free_textures() -> void:
-	for rid in _seed + [_copy]:
-		if rid.is_valid():
-			_rd.free_rid(rid)
-	_seed = []
-	_copy = RID()
 
 
 func _uniform(type: int, binding: int, ids: Array) -> RDUniform:

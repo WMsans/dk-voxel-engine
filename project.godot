@@ -39,3 +39,11 @@ leaf_bump_px={
 "type": "float",
 "value": 20.0
 }
+cel_lit={
+"type": "sampler2D",
+"value": ""
+}
+cel_lit_view_proj={
+"type": "mat4",
+"value": Projection(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+}

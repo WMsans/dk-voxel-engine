@@ -114,6 +114,11 @@ The `dry` rows (water hidden) read 0.2–0.4 ms below the old `full` but are not
 `play walk+dig` is +0.5–0.9 ms p50: the pond, 13 m from the spawn, is in view on part of the circling walk
 (`water_in_view_frames` counts those frames).
 
+Cel reflections of the scene (`CelEffect.reflections`), level profile, render scale 1.0, 1920×1018, frame p50 in ms,
+off / march / Godot's own SSR (`ssr_enabled`, half resolution): the spawn view 15.4–15.5 / 15.6 / 17.5; a stage of
+ice, crystal and gold filling half the screen 13.4–14.5 / 14.9–15.8 / 16.1–17.1. `tests/cel_reflection_check.gd`
+(windowed) checks that they show the scene.
+
 ## Live fragments
 
 `core_2026-11-29T21-45-18`, `T21-46-31`, `T21-47-43` (headless) and `render_2026-11-29T17-35-50`, `T17-42-00`,

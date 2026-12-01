@@ -13,7 +13,7 @@
 //                the result: a leaf grows its scallops over anything behind it, sky, ground, trunk, or a
 //                farther leaf.
 // step 0 runs at full resolution: it snapshots the lit image for cel_outline.glsl (which writes the colour
-// buffer it reads) and seeds each cell from its 2x2 pixels. step > 0 is one jump pass over the cells.
+// buffer it reads) and, with the view distance in alpha, for next frame's reflections (voxel_terrain_cel.gdshader), and seeds each cell from its 2x2 pixels. step > 0 is one jump pass over the cells.
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform sampler2D nr_tex;
@@ -68,7 +68,7 @@ void main() {
 		if (any(greaterThanEqual(c, p.size))) {
 			return;
 		}
-		imageStore(color_copy, c, imageLoad(color_in, c));
+		imageStore(color_copy, c, vec4(imageLoad(color_in, c).rgb, min(view_z(c), 65000.0))); // half float
 		if (any(notEqual(c & 1, ivec2(0)))) {
 			return; // one thread per cell seeds it
 		}
